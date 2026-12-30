@@ -1,8 +1,16 @@
 import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Anatomy } from "../body/anatomy.ts";
+import { ENSEMBLE_SECONDS } from "../body/ensemble.ts";
 import { smooth, volume } from "../body/model.ts";
-import { expressionAt, IDLE_SECONDS, idleStyle, sampleMotion, windAt } from "../body/motion.ts";
+import {
+  expressionAt,
+  faceAt,
+  IDLE_SECONDS,
+  idleStyle,
+  sampleMotion,
+  windAt,
+} from "../body/motion.ts";
 import { correctiveOffset, type PoseFrame, Poser } from "../body/pose.ts";
 import { atOnce } from "../body/work.ts";
 import { bareFootMesh } from "../render/feet.ts";
@@ -368,7 +376,6 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       // The incoming and outgoing velocities agree at the loop point.
       expect(Math.max(...b.map((v, i) => Math.abs(a[i]! + c[i]! - 2 * v)))).toBeLessThan(0.001);
     }
-    const feet = ["left_foot", "right_foot"].map((name) => 3 * model.jointNames.indexOf(name));
     const idle = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style);
     const hips = 16 * model.jointNames.indexOf("hips");
     const head = 16 * model.jointNames.indexOf("head");
@@ -396,11 +403,89 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         expect(turned[j + 2]).toBeCloseTo(-original[j]!, 6);
       }
     }
+    checkSteps(idle, IDLE_SECONDS);
+  });
+
+  it("trades glances and takes turns in a group even with identical bodies and seeds", () => {
+    const { model } = engine;
+    const { rig } = sharedCurvyShape;
+    const style = idleStyle(curvySpec, model, rig);
+    const poser = new Poser(model);
+    const head = 16 * model.jointNames.indexOf("head");
+    const ribs = 16 * model.jointNames.indexOf("spine_3");
+    const hips = 16 * model.jointNames.indexOf("hips");
+    // The third dancer should enter as the first rises, even though
+    // they both lead a pair. Times are seconds into the shared loop.
+    for (const [index, dip, upright, strike] of [
+      [0, 6, 30, 36.87],
+      [1, 30, 6, 13.54],
+      [2, 10, 6, 40.66],
+    ] as const) {
+      const part = {
+        index,
+        dancer: index,
+        previous: index ? 0 : undefined,
+        next: index === 2 ? undefined : 0,
+      };
+      const idle = (t: number, heading = 0) =>
+        sampleMotion("idle", t, 0, rig.legLength, style, undefined, part, heading);
+      const at = (t: number, heading = 0) =>
+        poser.evaluate(
+          rig.joints,
+          rig.standingQuats,
+          { ...idle(t, heading), heading },
+          rig.floorY,
+          undefined,
+          rig.ground,
+        );
+      if (index < 2) {
+        const toward = index ? -1 : 1;
+        // Turning the figures in place never swaps their places in the row.
+        for (const heading of [0, Math.PI]) {
+          const glance = at(1.67, heading);
+          expect(glance.boneMatrices[head + 8]! * toward).toBeGreaterThan(0.8);
+        }
+        // Each dancer leads once. With the neighbour behind the shoulder
+        // the fingertips used to point back into the inviting dancer's hip.
+        for (const angle of [0, 0.83, Math.PI - 0.83, Math.PI]) {
+          const offer = at(1.67 + index * IDLE_SECONDS, -toward * angle);
+          const hand = toward * Math.cos(angle) > 0 ? "left_hand" : "right_hand";
+          const along = (joint: string) =>
+            toward * offer.worldJoints[3 * model.jointNames.indexOf(joint)]!;
+          expect(offer.boneMatrices[head + 8]! * toward).toBeGreaterThan(0.35);
+          expect(along(hand)).toBeGreaterThan(0.35);
+          expect(along(`${hand}_index_3`)).toBeGreaterThan(along(hand) + 0.05);
+        }
+        expect(Math.abs(at(1.67, -Math.PI / 2).boneMatrices[head + 10]!)).toBeLessThan(0.25);
+      }
+      expect(at(dip).boneMatrices[ribs + 9]).toBeLessThan(-0.74);
+      expect(Math.abs(at(upright).boneMatrices[ribs + 9]!)).toBeLessThan(0.25);
+      expect(at(strike).boneMatrices[hips + 10]).toBeLessThan(-0.9);
+      const channels = (t: number) => [
+        ...at(t).boneMatrices,
+        ...faceAt("idle", t, 0, idle(t), style).expression,
+      ];
+      const a = channels(ENSEMBLE_SECONDS - 1 / 240),
+        b = channels(0),
+        c = channels(1 / 240);
+      expect(Math.max(...b.map((v, i) => Math.abs(a[i]! + c[i]! - 2 * v)))).toBeLessThan(0.001);
+      checkSteps(idle, ENSEMBLE_SECONDS);
+    }
+  });
+
+  function checkSteps(idle: (t: number) => PoseFrame, seconds: number) {
+    const { model } = engine;
+    const { rig } = sharedCurvyShape;
+    const poser = new Poser(model);
+    const feet = ["left_foot", "right_foot"].map((name) => 3 * model.jointNames.indexOf(name));
+    const head = 16 * model.jointNames.indexOf("head");
+    const evaluate = (frame: PoseFrame) =>
+      poser.evaluate(rig.joints, rig.standingQuats, frame, rig.floorY, undefined, rig.ground);
     let prior = idle(0),
       last = evaluate(prior).worldJoints;
     let slip = 0,
       frontal = 0;
-    for (let i = 1; i <= IDLE_SECONDS * 30; i++) {
+    for (let i = 1; i <= seconds * 30; i++) {
       const frame = idle(i / 30);
       const { worldJoints: now, boneMatrices } = evaluate(frame);
       if (boneMatrices[head + 10]! > Math.cos(Math.PI / 6)) frontal++;
@@ -415,8 +500,8 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       last = now;
     }
     expect(slip).toBeLessThan(0.00005);
-    expect(frontal / (IDLE_SECONDS * 30)).toBeGreaterThan(2 / 3);
-  });
+    expect(frontal / (seconds * 30)).toBeGreaterThan(2 / 3);
+  }
 
   it("rebases cleanly across clip switches, keeps feet grounded, avoids rigid-motion slip, and keeps Turn/blink continuous", () => {
     const femaleShape = sharedCurvyShape;

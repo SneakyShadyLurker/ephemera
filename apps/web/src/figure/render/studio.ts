@@ -43,6 +43,8 @@ const BAR = 56;
 const LOOSE = 0.35;
 /** Metres between two people who stand beside each other. */
 const ROOM = 0.1;
+/** Approximate standing eye line as a fraction of height. */
+const EYE_LINE = 0.925;
 
 /** The browser gives no graphics device to draw with. */
 export class NoGraphics extends Error {
@@ -449,9 +451,23 @@ export class Studio {
     let x = -halves.reduce((sum, half) => sum + 2 * half, ROOM * (row.length - 1)) / 2;
     for (const [id, figure] of this.figures) figure.visible = this.shown.includes(id);
     let mark = 1;
+    let dancer = 0;
     row.forEach((figure, i) => {
       figure.sync(this.renderer, this.clothed, this.state);
-      mark = figure.stand(x + halves[i]!, mark);
+      // Aim across the actual gap between standing eye heights. Assign
+      // turns among dancers, even when a quiet companion stands between.
+      const pitchTo = (other: Figure | undefined) =>
+        other &&
+        Math.atan2(
+          (EYE_LINE * (figure.shape.height - other.shape.height)) / 100,
+          figure.rowHalf + ROOM + other.rowHalf,
+        );
+      const part =
+        row.length > 1
+          ? { index: i, dancer, previous: pitchTo(row[i - 1]), next: pitchTo(row[i + 1]) }
+          : undefined;
+      mark = figure.stand(x + halves[i]!, mark, part);
+      if (figure.dancesInIdle) dancer++;
       x += 2 * halves[i]! + ROOM;
     });
     this.orbit.reach = Math.max(0.4, this.half);
@@ -551,35 +567,46 @@ export class Studio {
     const reserved = Math.min(this.bar, Math.max(0, h - 96));
     const free = Math.max(0.25, 1 - reserved / h);
     const alone = this.shown.length < 2;
+    const dancing = this.motion === "idle" && row.some((figure) => figure.dancesInIdle);
     const view: View = { rise: 0.035, distance: 0, x: 0, y: tallest * 0.485, z: 0 };
     if (pose === "face") {
       // From the shortest one's chin to the tallest one's crown, using the exact same `free` inset
       // as `Studio.tick`'s `setViewOffset` so wrapped touch controls never clip the crown.
-      const span = ((tallest - shortest) * 0.925) / 2;
+      const span = ((tallest - shortest) * EYE_LINE) / 2;
       // Allow room for the outer heads, without including their stride in the close-up.
       const outer = Math.max(0, ...row.map((figure) => Math.abs(figure.group.position.x)));
       const frame = alone ? row[0]?.faceFrame : undefined;
-      view.y = shortest * 0.925 + span;
-      view.distance = Math.max(
-        ((frame?.halfHeight ?? 0.18) + span) / (tangent * free),
-        (outer + (frame?.halfWidth ?? 0.15)) / (tangent * aspect),
-      );
+      // When one person dips, tracking the row leaves half that travel
+      // on either side of the centre. Reserve it once, including depth,
+      // so the lens needn't pump on every weight change.
+      const travel = dancing && !alone ? 0.1 * tallest : 0;
+      view.y = shortest * EYE_LINE + span;
+      view.distance =
+        Math.max(
+          ((frame?.halfHeight ?? 0.18) + span + travel) / (tangent * free),
+          (outer + (frame?.halfWidth ?? 0.15) + travel) / (tangent * aspect),
+        ) + travel;
     } else {
-      // Frame the swept reach once per clip. On a tall canvas the toes and
-      // outstretched hands can travel well past the standing shoulder width.
-      const dance = this.motion === "idle" && alone && row[0]?.dancesInIdle;
-      const reach =
-        this.motion === "bend"
+      // The outside hand sweeps a circle as the player turns the row.
+      // Fit its tangent to the edge of the frustum, including the depth
+      // of the reach, so a rear three-quarter turn keeps the fingertips.
+      const slope = tangent * aspect;
+      const ensemble = dancing && !alone;
+      const reach = ensemble
+        ? 0.48 * Math.hypot(1, slope)
+        : this.motion === "bend"
           ? 0.44
-          : this.motion === "walk" || this.motion === "turn" || dance
+          : this.motion === "walk" || this.motion === "turn" || dancing
             ? 0.36
             : 0.29;
       const wide = Math.max(
-        this.half + (dance ? 0.05 : alone ? 0 : 0.2),
+        this.half + (alone ? (dancing ? 0.05 : 0) : 0.2),
         ...row.map((figure, i) => Math.abs(figure.group.position.x) + heights[i]! * reach),
       );
-      view.distance =
-        Math.max((tallest * 0.545) / (tangent * free), wide / (tangent * aspect)) + 0.2;
+      view.distance = Math.max(
+        (tallest * 0.545) / (tangent * free) + 0.2,
+        wide / slope + (ensemble ? 0 : 0.2),
+      );
     }
     this.orbit.go(view, glide);
   }
@@ -609,11 +636,12 @@ export class Studio {
   setMotion(clip: FigureMotion, reducedMotion = false): void {
     const motion = clip === "idle" && reducedMotion ? "relaxedIdle" : clip;
     if (this.motion === motion) return;
+    const groupIdle = this.shown.length > 1 && (this.motion === "idle" || motion === "idle");
     this.motion = motion;
     this.motionTime = 0;
     this.motionAccum = 0;
     this.motionPrimed = false;
-    if (this.shown.length && this.orbit.framed && this.pose !== "face")
+    if (this.shown.length && this.orbit.framed && (this.pose !== "face" || groupIdle))
       this.frameView(!reducedMotion);
     this.wake();
   }
