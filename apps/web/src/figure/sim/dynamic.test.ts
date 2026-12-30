@@ -756,18 +756,16 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     expect(Math.max(...trace.slice(-6).map(Math.abs))).toBeLessThan(-0.2 * rebound);
   }, 60_000);
 
-  it("lets the lower breast swing away from the ribs in Idle and releases both hip layers after the palm strike", () => {
+  function measureIdleChest(shape: Shape, live: DynamicTissueCpu, idle: (t: number) => PoseFrame) {
     const { model } = engine;
-    const { rig, traits } = sharedCurvyShape;
-    const load = forwardLoad(model, rig, curvySpec.weight);
-    const style = idleStyle(curvySpec, model, rig, load);
-    const idle = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style, load);
-    const live = new DynamicTissueCpu(model, rig);
+    const { rig, traits } = shape;
     const n = live.colored.baseNodes;
     // Measure in the rib frame against each point's unloaded pose.
     // A rigid lean or a side-to-side swing alone cannot open the fold.
     const chest = model.jointNames.indexOf("spine_3");
     const sway: number[] = [];
+    const leftDepth: number[] = [];
+    const rightDepth: number[] = [];
     const opening: number[] = [];
     live.rebase(idle(3.5));
     for (let f = 1; f <= 78; f++) {
@@ -778,6 +776,10 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       const m = invertRigidMat4(pose.boneMatrices, chest);
       let sum = 0,
         mass = 0,
+        leftForward = 0,
+        leftMass = 0,
+        rightForward = 0,
+        rightMass = 0,
         lower = 0,
         lowerMass = 0,
         rim = 0,
@@ -796,6 +798,13 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         if (rig.overhang[i]) {
           sum += w * (m[0]! * x + m[4]! * y + m[8]! * z);
           mass += w;
+          if (model.template[3 * v]! > 0) {
+            leftForward += w * forward;
+            leftMass += w;
+          } else {
+            rightForward += w * forward;
+            rightMass += w;
+          }
         }
         if (h < 0.005) {
           rim += w * forward;
@@ -806,8 +815,44 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         }
       }
       sway.push(sum / mass);
+      leftDepth.push(leftForward / leftMass);
+      rightDepth.push(rightForward / rightMass);
       opening.push(lower / lowerMass - rim / rimMass);
     }
+    return { sway, opening, leftDepth, rightDepth };
+  }
+
+  it("allows relative motion of both supported poles during the fast Idle turn", () => {
+    const spec = {
+      ...specOf({ height: "168cm", weight: "60kg", breasts: "EU 75D, silicone augmented breasts" }),
+      statedAdult: true,
+    };
+    const shape = atOnce(engine.build(spec));
+    const { rig } = shape;
+    const load = forwardLoad(engine.model, rig, spec.weight);
+    const style = idleStyle(spec, engine.model, rig, load);
+    const live = new DynamicTissueCpu(engine.model, rig);
+    const { sway, leftDepth, rightDepth } = measureIdleChest(shape, live, (t) =>
+      sampleMotion("idle", t, 0, rig.legLength, style, load),
+    );
+    for (const travel of [sway, leftDepth, rightDepth]) {
+      expect(Math.max(...travel) - Math.min(...travel)).toBeGreaterThan(0.003);
+    }
+    // Both follow the lateral acceleration. Yaw alternately loads each
+    // side in depth, which a single shared translation cannot reproduce.
+    const difference = leftDepth.map((z, i) => z - rightDepth[i]!);
+    expect(Math.min(...difference)).toBeLessThan(-0.0015);
+    expect(Math.max(...difference)).toBeGreaterThan(0.0015);
+  }, 30_000);
+
+  it("lets the lower breast swing away from the ribs in Idle and releases both hip layers after the palm strike", () => {
+    const { model } = engine;
+    const { rig } = sharedCurvyShape;
+    const load = forwardLoad(model, rig, curvySpec.weight);
+    const style = idleStyle(curvySpec, model, rig, load);
+    const idle = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style, load);
+    const live = new DynamicTissueCpu(model, rig);
+    const { sway, opening } = measureIdleChest(sharedCurvyShape, live, idle);
     expect(Math.max(...sway)).toBeGreaterThan(0.002);
     expect(Math.min(...sway)).toBeLessThan(-0.002);
     expect(Math.min(...opening)).toBeGreaterThan(0.005);

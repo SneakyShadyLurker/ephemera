@@ -59,6 +59,7 @@ import {
   unskinStandingPoints,
 } from "../sim/dynamic.ts";
 import {
+  CUSHION,
   NIPPLE_MAX_BEND_RATIO,
   NIPPLE_MAX_BULGE,
   NIPPLE_MAX_COMPRESS,
@@ -3477,13 +3478,13 @@ export class GpuDynamics {
       const range = nippleRefRO.element(refBase).toVar();
       const extra = nippleRefRO.element(refBase.add(uint(5))).toVar();
       const start = uint(range.x).toVar();
-      const origin = targetSkinRO.element(uint(nippleStencilRO.element(start).x)).xyz.toVar();
+      const origin = targetSkinRW.element(uint(nippleStencilRO.element(start).x)).xyz.toVar();
       const P = vec3(0).toVar();
       const u1 = vec3(0).toVar();
       const u2 = vec3(0).toVar();
       Loop({ start, end: uint(range.y), type: "uint", condition: "<" }, ({ i }: { i: N }) => {
         const row = nippleStencilRO.element(i).toVar();
-        const d = targetSkinRO.element(uint(row.x)).xyz.sub(origin).toVar();
+        const d = targetSkinRW.element(uint(row.x)).xyz.sub(origin).toVar();
         P.addAssign(d.mul(row.y));
         u1.addAssign(d.mul(row.z));
         u2.addAssign(d.mul(row.w));
@@ -3529,7 +3530,7 @@ export class GpuDynamics {
 
       const pOff = uint(OFF_NIPPLE_PHYS).add(side.mul(uint(2)));
       const pA = frameRO.element(pOff).toVar(); // (height, radius, omegaFlex, omegaAxial)
-      const pB = frameRO.element(pOff.add(uint(1))).toVar(); // (zeta, inertiaGain, cushionGain, effectiveFirmness)
+      const pB = frameRO.element(pOff.add(uint(1))).toVar(); // (zeta, inertiaGain, cushionGain, omegaCushion)
       const height = max(float(0.0005), pA.x.mul(liveSz)).toVar();
       const radius = max(float(0.0022), pA.y).toVar();
       const omegaFlex = max(float(12), pA.z).toVar();
@@ -3537,6 +3538,8 @@ export class GpuDynamics {
       const zeta = clamp(pB.x, 0.45, 0.92).toVar();
       const inertiaGain = pB.y.toVar();
       const cushionGain = pB.z.toVar();
+      const cushionHeight = max(float(0), areolaLift).toVar();
+      const rise = (length: N) => cushionHeight.add(length).mul(CUSHION.travel);
 
       const isRebase = frameRO
         .element(OFF_SUBSTEP)
@@ -3574,7 +3577,7 @@ export class GpuDynamics {
       const fV = float(0).toVar();
       const fN = float(0).toVar();
 
-      const medPlane = targetSkinRO.element(uint(skinCount)).toVar();
+      const medPlane = targetSkinRW.element(uint(skinCount)).toVar();
       const currFwd0 = frameRO.element(OFF_STAND_TO_SPINE3 + 2).xyz;
       const currSlope = rig.female ? dot(medPlane.xyz, currFwd0).negate().toVar() : float(0);
       const prevSlope = isRebase.select(currSlope, prevE1_4.w).toVar();
@@ -3602,7 +3605,9 @@ export class GpuDynamics {
         const dgN = float(-GRAVITY).mul(Nv.y).sub(extra.x);
         fU.assign(dgU.sub(dot(aRoot, e1)).mul(inertiaGain));
         fV.assign(dgV.sub(dot(aRoot, e2)).mul(inertiaGain));
-        fN.assign(dgN.sub(dot(aRoot, Nv)).mul(cushionGain));
+        fN.assign(
+          dgN.sub(dot(aRoot, Nv)).mul(cushionGain).mul(cushionHeight).mul(CUSHION.inertiaPerMetre),
+        );
       });
       nippleStateRW.element(stBase.add(uint(4))).assign(vec4(e1, currSlope));
       nippleStateRW.element(stBase.add(uint(5))).assign(vec4(Nv, 0));
@@ -3616,8 +3621,15 @@ export class GpuDynamics {
         .add(min(float(0.95), zeta.add(0.08)).mul(omegaAxial).mul(subDt).mul(2))
         .add(kAxial.mul(subDt).mul(subDt))
         .toVar();
-      const omegaCush = max(float(16), omegaAxial.mul(0.62)).toVar();
+      const omegaCush = max(float(CUSHION.minRate), pB.w).toVar();
       const kCush = omegaCush.mul(omegaCush).toVar();
+      const maxSink = cushionGain
+        .mul(CUSHION.extraSink)
+        .add(CUSHION.travel)
+        .mul(cushionHeight)
+        .add(CUSHION.baseGive)
+        .toVar();
+      const cushFrac = cushionGain.mul(kAxial).div(kAxial.add(kCush)).toVar();
       const denomCush = float(1)
         .add(omegaCush.mul(subDt).mul(1.36))
         .add(kCush.mul(subDt).mul(subDt))
@@ -3646,44 +3658,21 @@ export class GpuDynamics {
           If(cnN.lessThan(-0.05), () => {
             const effH = max(float(0.0005), subH).toVar();
             const axialPen = cnN.negate().mul(clampedD).toVar();
-            const cushResolved = float(0).toVar();
-            If(cushionGain.greaterThan(0.02), () => {
-              const cushFrac = clamp(cushionGain.mul(compliance).mul(0.32), 0, 0.34);
-              const estComp = min(
-                float(NIPPLE_MAX_COMPRESS),
-                compressN.add(axialPen.mul(float(1).sub(cushFrac)).div(effH)),
-              );
-              const sAxEst = max(float(0.45), float(1).sub(estComp));
-              const maxSink = sAxEst.mul(effH).mul(0.22);
-              const nextCush = clamp(
-                cushionN.sub(axialPen.mul(cushFrac)),
-                maxSink.negate(),
-                effH.mul(0.22),
-              ).toVar();
-              cushResolved.assign(max(float(0), cushionN.sub(nextCush)));
-              cushionN.assign(nextCush);
-            });
-            const remAxial = max(float(0), axialPen.sub(cushResolved)).toVar();
-            const prevComp = compressN.toVar();
-            const nextComp = clamp(
-              prevComp.add(remAxial.div(effH)),
-              0,
-              NIPPLE_MAX_COMPRESS,
-            ).toVar();
-            const compAbsorbed = max(float(0), nextComp.sub(prevComp)).mul(effH);
-            compressN.assign(nextComp);
-            If(cushionGain.greaterThan(0.02), () => {
-              const finalMaxSink = max(float(0.45), float(1).sub(compressN)).mul(effH).mul(0.22);
-              const leftoverAxial = max(float(0), remAxial.sub(compAbsorbed));
-              const clampedCush = clamp(
-                cushionN.sub(leftoverAxial),
-                finalMaxSink.negate(),
-                effH.mul(0.22),
-              ).toVar();
-              const giveback = max(float(0), clampedCush.sub(cushionN));
-              cushionN.assign(clampedCush);
-              compressN.assign(clamp(compressN.add(giveback.div(effH)), 0, NIPPLE_MAX_COMPRESS));
-            });
+            const tipRoom = float(NIPPLE_MAX_COMPRESS).sub(compressN).mul(effH);
+            const baseStep = cushionGain
+              .greaterThan(0.02)
+              .select(
+                min(
+                  max(float(0), maxSink.add(cushionN)),
+                  max(axialPen.mul(cushFrac), axialPen.sub(tipRoom)),
+                ),
+                float(0),
+              )
+              .toVar();
+            cushionN.subAssign(baseStep);
+            compressN.assign(
+              clamp(compressN.add(axialPen.sub(baseStep).div(effH)), 0, NIPPLE_MAX_COMPRESS),
+            );
             velCompN.assign(max(float(0), velCompN));
             velCushN.assign(min(float(0), velCushN));
           });
@@ -3760,19 +3749,14 @@ export class GpuDynamics {
           );
           compressN.assign(clamp(compressN.add(velCompN.mul(subDt)), 0, NIPPLE_MAX_COMPRESS));
 
-          const sAxLim = max(float(0.45), float(1).sub(compressN));
-          const maxCushDown = sAxLim.mul(subH).mul(0.22);
           velCushN.assign(
             clamp(velCushN.add(fN.sub(kCush.mul(cushionN)).mul(subDt)).div(denomCush), -0.8, 0.8),
           );
-          cushionN.assign(
-            clamp(cushionN.add(velCushN.mul(subDt)), maxCushDown.negate(), subH.mul(0.22)),
-          );
+          cushionN.assign(clamp(cushionN.add(velCushN.mul(subDt)), maxSink.negate(), rise(subH)));
         });
 
-        // 2. Inset axisymmetric ellipsoidal probe at exact substep `alpha` synced with moving colliders:
-        // axial reach `probeOffN + rAx` ends strictly at rendered apex `tipApexH`, while transverse
-        // `rLat = radius * 0.65 * bulgeLive` preserves lateral collision support for short shapes.
+        // Keep the probe's forward extent at the tip, relative to the
+        // translated collar even when it sinks behind the unloaded root.
         const subRoot = mix(prevRootPos, pRoot, alpha).toVar();
         const subNv = normalize(mix(prevNv, Nv, alpha).add(vec3(0, 0, 1e-12))).toVar();
         const rawSubE1 = mix(prevE1, e1, alpha);
@@ -3787,13 +3771,13 @@ export class GpuDynamics {
           1,
           NIPPLE_MAX_BULGE,
         ).toVar();
-        const cShift = clamp(cushionN, sAx.mul(subH).mul(-0.22), subH.mul(0.22)).toVar();
+        const cShift = clamp(cushionN, maxSink.negate(), rise(subH)).toVar();
         const bend2 = bendU.mul(bendU).add(bendV.mul(bendV));
         const foreshort = bend2.div(subH).mul(-0.22);
-        const tipApexH = max(float(0.0002), subH.mul(sAx).add(cShift).add(foreshort)).toVar();
+        const tipApexH = max(float(0.0002), subH.mul(sAx).add(foreshort)).toVar();
         const rLat = radius.mul(0.65).mul(bulgeLive).toVar();
         const rAx = min(rLat, tipApexH).toVar();
-        const probeOffN = max(float(0), tipApexH.sub(rAx)).toVar();
+        const probeOffN = cShift.add(tipApexH.sub(rAx)).toVar();
         const tip = subRoot
           .add(subNv.mul(probeOffN))
           .add(subE1.mul(bendU))
@@ -4019,7 +4003,11 @@ export class GpuDynamics {
           const outCol = U.mul(b.x).add(V.mul(b.y)).add(W.mul(b.z)).add(P.mul(b.w));
           writeSlot(col, vec4(outCol, wSlots[col]!));
         }
-        writeSlot(4, vec4(pRoot, cushionN));
+        // Give the skin and the attached collar the very same translation.
+        // The extra words follow the contact plane, outside all stencils.
+        const shift = pA.x.greaterThan(0.0005).select(cushionN, float(0)).toVar();
+        targetSkinRW.element(side.add(uint(skinCount + 1))).assign(vec4(Nv.mul(shift), 0));
+        writeSlot(4, vec4(pRoot, shift));
         writeSlot(5, vec4(e1, invH));
         writeSlot(6, vec4(e2, 0));
         writeSlot(7, vec4(Nv, 0));
@@ -4191,7 +4179,7 @@ export class GpuDynamics {
       arr[o + 4] = p.zeta;
       arr[o + 5] = p.inertiaGain;
       arr[o + 6] = p.cushionGain;
-      arr[o + 7] = p.effectiveFirmness;
+      arr[o + 7] = p.omegaCushion;
     };
     write(0, left);
     write(1, right);

@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { CONTACT_EPSILON } from "../body/anatomy.ts";
+import { CONTACT_EPSILON, STERNAL_HALF } from "../body/anatomy.ts";
 import { retractBareFeet } from "../body/feet.ts";
 import type { BodyModel } from "../body/model.ts";
 import { CLEFT } from "../body/sections.ts";
@@ -748,6 +748,9 @@ function shadowLevel(x: number, y: number, z: number): number {
   const across = Math.abs(x);
   if (z > 0.02 && y > 0.72 && y < 0.96 && across < 0.15) return 2;
   if (z > 0.08 && Math.abs(y - 1.0165) < 0.043 && across < 0.04) return 2;
+  // Follow each moving pole and its return to the torso. Quarter edges
+  // at the sternum and underneath keep shadows out of the open gap.
+  if (z > 0.045 && y > 1.115 && y < 1.325 && across < 0.176) return 2;
   return foldPatch(x, y, z) || facialLevel(x, y, z) > 2 ? 1 : 0;
 }
 
@@ -1172,6 +1175,28 @@ export function cleftSupport(r: N, female: N): N {
   return mix(1, support, female);
 }
 
+/** One support region for the static relief, its live shift and the map.
+ * Fade before every boundary, even when a broad chart reaches the ribs. */
+export function areolaPatch(relief: Relief, r: N, trunk: N) {
+  const left = r.x.greaterThanEqual(0);
+  const center = left.select(relief.nipples.xy, relief.nipples.zw).toVar();
+  const dx = abs(r.x).sub(center.x);
+  const dy = r.y.sub(center.y);
+  const extent = max(abs(dx), abs(dy));
+  const bare = relief.clothed.mul(relief.topped).oneMinus();
+  const inside = bare
+    .greaterThan(0)
+    .and(trunk.greaterThan(0))
+    .and(r.z.greaterThan(0.08))
+    .and(extent.lessThan(0.14));
+  const weight = smoothstep(0.08, 0.12, r.z)
+    .mul(trunk)
+    .mul(bare)
+    .mul(smoothstep(0.14, 0.115, extent))
+    .mul(smoothstep(0.003, 0.02, abs(r.x)));
+  return { left, center, dx, dy, inside, weight };
+}
+
 /** Same fitted coordinates for surface displacement and its material. */
 export function areolaPlane(relief: Relief, left: N, dx: N, dy: N): N {
   const m = left.select(relief.areolaLeft, relief.areolaRight).toVar();
@@ -1181,7 +1206,7 @@ export function areolaPlane(relief: Relief, left: N, dx: N, dy: N): N {
 /** The same lower attachment on the displaced skin and in the fold mask.
  * The material height follows the footprint of each fitted side. */
 export function lowerBreastFold(relief: Relief, r: N, nipY: N, height: N): N {
-  const edge = nipY.add(relief.breastSculpt.w.mul(0.012));
+  const edge = nipY.add(relief.breastSculpt.x.mul(0.012));
   const below = smoothstep(edge.sub(0.026), edge.sub(0.068), r.y);
   const roll = mix(0.024, 0.016, relief.breastSculpt.y);
   return smoothstep(0.0025, 0.0085, height)
@@ -1217,8 +1242,8 @@ export interface Relief {
   bust: Uniform<number>;
   /** Inframammary crease prominence multiplier (0.65 shallow athletic to 1.55 deep bell/relaxed). */
   breastFold: Uniform<number>;
-  /** Breast sculpting parameters: (spacing, firmness, augmentedMask, ptosis). */
-  breastSculpt: Uniform<THREE.Vector4>;
+  /** Position and sharpness of the lower fold (ptosis, firmness). */
+  breastSculpt: Uniform<THREE.Vector2>;
   /** Buttock sculpting parameters A: (upperFullness, lowerFullness, projection, cleftDepth). */
   buttA: Uniform<THREE.Vector4>;
   /** Buttock sculpting parameters B: (width, hipDip, fold height, dimples). */
@@ -1299,8 +1324,9 @@ export class Surface {
     this.normal = blank(renderer, count);
     this.traits = blank(renderer, count);
     this.controls = {
-      // Skin xyz and indentation in w, followed by the contact plane.
-      skin: buffer(model.skinCount + 1),
+      // Skin xyz and indentation in w, then the contact plane and the
+      // two live areolar displacements from the attachment solve.
+      skin: buffer(model.skinCount + 3),
       traits: buffer(model.skinCount),
       strain: buffer(model.skinCount),
       strainDir: buffer(model.skinCount),
@@ -1490,11 +1516,9 @@ export class Surface {
       age,
       topped,
       clothed,
-      nipples,
       areolaRadius,
       bust,
       breastFold,
-      breastSculpt,
       buttA,
       buttB,
       montgomery,
@@ -1571,71 +1595,57 @@ export class Surface {
 
       // Bare-chest areola dome (and central dimple for relaxed inverted nipples) tracked per side;
       // the high-poly 3D papilla mesh in nipples.ts anchors directly onto this exact dome height.
-      const bareChest = clothed.mul(topped).oneMinus();
-      const isLeft = r.x.greaterThanEqual(0);
-      const nipX = isLeft.select(nipples.x, nipples.z);
-      const nipY = isLeft.select(nipples.y, nipples.w).toVar();
-      If(
-        bareChest
-          .greaterThan(0)
-          .and(r.z.greaterThan(0.08))
-          .and(trunk.greaterThan(0))
-          .and(abs(abs(r.x).sub(nipX)).lessThan(0.14))
-          .and(abs(r.y.sub(nipY)).lessThan(0.14)),
-        () => {
-          const nipDx = abs(r.x).sub(nipX);
-          const nipDy = r.y.sub(nipY);
-          const nipFront = smoothstep(0.08, 0.12, r.z).mul(trunk);
-          const uv = areolaPlane(relief, isLeft, nipDx, nipDy);
-          const nipR2 = sq(uv.x).add(sq(uv.y));
-          const effAreolaR = max(areolaRadius.mul(areolaContract), float(0.008));
-          const areolaW2 = max(sq(effAreolaR.mul(0.76)), float(0.00008));
-          const areolaLift = exp(nipR2.div(areolaW2).negate()).mul(areolaDome);
-          const invertIndent = exp(nipR2.div(sq(float(0.0052))).negate()).mul(nippleInvert);
-          // Subtle raised peri-umbilical rolled lip around a recessed inverted nipple pit (synced 1:1 with nipples.ts).
-          const invertLip = nippleInvert.greaterThan(0.0001).select(
-            exp(sq(sqrt(nipR2).sub(0.0064).div(0.003)).negate())
-              .mul(nippleInvert)
-              .mul(0.22),
-            float(0),
-          );
-          // Deterministic 3D Montgomery's tubercles (1:1 synced with skin.ts) & smooth-muscle Cold/Aroused puckering on L5.
-          const mont = montgomeryField(
-            uv.x,
-            uv.y,
-            effAreolaR,
-            seed,
-            montgomery,
-            cold,
-            arousal,
-            isLeft,
-          );
-          const pucker = areolaPucker3D(
-            uv.x,
-            uv.y,
-            effAreolaR,
-            seed,
-            cold,
-            arousal,
-            nippleProps.y,
-            isLeft,
-          );
-          h.addAssign(
-            areolaLift
-              .add(invertLip)
-              .add(mont.height)
-              .add(pucker)
-              .sub(invertIndent)
-              .mul(nipFront)
-              .mul(bareChest),
-          );
-        },
-      );
+      const patch = areolaPatch(relief, r, trunk);
+      const isLeft = patch.left;
+      If(patch.inside, () => {
+        const uv = areolaPlane(relief, isLeft, patch.dx, patch.dy);
+        const nipR2 = sq(uv.x).add(sq(uv.y));
+        const effAreolaR = max(areolaRadius.mul(areolaContract), float(0.008));
+        const areolaW2 = max(sq(effAreolaR.mul(0.76)), float(0.00008));
+        const areolaLift = exp(nipR2.div(areolaW2).negate()).mul(areolaDome);
+        const invertIndent = exp(nipR2.div(sq(float(0.0052))).negate()).mul(nippleInvert);
+        // Subtle raised peri-umbilical rolled lip around a recessed inverted nipple pit (synced 1:1 with nipples.ts).
+        const invertLip = nippleInvert.greaterThan(0.0001).select(
+          exp(sq(sqrt(nipR2).sub(0.0064).div(0.003)).negate())
+            .mul(nippleInvert)
+            .mul(0.22),
+          float(0),
+        );
+        // Deterministic 3D Montgomery's tubercles (1:1 synced with skin.ts) & smooth-muscle Cold/Aroused puckering on L5.
+        const mont = montgomeryField(
+          uv.x,
+          uv.y,
+          effAreolaR,
+          seed,
+          montgomery,
+          cold,
+          arousal,
+          isLeft,
+        );
+        const pucker = areolaPucker3D(
+          uv.x,
+          uv.y,
+          effAreolaR,
+          seed,
+          cold,
+          arousal,
+          nippleProps.y,
+          isLeft,
+        );
+        h.addAssign(
+          areolaLift
+            .add(invertLip)
+            .add(mont.height)
+            .add(pucker)
+            .sub(invertIndent)
+            .mul(patch.weight),
+        );
+      });
 
       // Bare-only anatomical sculpting (uniform-coherent skip when clothed = 1).
       If(bare.greaterThan(0), () => {
-        // High-resolution L4/L5 breast separation: crisp sternal cleavage trough, sharp inframammary
-        // crease, and subtle upper-pole implant dome contour on silicone-augmented silhouettes.
+        // The two returning surfaces define the cleft. Cutting a second
+        // trough into the stationary skin makes a dent even with a gap.
         If(
           bust
             .greaterThan(0)
@@ -1645,20 +1655,9 @@ export class Surface {
             .and(r.y.lessThan(1.36)),
           () => {
             const frontChest = smoothstep(0.045, 0.1, r.z).mul(trunk);
-            const spacing = breastSculpt.x;
-            const augmented = breastSculpt.z;
-
-            // Sternal fascia midline groove (pushed strictly inward along -normal -> opens cleanly, zero fusion).
-            const sternalW = float(0.0115).add(spacing.add(0.45).clamp(0, 1.2).mul(0.0055));
-            const sternalBand = smoothstep(1.12, 1.175, r.y).mul(smoothstep(1.345, 1.285, r.y));
-            const sternalTrough = exp(sq(r.x.div(sternalW)).negate())
-              .mul(sternalBand)
-              .mul(frontChest);
-            const closeBoost = spacing.negate().max(0).mul(0.0014).add(augmented.mul(0.0011));
-            h.subAssign(sternalTrough.mul(float(0.0024).add(closeBoost)).mul(bust).mul(bare));
 
             If(t.z.greaterThan(0.0025), () => {
-              const imfCrease = lowerBreastFold(relief, r, nipY, t.z).mul(frontChest);
+              const imfCrease = lowerBreastFold(relief, r, patch.center.y, t.z).mul(frontChest);
               h.subAssign(imfCrease.mul(0.0012).mul(bust).mul(breastFold).mul(bare));
             });
           },
@@ -1921,7 +1920,8 @@ export class Surface {
         const r = rest.xyz;
         const bare = clothed.oneMinus();
         const trunk = smoothstep(0.55, 0.45, rest.w);
-        const h = traitsBuf.element(instanceIndex).y.toVar();
+        const traits = traitsBuf.element(instanceIndex).toVar();
+        const h = traits.y.toVar();
         If(
           r.y
             .greaterThan(1.49)
@@ -1945,15 +1945,34 @@ export class Surface {
             displaced.addAssign(normal.mul(h));
           });
         }
+        // The entire collar follows the cushion. Ease the displacement
+        // out across the areolar rim in the same chart as its relief.
+        const patch = areolaPatch(relief, r, trunk);
+        If(patch.inside, () => {
+          const uv = areolaPlane(relief, patch.left, patch.dx, patch.dy);
+          const radius = max(relief.areolaRadius.mul(relief.areolaContract), float(0.008));
+          const weight = smoothstep(1.45 ** 2, 0.82 ** 2, dot(uv, uv).div(sq(radius)));
+          const index = patch.left.select(
+            uint(this.model.skinCount + 1),
+            uint(this.model.skinCount + 2),
+          );
+          displaced.addAssign(skinCtrl.element(index).xyz.mul(weight).mul(patch.weight));
+        });
         // Subdivision rounds the rim of a compressed patch back off its
         // neighbour. Recover only the measured indentation, stopping at
         // the common tangent. The final normal pass follows this shape.
-        If(p.w.greaterThan(0), () => {
+        // Even a zero-pressure tolerance spreads to neighbours during
+        // subdivision. Projecting the stationary sternum onto either side
+        // of a moving plane would collapse rows of vertices at the centre.
+        If(p.w.greaterThan(0).and(abs(r.x).greaterThan(STERNAL_HALF)), () => {
           const plane = skinCtrl.element(this.model.skinCount).toVar();
           const side = r.x.sign();
           const gap = dot(plane.xyz, displaced).add(plane.w).mul(side).sub(CONTACT_EPSILON);
           const depth = max(0, p.w.sub(CONTACT_EPSILON));
-          const travel = min(depth, gap).mul(side).div(dot(plane.xyz, plane.xyz));
+          const free = smoothstep(STERNAL_HALF, 2 * STERNAL_HALF, abs(r.x)).mul(
+            smoothstep(0, 0.005, traits.z),
+          );
+          const travel = min(depth, gap).mul(side).mul(free).div(dot(plane.xyz, plane.xyz));
           displaced.subAssign(plane.xyz.mul(travel));
         });
         if (relief.vulvaBed) {

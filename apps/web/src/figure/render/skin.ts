@@ -23,7 +23,7 @@ import { StudioLighting } from "./light.ts";
 import { motionOutput, type N, tangentBasis, tsl, type Uniform } from "./nodes.ts";
 import { OFF_NAIL } from "./paint.ts";
 import { facet } from "./sunlight.ts";
-import { areolaPlane, lowerBreastFold, personal, type Relief } from "./surface.ts";
+import { areolaPatch, areolaPlane, lowerBreastFold, personal, type Relief } from "./surface.ts";
 import type { AttachedKind, AttachedSite, Site } from "./visible.ts";
 
 const {
@@ -91,8 +91,8 @@ export interface Look extends Relief {
   nippleRose: Uniform<number>;
   /** Intimate pelvic skin hyperpigmentation shift relative to phenotype baseline (-0.6 to +0.9). */
   pelvisPigment: Uniform<number>;
-  /** Per-person rotation angle (radians) for areola macro textures. */
-  nippleAngle: Uniform<number>;
+  /** Left and right atlas rotations, also used by the attached meshes. */
+  nippleAngle: Uniform<THREE.Vector2>;
 }
 
 export interface Scans {
@@ -660,6 +660,33 @@ function settle(
     new StudioLighting(settled.root, true, settled.spread, settled.cavity, true) as never;
 }
 
+/** Both surfaces meet in a common chart. Keep foreshortening and rotation
+ * in its screen-space differentials and limit the footprint at the gutter. */
+function areolaPanels(map: THREE.Texture, point: N, across: N, down: N) {
+  const uv = point.clamp(0.01, 0.99).toVar();
+  const gradient = (d: N) =>
+    d
+      .mul(float(0.015).div(d.length().max(0.015)))
+      .mul(vec2(0.492, 1))
+      .toVar();
+  const dx = gradient(across);
+  const dy = gradient(down);
+  const panel = (offset: number) =>
+    texture(map, vec2(uv.x.mul(0.492).add(offset), uv.y))
+      .grad(dx, dy)
+      .xyz.toVar();
+  return { normal: panel(0.004), tint: panel(0.504) };
+}
+
+/** Gain for the normal map at both sides of the collar. */
+function areolaGain(look: Look): N {
+  return float(0.72)
+    .add(look.nippleProps.y.mul(0.52))
+    .add(look.cold.mul(0.52))
+    .add(look.arousal.mul(0.24))
+    .mul(1.16);
+}
+
 /** One person's skin and training clothes, wherever `site` says a pixel lies on them. */
 export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPhysicalNodeMaterial {
   const material = new THREE.MeshPhysicalNodeMaterial();
@@ -805,9 +832,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       },
     );
 
-    const isLeftBreast = r.x.greaterThanEqual(0);
-    const nipX = isLeftBreast.select(look.nipples.x, look.nipples.z).toVar();
-    const nipY = isLeftBreast.select(look.nipples.y, look.nipples.w).toVar();
+    const region = areolaPatch(look, r, trunk);
+    const isLeftBreast = region.left;
     const inframammary = float(0).toVar();
     If(
       bareMask
@@ -820,7 +846,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       () => {
         const chestFront = smoothstep(0.045, 0.1, r.z).mul(trunk).mul(look.bust).mul(bareMask);
         If(traits.z.greaterThan(0.0025), () => {
-          inframammary.assign(lowerBreastFold(look, r, nipY, traits.z).mul(chestFront));
+          inframammary.assign(lowerBreastFold(look, r, region.center.y, traits.z).mul(chestFront));
         });
       },
     );
@@ -1107,7 +1133,6 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       muscleLight.assign(crest.mul(0.38).sub(groove.mul(0.35)).add(1));
 
       // Photorealistic 4K macro areola & peri-areolar maps + synced 3D Montgomery's tubercles.
-      const bareChest = look.clothed.mul(look.topped).oneMinus();
       const insideArBox = float(0).toVar();
       const areola = float(0).toVar();
       const areolaVasc = float(0).toVar();
@@ -1116,140 +1141,116 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const arPucker = float(0).toVar();
       const arCav = float(0).toVar();
       const areolaBump = vec3(0).toVar();
-      const nipDx = abs(r.x).sub(nipX).toVar();
-      const nipDy = r.y.sub(nipY).toVar();
-      If(
-        bareChest
-          .greaterThan(0)
-          .and(trunk.greaterThan(0))
-          .and(r.z.greaterThan(0.075))
-          .and(abs(nipDx).lessThan(0.14))
-          .and(abs(nipDy).lessThan(0.14)),
-        () => {
-          const arRx = look.areolaRadius.mul(look.areolaContract).max(0.008).toVar();
-          const arRy = arRx.mul(mix(0.94, 1, look.female)).toVar();
-          const plane = areolaPlane(look, isLeftBreast, nipDx, nipDy);
-          const spanX = arRx.mul(3.1).toVar();
-          const spanY = arRy.mul(3.1).toVar();
-          const nxNorm = plane.x.div(spanX);
-          const nyNorm = plane.y.div(spanY);
-          const arCos = cos(look.nippleAngle).toVar();
-          const arSin = sin(look.nippleAngle).toVar();
-          const rotU = nxNorm.mul(arCos).sub(nyNorm.mul(arSin)).toVar();
-          const rotV = nxNorm.mul(arSin).add(nyNorm.mul(arCos)).toVar();
-          const nipFront = smoothstep(0.075, 0.12, r.z).mul(trunk);
-          insideArBox.assign(
-            smoothstep(0.49, 0.44, max(abs(rotU), abs(rotV)))
-              .mul(nipFront)
-              .mul(bareChest),
+      If(region.inside, () => {
+        const arRx = look.areolaRadius.mul(look.areolaContract).max(0.008).toVar();
+        const arRy = arRx.mul(mix(0.94, 1, look.female)).toVar();
+        const plane = areolaPlane(look, isLeftBreast, region.dx, region.dy);
+        const spanX = arRx.mul(3.1).toVar();
+        const spanY = arRy.mul(3.1).toVar();
+        const angle = isLeftBreast.select(look.nippleAngle.x, look.nippleAngle.y);
+        const arCos = cos(angle).toVar();
+        const arSin = sin(angle).toVar();
+        const rotate = (p: N) => {
+          const u = p.x.div(spanX);
+          const v = p.y.div(spanY);
+          return vec2(u.mul(arCos).sub(v.mul(arSin)), u.mul(arSin).add(v.mul(arCos))).toVar();
+        };
+        const rotated = rotate(plane);
+        insideArBox.assign(
+          smoothstep(0.49, 0.44, max(abs(rotated.x), abs(rotated.y))).mul(region.weight),
+        );
+        If(insideArBox.greaterThan(0), () => {
+          // Columns of the fitted chart, including the mirror on the right.
+          const hand = isLeftBreast.select(float(1), float(-1));
+          const xAxis = areolaPlane(look, isLeftBreast, hand, float(0));
+          const yAxis = areolaPlane(look, isLeftBreast, float(0), float(1));
+          const delta = (d: N) => rotate(xAxis.mul(d.x).add(yAxis.mul(d.y)));
+          const { normal: arNormTex, tint: arTintTex } = areolaPanels(
+            scans.areola,
+            rotated.add(0.5),
+            delta(across),
+            delta(down),
           );
-          If(insideArBox.greaterThan(0), () => {
-            const areolaUv = vec2(rotU.add(0.5), rotV.add(0.5)).clamp(0.01, 0.99);
-            // Clamped analytic UV footprint keeps mipmaps sharp up close and shimmer-free afar with zero panel bleed.
-            const arFoot = max(across.length(), down.length()).div(spanX).min(0.015).toVar();
-            const gX = vec2(arFoot.mul(0.492), float(0));
-            const gY = vec2(float(0), arFoot);
-            const arNormTex = texture(
-              scans.areola,
-              vec2(areolaUv.x.mul(0.492).add(0.004), areolaUv.y),
-            )
-              .grad(gX, gY)
-              .xyz.toVar();
-            const arTintTex = texture(
-              scans.areola,
-              vec2(areolaUv.x.mul(0.492).add(0.504), areolaUv.y),
-            )
-              .grad(gX, gY)
-              .xyz.toVar();
 
-            // Border softness shapes the organic melanin perimeter: crisp tidy rim (petite) to feathered halo (saucer).
-            const borderSoft = look.nippleProps.x;
-            const nipTexAmt = look.nippleProps.y;
-            const edgeHalf = mix(float(0.09), float(0.44), borderSoft);
-            const edgeMask = smoothstep(
-              float(0.5).sub(edgeHalf),
-              float(0.5).add(edgeHalf),
-              arTintTex.x,
-            );
-            const internalMottle = arTintTex.x.sub(0.84).mul(0.3).add(1).clamp(0.74, 1.12);
-            areola.assign(edgeMask.mul(internalMottle).clamp(0, 1).mul(insideArBox));
-            areolaVasc.assign(arTintTex.y.mul(insideArBox));
+          // Border softness shapes the organic melanin perimeter: crisp tidy rim (petite) to feathered halo (saucer).
+          const borderSoft = look.nippleProps.x;
+          const nipTexAmt = look.nippleProps.y;
+          const edgeHalf = mix(float(0.09), float(0.44), borderSoft);
+          const edgeMask = smoothstep(
+            float(0.5).sub(edgeHalf),
+            float(0.5).add(edgeHalf),
+            arTintTex.x,
+          );
+          const internalMottle = arTintTex.x.sub(0.84).mul(0.3).add(1).clamp(0.74, 1.12);
+          areola.assign(edgeMask.mul(internalMottle).clamp(0, 1).mul(insideArBox));
+          areolaVasc.assign(arTintTex.y.mul(insideArBox));
 
-            // Smooth-muscle contraction puckering from Right Panel B (strong in Cold, moderate in Aroused).
-            const puckerDrive = look.cold
-              .mul(0.95)
-              .add(look.arousal.mul(0.4))
-              .mul(mix(float(0.55), float(1.35), nipTexAmt))
-              .toVar();
-            const puckerWave = arTintTex.z.sub(0.5).mul(2).mul(puckerDrive);
-            arPucker.assign(puckerWave.mul(insideArBox));
+          // Smooth-muscle contraction puckering from Right Panel B (strong in Cold, moderate in Aroused).
+          const puckerDrive = look.cold
+            .mul(0.95)
+            .add(look.arousal.mul(0.4))
+            .mul(mix(float(0.55), float(1.35), nipTexAmt))
+            .toVar();
+          const puckerWave = arTintTex.z.sub(0.5).mul(2).mul(puckerDrive);
+          arPucker.assign(puckerWave.mul(insideArBox));
 
-            // Deterministic 14-tubercle Montgomery's field matching surface.ts L5 3D domes 1:1.
-            const mont = montgomeryField(
-              plane.x,
-              plane.y,
-              arRx,
-              look.seed,
-              look.montgomery,
-              look.cold,
-              look.arousal,
-              isLeftBreast,
-            );
-            montCrown.assign(mont.crown.mul(insideArBox));
-            montMoat.assign(mont.moat.mul(insideArBox));
+          // Use the same tubercles as the displaced surface.
+          const mont = montgomeryField(
+            plane.x,
+            plane.y,
+            arRx,
+            look.seed,
+            look.montgomery,
+            look.cold,
+            look.arousal,
+            isLeftBreast,
+          );
+          montCrown.assign(mont.crown.mul(insideArBox));
+          montMoat.assign(mont.moat.mul(insideArBox));
 
-            // Micro-cavity combines 4K normal cavity, smooth-muscle pucker furrows, and soft tubercle sulcus.
-            arCav.assign(
-              arNormTex.z
-                .sub(0.5)
-                .mul(mix(float(0.84), float(1.36), nipTexAmt))
-                .add(puckerWave.mul(0.11))
-                .sub(mont.moat.mul(0.05))
-                .mul(insideArBox),
-            );
+          // Micro-cavity combines 4K normal cavity, smooth-muscle pucker furrows, and soft tubercle sulcus.
+          arCav.assign(
+            arNormTex.z
+              .sub(0.5)
+              .mul(mix(float(0.84), float(1.36), nipTexAmt))
+              .add(puckerWave.mul(0.11))
+              .sub(mont.moat.mul(0.05))
+              .mul(insideArBox),
+          );
 
-            // Exact tangent-space reconstruction for areola.avif + subtle sub-vertex Montgomery slope + organic pucker.
-            const sideSign = r.x.greaterThanEqual(0).select(float(1), float(-1));
-            const rawTanU = vec3(sideSign, float(0), float(0));
-            const arTanU = normalize(rawTanU.sub(n0.mul(dot(rawTanU, n0))).add(vec3(1e-6, 0, 0)));
-            const rawTanV = vec3(0, 1, 0);
-            const arTanV = normalize(rawTanV.sub(n0.mul(dot(rawTanV, n0))).add(vec3(1e-6, 0, 0)));
-            const arGu = arNormTex.x.sub(0.5).mul(2);
-            const arGv = float(0.5).sub(arNormTex.y).mul(2);
-            const arDx = arGu.mul(arCos).add(arGv.mul(arSin));
-            const arDy = arGv.mul(arCos).sub(arGu.mul(arSin));
-            const radLen = max(sqrt(sq(plane.x).add(sq(plane.y))), float(1e-4));
-            const puckerU = plane.x
-              .mul(0.75)
-              .sub(plane.y.mul(0.45))
-              .div(radLen)
-              .mul(puckerWave)
-              .mul(0.16);
-            const puckerV = plane.y
-              .mul(0.75)
-              .add(plane.x.mul(0.45))
-              .div(radLen)
-              .mul(puckerWave)
-              .mul(0.16);
-            const areolaIntensity = insideArBox.mul(
-              float(0.72)
-                .add(nipTexAmt.mul(0.52))
-                .add(look.cold.mul(0.52))
-                .add(look.arousal.mul(0.24)),
-            );
-            // Keep Montgomery shader slope light (0.24) because L5 geometry already carries the exact 3D dome normals.
-            areolaBump.assign(
-              arTanU
-                .mul(arDx.add(puckerU).mul(areolaIntensity).mul(1.16).add(mont.gradU.mul(0.24)))
-                .add(
-                  arTanV.mul(
-                    arDy.add(puckerV).mul(areolaIntensity).mul(1.16).add(mont.gradV.mul(0.24)),
-                  ),
-                ),
-            );
-          });
-        },
-      );
+          // The atlas encodes directions, not heights. The gradient
+          // of atlas V is perpendicular to the lines of constant V.
+          // Carry it through the fitted chart to get the same unit
+          // tangent frame as the attached mesh, even on a wide patch.
+          const toLive = (g: N) => site.poseSlope(vec3(dot(xAxis, g), dot(yAxis, g), 0));
+          const gradV = toLive(vec2(arSin.mul(spanY).div(spanX), arCos)).toVar();
+          const tanV = gradV.div(gradV.length().max(1e-6)).toVar();
+          const tanU = cross(tanV, n0).mul(hand);
+          const mapped = tanU
+            .mul(arNormTex.x.sub(0.5).mul(2))
+            .add(tanV.mul(float(0.5).sub(arNormTex.y).mul(2)));
+          const radLen = max(sqrt(sq(plane.x).add(sq(plane.y))), float(1e-4));
+          const puckerU = plane.x
+            .mul(0.75)
+            .sub(plane.y.mul(0.45))
+            .div(radLen)
+            .mul(puckerWave)
+            .mul(0.16);
+          const puckerV = plane.y
+            .mul(0.75)
+            .add(plane.x.mul(0.45))
+            .div(radLen)
+            .mul(puckerWave)
+            .mul(0.16);
+          const gain = insideArBox.mul(areolaGain(look)).toVar();
+          // The puckering and tubercles are physical height gradients.
+          // The fine mesh already carries most of the tubercle relief.
+          const relief = vec2(puckerU, puckerV)
+            .mul(gain)
+            .add(vec2(mont.gradU, mont.gradV).mul(0.24));
+          areolaBump.assign(mapped.mul(gain).add(toLive(relief)));
+        });
+      });
 
       // Subtle physiological chest/neck vasocongestion flush during semi/aroused states.
       const arousalFlush = float(0).toVar();
@@ -1899,21 +1900,14 @@ export function attachedSkinMaterial(
     let colour: N;
 
     if (isNipple) {
-      // High-poly 3D nipple papilla sampling mipmapped 4K areola.avif with bleed-free clamped analytic gradients.
-      // Matches skinMaterial identically at papF = 0 to eliminate any visible root seam ring!
-      const arUv = anat.xy.clamp(0.01, 0.99);
+      const { normal: arNorm, tint: arTint } = areolaPanels(
+        scans.areola,
+        anat.xy,
+        uvAcross,
+        uvDown,
+      );
       const papF = anat.z.toVar();
       nipPapF = papF;
-      const spanM = look.areolaRadius.mul(look.areolaContract).max(0.008).mul(3.1);
-      const arFoot = max(across.length(), down.length()).div(spanM).min(0.015).toVar();
-      const gX = vec2(arFoot.mul(0.492), float(0));
-      const gY = vec2(float(0), arFoot);
-      const arNorm = texture(scans.areola, vec2(arUv.x.mul(0.492).add(0.004), arUv.y))
-        .grad(gX, gY)
-        .toVar();
-      const arTint = texture(scans.areola, vec2(arUv.x.mul(0.492).add(0.504), arUv.y))
-        .grad(gX, gY)
-        .toVar();
       const crinkle = anat2.y;
       const erect = anat2.w;
       const borderSoft = look.nippleProps.x;
@@ -1984,12 +1978,8 @@ export function attachedSkinMaterial(
           .mul(hand)
           .add(vec3(0, 1e-6, 0)),
       );
-      const baseIntensity = float(0.72)
-        .add(nipTexAmt.mul(0.52))
-        .add(look.cold.mul(0.52))
-        .add(look.arousal.mul(0.24));
       const papIntensity = mix(
-        baseIntensity.mul(1.16),
+        areolaGain(look),
         float(0.86).add(nipTexAmt.mul(0.48)).add(crinkle.mul(0.48)),
         papF,
       );

@@ -141,7 +141,7 @@ export function regionalMaterial(
     ? -0.015
     : 0.032 * age * (1 - 0.65 * firmness) + 0.085 * clamp(ptosis - 0.25, -0.2, 0.75);
   const stiffness = new Float64Array(2 * n);
-  const shearScale = new Float64Array(n);
+  const shearScale = new Float64Array(2 * n);
   const density = new Float64Array(2 * n);
   const damping = new Float32Array(n);
   const axillaryTether = new Float32Array(n);
@@ -182,8 +182,8 @@ export function regionalMaterial(
     const thick = smooth(0.005, 0.045, depth[v]!);
     const lock =
       midlineAttachment(ax, y, z) * mix(1, 1 / (1 + (h / scale.root) ** 4), scale.compliance);
-    const mobileBreast = implanted ? 0 : smooth(0.001, 0.012, h) * (1 - lock);
-    shearScale[i] = mix(1, shear * (1 - 0.54 * scale.compliance), mobileBreast);
+    const free = smooth(0.001, 0.012, h) * (1 - lock);
+    const naturalSupport = implanted ? 0 : free;
     const gluteE = base.fat * (0.78 + 0.72 * tone + 0.38 * upper);
     // Gravitational stress rises with column thickness. Increase the
     // effective support of a deep implant while retaining finite compliance.
@@ -206,6 +206,13 @@ export function regionalMaterial(
             ? 1.08 + 0.46 * glandFraction
             : 0.86 - 0.1 * thick);
       const at = layer * n + i;
+      // A supported implant still moves with its envelope. Allow more
+      // shear near the skin than in the core, keeping the attachment and
+      // resistance to compression intact. Recruit support under heavy loads.
+      const slip = implanted
+        ? 1 - (deep ? 0.56 : 0.86) * scale.compliance
+        : shear * (1 - 0.54 * scale.compliance);
+      shearScale[at] = mix(1, slip, free);
       const bulk = mix(mix(base.bulk[at]!, gluteLayer, glute), breastLayer, chest);
       stiffness[at] = mix(bulk, 18000, lock);
       // Nominal breast adipose and glandular densities, kg/m³.
@@ -219,7 +226,7 @@ export function regionalMaterial(
     // longer time scale than a firm or closely tethered attachment.
     const gluteLoss = 12.5 + 2.5 * tone - 3.8 * loose;
     const breastLoss = implanted
-      ? 45
+      ? 19
       : 8.4 + 5.4 * firmness - 1.7 * load - 1.2 * ptosis + 1.1 * adiposity;
     // Thin tissue follows the ribs. Scale the 20 mm reference depth
     // with the linear size of the load, leaving the free pole mobile.
@@ -228,7 +235,7 @@ export function regionalMaterial(
       mix(mix(base.damping[i]!, gluteLoss, mobile), breastLoss * scale.loss, chest) + wallLoss;
     // Skin above the free pole extends first. The same fibres progressively
     // recruit as the load pulls them taut, while the underside can shorten.
-    const stretch = mobileBreast * suspension;
+    const stretch = naturalSupport * suspension;
     fibreLength[i] =
       1 +
       slack * smooth(0.003, 0.015, h) +
@@ -263,7 +270,7 @@ export function regionalMaterial(
       axillaryTether[i]! +
       (scale.fold * fold) / (1 + (h / ((1.85 - 0.65 * scale.compliance) * scale.root)) ** 2) ** 2;
     septa.rate[i] = 360 * glute * (1 - lock);
-    if (mobileBreast > 0) {
+    if (naturalSupport > 0) {
       // The lower surface hangs from higher on the ribs. For a lower
       // resting pole the attachment spans more of the breast footprint.
       // Taper to zero at the rim and limit the rise on deep projections.
@@ -274,7 +281,7 @@ export function regionalMaterial(
       // 15 mm reference span. The actual rest length comes from the cage.
       const span2 = scale.stress ** 2 + (rise / 0.015) ** 2;
       septa.rise[i] = rise;
-      septa.rate[i]! += (5400 * mobileBreast * smooth(0.005, 0.025, h)) / span2;
+      septa.rate[i]! += (5400 * naturalSupport * smooth(0.005, 0.025, h)) / span2;
     }
     tissue.overhang[i] = h > 0.005 ? 1 : 0;
     tissue.medial[i] = 0;
@@ -287,8 +294,7 @@ export function regionalMaterial(
   }
   return {
     young: average(stiffness, n),
-    shearScale: (a: number, b: number, c: number) =>
-      (shearScale[a]! + shearScale[b]! + shearScale[c]!) / 3,
+    shearScale: average(shearScale, n),
     density: average(density, n),
     damping,
     axillaryTether,

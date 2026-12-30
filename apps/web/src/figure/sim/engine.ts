@@ -341,8 +341,9 @@ export class Engine {
     }
     yield;
     if (fitChestWall(person)) {
-      yield* anatomy.flattenChest(skin);
-      yield* anatomy.flattenChest(core);
+      const growth = Math.max(0, (chestTarget ?? c.chest) - c.chest) / 100;
+      yield* anatomy.flattenChest(skin, growth);
+      yield* anatomy.flattenChest(core, growth);
     }
     if (person.pregnancyWeeks && person.pregnancyWeeks > 8) {
       const before = volume(skin, model.skinQuads);

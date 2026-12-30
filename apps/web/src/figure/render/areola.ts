@@ -5,16 +5,15 @@ const { cos, exp, float, max, mix, sin, smoothstep, sqrt } = tsl;
 const sq = (v: N): N => v.mul(v);
 
 /**
- * Tight bilateral elliptical L5 subdivision predicate covering the female chest
- * areola region across all breast shapes, volumes and saucer areola scales.
- * Shared verbatim by `surface.ts` (`mask5`) and `nipples.ts` (`anchorOnSurfaceWork`)
- * so the 3D papilla anchor sits flush on the exact L5 subdivided skin.
+ * Each level-five patch spans the pole, the inner return to the sternum
+ * and the lower fold. Use this same boundary for attachment stencils so
+ * higher or more widely placed collars sit on the displayed surface.
  */
 export function isBreastAreolaL5(x: number, y: number, z: number): boolean {
   if (z <= 0.068) return false;
   const ax = Math.abs(x);
-  const dx = (ax - 0.106) / 0.054;
-  const dy = (y - 1.206) / 0.06;
+  const dx = (ax - 0.101) / 0.069;
+  const dy = (y - 1.214) / 0.072;
   return dx * dx + dy * dy < 1;
 }
 

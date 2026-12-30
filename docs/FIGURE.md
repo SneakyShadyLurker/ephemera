@@ -421,7 +421,14 @@ The front and side views differ in scale and angle. As in this
 [3D shape analysis](https://www.jstage.jst.go.jp/article/jte/52/6/52_6_243/_article/-char/en),
 shape can vary independently of size. For each of the 14
 breast profiles, `body/anatomy.ts` fits upper, lower and transverse curves
-to the ribcage. Width and height grow with volume and fitted ribcage size.
+to the ribcage. A thin-plate spline through the perimeter of the whole
+anterior chest reconstructs a continuous rib wall, including the sternum.
+It preserves the broad arc of a measured chest. Each side grows from that
+wall toward its own projection axis. A firm, full upper pole curves back
+into its attachment. Increasing projection narrows and shortens its footprint
+and deepens the cap. The profile also sets the taper and lower fullness.
+The cap's contribution decreases as the load outgrows the attachment.
+Width and height grow with volume and fitted ribcage size.
 The surface spreads sideways along the chest wall and around the lower curve,
 tapering at the sternum and arm. Spacing controls attachment and splay changes
 direction. The surface landmark and lower fold emerge gradually from the
@@ -468,12 +475,14 @@ the side view supplies projection between waist and fold. The engine applies
 the difference from a neutral contour to the fitted pelvis. It compensates
 for changes in circumference when the card specifies a hip measurement.
 
-The nipple close-ups inform the proportions of the papilla and areola across
-the ten phenotypes (`body/sections.ts`); the inverted and derived profiles are
-modelling estimates. A study of 600 adult breasts (PMID 18626683) gives a scale
-check for the diameters. Each side uses the central relief of its own dome to
-place the attachment after gravity and contact, following the L5 subdivided skin
-in `render/areola.ts` and `render/nipples.ts`. The local scale sets the
+The nipple close-ups inform the proportions of the papilla and areola.
+The ten profiles in `body/sections.ts` include estimates for shapes without
+a plate. A [study of 600 adult breasts](https://pubmed.ncbi.nlm.nih.gov/18626683/)
+gives a scale check for the diameters. After gravity and contact each side
+locates the attachment on its own settled surface. Spacing and splay guide
+the outward angle. Profile pitch, support and droop guide the vertical angle.
+The attachment follows the level-five skin in `render/areola.ts` and
+`render/nipples.ts`. The local scale sets the
 areola's outline, 16 per-person seeded 3D Montgomery tubercles, smooth-muscle
 puckering, and dome or inversion dimple, and seats the 80×128 papilla mesh on
 the curved surface. In motion, the base stretches and shears with the skin while
@@ -482,6 +491,15 @@ a viscoelastic cantilever and contact solver (`sim/nipple.ts`, mirrored in
 and axial resistance, subareolar cushion compliance, volume-preserving Poisson
 radial bulge, and Coulomb sliding friction against moving palms, upper-arm and
 thigh capsules, the opposing breast medial cleavage plane, and the floor.
+The [fibrous papilla and more pliable areola](https://pmc.ncbi.nlm.nih.gov/articles/PMC4115772/)
+share a normal load like two springs in series. Papilla radius and projection
+affect bending and shortening. The area of the surrounding ellipse sets a
+separate recovery rate. A soft, puffy patch yields more and a broad patch
+returns more slowly. Each layer has its own travel limit. Even under deep
+compression the tip is measured from the moving base. The volume mesh
+already carries the breast's mass, so only the raised layer adds local
+inertia. Its displacement carries the collar and tapers into the skin
+around the rim. The rates and relative stiffnesses are estimates.
 
 `sim/material.ts` estimates density, stiffness and damping in two layers
 between the muscle wall and the skin. The breast mixture uses nominal
@@ -546,10 +564,12 @@ the volume mesh moves the much finer display surface.
 
 Thin tissue follows the ribs closely. Farther from the chest wall, motion
 persists longer after a step. [Treadmill measurements](https://pubmed.ncbi.nlm.nih.gov/21077006/)
-give a scale check for walking. Augmented profiles keep firm support and
-strong damping at every age. Deeper implants have more support to carry
-the extra weight. The surrounding tissue still moves, and a saved low
-attachment stays low.
+give a scale check for walking. [Running measurements](https://pubmed.ncbi.nlm.nih.gov/22705551/)
+also relate motion to breast mass. Augmented profiles keep a firm core and
+attachment at every age. The surface layer shears more easily than the
+deeper layer, with the same resistance to volume loss. This lets a rapid
+turn load the two sides differently. Deeper implants have more support
+to carry the extra weight, and a saved low attachment stays low.
 
 For each side, the excess depth above also estimates the load per unit
 area at the attachment. Increasing it recruits deeper support at the
@@ -857,7 +877,9 @@ frame before subdivision.
   nearly incompressible layers displaces neighbouring tissue. The solver
   releases the load when a gap opens. Skin smoothing and subdivision
   preserve the indentation, with 0.05 mm per side to distinguish coincident
-  faces. This is a reduced model. [MRI measurements of compression](https://pubmed.ncbi.nlm.nih.gov/21452705/)
+  faces. The final correction fades out before the fixed sternal strip
+  so that neighbouring contact cannot pull that skin onto the tangent.
+  This is a reduced model. [MRI measurements of compression](https://pubmed.ncbi.nlm.nih.gov/21452705/)
   show substantial variation in deformation between individuals.
 - **Upper-arm pressure.** Standing and moving contact use the same
   skin patches. The upper arm bone sets the direction of compression.
@@ -992,14 +1014,14 @@ levels three through six are composed once into a single sparse operator from
 level two, and surface positions ping-pong in place across displayed poses.
 At full-body distances where regional triangles are sub-pixel, visibility-buffer
 rendering uses the conforming level-two mesh (about 508k vertices and 1.02M
-triangles); close-ups switch to the full 1.80M-vertex, 3.60M-triangle mesh
-partitioned into 15 anatomical frustum bands, with level-five refinement over
-each breast areola. Local refinement
-also covers the ear and jaw. Between levels the renderer checks how far the
+triangles). Close-ups switch to the full 1.86M-vertex, 3.73M-triangle mesh
+partitioned into 15 anatomical frustum bands. Each breast has a level-five
+patch across the pole, inner curve and lower fold. The two surfaces form the
+cleft without a carved groove. Local refinement also covers the ear and
+jaw. Between levels the renderer checks how far the
 control points moved along the surface normal. It refines sharply curved
 areas and uses both faces of each shared edge at a resolution boundary.
-The current template produces about 1.80 million vertices and 3.60 million
-triangles. The shared mesh refines the full range of seeded forehead
+The shared mesh refines the full range of seeded forehead
 grooves, including the shoulders on either side of each groove.
 The renderer caches fixed facial relief in
 template space and updates expression folds with the pose. The passes add
@@ -1063,7 +1085,11 @@ are linear data. The person's seed places the detail before shaping or motion.
 
 The separate 4096 × 2048 linear `areola.avif` (2048 × 2048 relief and
 pigment/vascular/pucker panels, generated by `scripts/figure/complexion.py`)
-and intimate maps use their own local coordinates.
+and intimate maps use their own local coordinates. Each side has its own
+seeded rotation. Its attached mesh and surrounding skin share the same
+fitted coordinates. Texture filtering follows the projected chart.
+Both surfaces use unit tangents for the normal map so widening the patch
+does not introduce a step in relief at the collar.
 Each iris has its own texture orientation. The cornea reflects the sun,
 the window and the cooler ceiling above the warm floor. The moving lids
 shade the reflection.
@@ -1138,8 +1164,9 @@ most of the work is in not shading what nobody sees:
   Both paths decode them before interpolation. Total displacement retains
   full precision in `traits.y`.
   The body shadow caster samples the moving, displaced skin at base
-  vertices. It halves the edge spacing at chest and seat folds and fine
-  facial features, and quarters it at the front of the hips and the navel.
+  vertices. It halves the edge spacing at seat folds and fine facial
+  features, and quarters it across the anterior chest, front of the hips
+  and navel.
   Both sides of an edge use the same samples. This keeps the mesh closed
   and lets light reach the bottom of narrow creases. Attached anatomy
   and long hair strands use stride-2 decimation.
@@ -1259,9 +1286,9 @@ pair of synthetic characters in Chromium.
   assumes uniform density for the centre of mass and solves only height and
   a limited pitch. It does not simulate a mattress or passive articulation
   of every joint. An explicitly braced limb can unload nearby tissue.
-  Nipple-areola dynamics use a single-mode viscoelastic cantilever and tip-probe
-  contact model calibrated by phenotype and physiological state, not a
-  volumetric finite-element mesh. Contact is within one body. The palm
+  Nipple-areola dynamics approximate the papilla with a viscoelastic
+  cantilever and the surrounding tissue with a yielding base. Local contact
+  samples the tip. Contact is within one body. The palm
   approximates pressure over a patch. Individual fingers and garment
   thickness have no separate collision solve.
 - Supported ranges are ages 18 to 90, heights 145 to 205 cm, and BMI 15 to 55.
@@ -1332,8 +1359,8 @@ Each neutral pose pairs a right profile (`<shape>_side.png`) with a front
 or rear view (`<shape>_front.png` or `<shape>_rear.png`).
 
 - `breasts/` covers all 14 `BREAST_SHAPES` from the front and side.
-- `nipples/` covers all `NippleShape` values except `inverted` in close-up
-  from the front and side.
+- `nipples/` includes front and side close-ups of the `classic`, `flat`,
+  `prominent` and `puffy` profiles.
 - `butt/` covers all nine `BUTT_SHAPES` from the rear and side.
 
 `manifest.json` lists dimensions, views and summaries. Open `gallery.html`

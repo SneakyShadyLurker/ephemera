@@ -132,6 +132,89 @@ describe("nipple-areola viscoelastic physics", () => {
     expect(firm.omegaAxial).toBeGreaterThan(soft.omegaAxial * 1.35);
   });
 
+  it("shares pressure with the areola and lets broad, puffy tissue yield and return more slowly", () => {
+    const base = specOf({ breasts: "EU 75D" });
+    const root = [0.1, 1.2, 0.2] as const;
+    const press = (shape: "petite" | "puffy", areolaScale: number) => {
+      // Same material input and tip excursion. Only profile and patch size change.
+      const nipples = {
+        ...base.intimate.nipples,
+        shape,
+        firmness: 0.5,
+        puffiness: 0.19,
+        areolaScale,
+      };
+      const spec = { ...base, intimate: { ...base.intimate, nipples } };
+      const p = nipplePhysicsParams(spec, 1, "relaxed", 1, 0.02);
+      const s = createNippleState();
+      const step = (indent = 0) =>
+        stepNippleTissue(
+          s,
+          p,
+          root,
+          U,
+          V,
+          N,
+          STAND_G,
+          1,
+          1 / 60,
+          !s.valid,
+          indent > 0
+            ? {
+                probe: {
+                  center: [root[0], root[1], root[2] + p.height + 0.025 - indent],
+                  velocity: [0, 0, 0],
+                  radius: 0.025,
+                },
+              }
+            : undefined,
+        );
+      step();
+      for (let i = 0; i < 20; i++) step(0.0009);
+      const at = (z: number) =>
+        evalNippleDeform(0, 0, z, p.height, s.bendU, s.bendV, s.compressN, s.bulgeR, s.cushionN).n;
+      expect(p.height - at(p.height)).toBeCloseTo(0.0009, 5);
+      expect(at(0)).toBeCloseTo(s.cushionN, 8);
+      const sink = -at(0);
+      for (let i = 0; i < 4; i++) step();
+      const residual = -at(0) / sink;
+      for (let i = 0; i < 28; i++) step();
+      expect(Math.abs(at(0))).toBeLessThan(0.00001);
+      // A deep press can carry the tip behind its original base. The
+      // pad must keep yielding as the projecting part shortens.
+      if (shape === "puffy") {
+        let last = sink;
+        for (const depth of [0.0014, 0.0025, 0.0035]) {
+          for (let i = 0; i < 20; i++) step(depth);
+          expect(-at(0)).toBeGreaterThan(last);
+          expect(p.height - at(p.height)).toBeCloseTo(depth, 5);
+          last = -at(0);
+        }
+      }
+      // At a half and a full normal gravity load the base should reach
+      // distinct equilibria. A patch stuck against its stop cannot do so.
+      const lean = (angle: number) => {
+        const c = Math.cos(angle),
+          sin = Math.sin(angle);
+        for (let i = 0; i < 80; i++) {
+          stepNippleTissue(s, p, root, U, [0, c, sin], [0, -sin, c], STAND_G, 1, 1 / 60, i === 0);
+        }
+        return at(0);
+      };
+      const half = lean(Math.PI / 6);
+      expect(half).toBeGreaterThan(0);
+      expect(lean(Math.PI / 2)).toBeGreaterThan(1.5 * half);
+      return { sink, residual };
+    };
+    const petite = press("petite", 1);
+    const puffy = press("puffy", 1);
+    const broad = press("puffy", 1.5);
+    expect(puffy.sink).toBeGreaterThan(2 * petite.sink);
+    expect(puffy.residual).toBeGreaterThan(petite.residual);
+    expect(broad.sink).toBeGreaterThan(puffy.sink);
+    expect(broad.residual).toBeGreaterThan(puffy.residual);
+  });
+
   it("bends inertially under breast acceleration with firmness-dependent resistance and settles cleanly", () => {
     const base = specOf({ height: "168cm", weight: "60kg", breasts: "EU 75D" });
     const makeParams = (firmness: number, state: "relaxed" | "cold") =>

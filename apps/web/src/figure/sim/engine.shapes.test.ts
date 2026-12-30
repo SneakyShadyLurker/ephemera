@@ -93,6 +93,7 @@ describe("a body", () => {
       expect(shape.nippleRight[0]).toBeLessThan(-0.05);
       // Verify strict sternal separation: midline chest tissue stays anchored (zero uniboob bridge).
       let maxMidMound = 0;
+      let sternum = -Infinity;
       for (let v = 0; v < engine.model.skinCount; v++) {
         if (
           Math.abs(T[3 * v]!) < 0.007 &&
@@ -101,6 +102,7 @@ describe("a body", () => {
           T[3 * v + 2]! > 0.05
         ) {
           maxMidMound = Math.max(maxMidMound, shape.traits[4 * v + 2]!);
+          sternum = Math.max(sternum, shape.skin[4 * v + 2]!);
         }
       }
       expect(maxMidMound).toBeLessThan(0.001);
@@ -108,8 +110,17 @@ describe("a body", () => {
       // the settled span of the material above half relief on each side.
       for (const side of [-1, 1]) {
         let peak = 0;
+        let front = -Infinity;
         for (let v = 0; v < engine.model.skinCount; v++) {
-          if (side * T[3 * v]! > 0) peak = Math.max(peak, shape.traits[4 * v + 2]!);
+          if (side * T[3 * v]! <= 0) continue;
+          const height = shape.traits[4 * v + 2]!;
+          peak = Math.max(peak, height);
+          if (height > 0.005) front = Math.max(front, shape.skin[4 * v + 2]!);
+        }
+        if (expectedShape === "augmented") {
+          // A stationary midline can still be a raised bridge left in
+          // the scan. Measure both actual loaded poles against the wall.
+          expect(front - sternum).toBeGreaterThan(0.024);
         }
         let inner = Infinity;
         let outer = -Infinity;
@@ -190,6 +201,45 @@ describe("a body", () => {
     expect(maxMoundH(asym, 1)).toBeGreaterThan(maxMoundH(asym, -1) + 0.003);
     expect(asym.nippleLeft[1]).toBeLessThan(asym.nippleRight[1] - 0.001);
   }, 45_000);
+
+  it("keeps projection adjustable on a firm dome without turning its landmarks outward", () => {
+    const base = specOf({
+      height: "168cm",
+      weight: "60kg",
+      breasts: "EU 75D, silicone augmented breasts",
+    });
+    const fitted = (projection: number) =>
+      build({
+        ...base,
+        breast: 590,
+        intimate: {
+          ...base.intimate,
+          breasts: {
+            ...base.intimate.breasts,
+            upperFullness: 1.4,
+            firmness: 1,
+            splay: 0,
+            projection,
+          },
+        },
+      });
+    const shallow = fitted(0.72);
+    const deep = fitted(1.42);
+    for (const side of [1, -1] as const) {
+      // The forward shift at the same volume must survive gravity.
+      // Compare the actual mounts, not the height of an unloaded column.
+      const on = (shape: Shape) => {
+        const [x, y] = side === 1 ? shape.nippleLeft : shape.nippleRight;
+        return anchorOnSurface(engine.model, shape.skin, x, y, 0.08, shape.traits);
+      };
+      const a = on(shallow);
+      const b = on(deep);
+      expect(b.pos[2] - a.pos[2]).toBeGreaterThan(0.01);
+      expect(side * b.N[0]).toBeGreaterThan(0);
+      expect(side * b.N[0]).toBeLessThan(Math.sin(Math.PI / 9));
+      expect(Math.abs(a.N[0] - b.N[0])).toBeLessThan(0.05);
+    }
+  });
 
   it.each([
     [18, 165, 44, 80],
