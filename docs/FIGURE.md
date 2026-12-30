@@ -838,9 +838,9 @@ gives it.
    the hair already below it, and gives in to gravity where the skull turns
    down. It meets the skin through a distance grid, slides off the shoulder to
    the front or the back, and ends at the hem. Hair that is drawn back passes
-   over the ear, and the sideburn hangs down before it. Short hair holds the angle it
-   grows at and is brushed down onto the rest. Tails and braids fall from
-   their tie (`body/ties.ts`) and rest on the back.
+   over the ear, and the sideburn hangs down before it. Short hair holds the
+   angle it grows at and is brushed down onto the rest. Tails and braids fall
+   from their tie (`body/ties.ts`) and rest on the back.
 3. **A cut** (`body/cuts.ts`) is a handful of numbers: which way the hair is
    combed, its angle at the root and the tip, how far it stands off the skull,
    layers, a fringe, tips that turn in or out. Measurements on the card set
@@ -1034,6 +1034,7 @@ most of the work is in not shading what nobody sees:
   shadows, ambient occlusion and diffuse colour bounce (`render/transport.ts`).
   They run at half width and height. The figure and furnishings sample four
   directions in opposing pairs for occlusion and bounce, the flat floor one.
+  Hair stands in the way of these rays and has [light of its own](#how-hair-takes-the-light).
   A depth-aware quadratic spline weights nearby samples for each
   full-resolution pixel.
   In a fold, the opposite surface may be hidden from the camera.
