@@ -22,6 +22,7 @@ export type Person = Pick<
   | "breast"
   | "groups"
   | "face"
+  | "faceLocks"
   | "seed"
 > & {
   proportions?: FigureSpec["proportions"];

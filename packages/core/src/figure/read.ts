@@ -3,7 +3,12 @@ import { castFieldLimit } from "../cast/limits.ts";
 import type { CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
 import { resolveFrame, typicalGirths } from "./anthropometry.ts";
-import { appearanceCues, noncurrent, withAppearanceCues } from "./appearance.ts";
+import {
+  appearanceCues,
+  noncurrent,
+  withAppearanceCues,
+  withoutDeniedMarks,
+} from "./appearance.ts";
 import {
   DEFAULT_IMPLANT_ML,
   implantStatus,
@@ -1427,7 +1432,7 @@ export const figureSubjectSeed = (characterId: string, name: string): number =>
   figureSeed(`${characterId}:${castKey(name)}`);
 
 /** The clauses of a description, so an adjective reaches only the noun beside it. */
-const clauses = (text: string): string[] => text.split(/[,;.]|\band\b|\bwith\b|\bbut\b/i);
+const clauses = (text: string): string[] => text.split(/[,;.!?\r\n]|\b(?:and|with|but)\b/i);
 
 /** How far an intensifier carries the word after it. */
 const degree = (clause: string): number =>
@@ -1437,22 +1442,113 @@ const degree = (clause: string): number =>
       ? 1.35
       : 1;
 
-const NEGATED_FACE_ADJ =
-  /\b(?:not|never|no|without|neither)\s+(?:an?\s+)?(?:(?:very|too|overly|particularly|really)\s+)?(?:[\p{L}-]+(?:\s+(?:or|nor)\s+(?:(?:very|too|overly)\s+)?[\p{L}-]+)*)/giu;
+// Each clause has already been split at conjunctions and punctuation.
+// A negation can cover a whole phrase, e.g. "no dark circles under the eyes".
+const FACE_NEGATION = /\b(?:not|never|no|without|neither|nor|lacks?|free of|devoid of)\s+.*/i;
+const BODY_SITE =
+  /\b(?:body|neck|collarbone|shoulders?|chest|breasts?|sternum|back|abdomen|stomach|belly|torso|navel|waist|hips?|thighs?|groin|buttocks?|butt|backside|ass|arse|bottom(?![- ]lips?\b)|rump|glutes?|genitals?|pubic|pussy|vulva|vagina|labia|penis|scrotum|(?:fore|upper )?arms?|wrists?|elbows?|hands?|fingers?|legs?|knees?|calves|calf|ankles?|feet|foot|toes?)\b/i;
+
+// Approximate sites in the same template millimetres as a portrait mark.
+// Positive x is the subject's left. Leave an unspecified cheek to the seed.
+const MARK_SITES: readonly (readonly [RegExp, number, number])[] = [
+  [/\bforehead\b/i, 19, 1640],
+  [/\btemples?\b/i, 60, 1615],
+  [/\bear[- ]?lobes?\b/i, 78, 1548],
+  [/\bears?\b/i, 79, 1588],
+  [/\b(?:eye)?brows?\b/i, 39, 1617],
+  [/\blower (?:eye)?lids?\b/i, 33, 1597],
+  [/\b(?:eye)?lids?\b/i, 33, 1608],
+  [/\b(?:cheekbones?|eyes?)\b/i, 39, 1581],
+  [/\b(?:nose|nostrils?)\b/i, 9, 1571],
+  [/\bcheeks?\b/i, 43, 1560],
+  [
+    /\b(?:below|under|beneath) (?:(?:the|her|his|their) )?(?:(?:bottom|lower)[- ])?lip\b/i,
+    14,
+    1517,
+  ],
+  [/\b(?:above|over) (?:(?:the|her|his|their) )?(?:(?:top|upper)[- ])?lip\b/i, 16, 1547],
+  [/\b(?:bottom|lower)[- ]lips?\b/i, 10, 1527],
+  [/\b(?:top|upper)[- ]lips?\b/i, 10, 1539],
+  [/\b(?:lips?|mouth)\b/i, 21, 1547],
+  [/\bjaw(?:line)?\b/i, 43, 1520],
+  [/\bchin\b/i, 10, 1501],
+];
+
+function facialMarks(
+  anchor: FigureSubject["anchor"],
+  appearance: string,
+  traits: Partial<Record<FaceTrait, number>>,
+  seed: number,
+) {
+  const sites: Pick<FigureSpec, "faceMark" | "faceScar"> = {};
+  const source = (text: string, facial: boolean) => ({
+    text,
+    facial,
+    current: clauses(withoutDeniedMarks(text)).filter((part) => !BODY_SITE.test(part)),
+  });
+  const sources = [
+    source(appearance, false),
+    source(anchor.face, true),
+    source(anchor.eyes, true),
+    source(anchor.skin, false),
+  ];
+  const blemish = /\b(?:acne|pimples?|blemish(?:es|ed)?)\b/i;
+  if (
+    sources.some(({ text }) => blemish.test(text)) &&
+    !sources.some(({ current }) => current.some((part) => blemish.test(part)))
+  )
+    delete traits.blemishes;
+  for (const [key, property, pattern] of [
+    ["scar", "faceScar", /\b(?:scars?|scarred)\b/i],
+    ["beautyMark", "faceMark", /\b(?:beauty (?:spot|mark)s?|moles?)\b/i],
+  ] as const) {
+    let mentioned = false;
+    let found = false;
+    let unlocated = false;
+    for (const { text, facial, current } of sources) {
+      if (pattern.test(text)) mentioned = true;
+      for (const clause of current) {
+        const match = pattern.exec(clause);
+        if (!match) continue;
+        const site = MARK_SITES.find(([where]) => where.test(clause));
+        if (!site && !facial && !/\b(?:face|facial)\b/i.test(clause)) {
+          // A bare "small mole" can corroborate an extracted facial mark.
+          // Don't pick its location or let it hide a later named site.
+          if (!clause.slice(match.index + match[0].length).trim()) unlocated = true;
+          continue;
+        }
+        const side = /\bleft\b/i.test(clause) ? 1 : /\bright\b/i.test(clause) ? -1 : 0;
+        if (site || side) {
+          const sign = side || (seed & 1 ? 1 : -1);
+          sites[property] = [sign * (site?.[1] ?? 43), site?.[2] ?? 1560];
+        }
+        traits[key] ??= 1.45 * degree(clause);
+        found = true;
+        break;
+      }
+      if (found) break;
+    }
+    // A body-only or negated mention can also mislead the model.
+    if (mentioned && !found && !unlocated) delete traits[key];
+  }
+  return sites;
+}
 
 function readFace(anchor: FigureSubject["anchor"]): Partial<Record<FaceTrait, number>> {
   // A named jaw or chin is stronger evidence than the usual outline
   // implied by a face shape, whichever the card mentions first.
   const outline: Partial<Record<FaceTrait, number>> = {};
   const specific: typeof outline = {};
-  const read = (text: string, about?: RegExp) => {
-    for (const rawClause of clauses(text)) {
+  const read = (text: string, fallback = "") => {
+    for (const rawClause of clauses(withoutDeniedMarks(text))) {
+      // Supply a missing noun only for bare adjectives. "Wide-set brows"
+      // in the eyes field says nothing about the spacing of the eyes.
+      const clause = rawClause.replace(FACE_NEGATION, "");
+      if (!clause.trim() || BODY_SITE.test(clause)) continue;
+      const explicit = FACE_WORDS.some(({ noun }) => noun.test(clause));
+      const subject = explicit ? clause : fallback;
       for (const { noun, traits: measured } of FACE_WORDS) {
-        if (!noun.test(about === undefined ? rawClause : `${rawClause} ${about.source}`)) continue;
-        // Strip negated trait adjectives ("not a wide nose", "no high cheekbones") before matching.
-        const clause = rawClause.replace(NEGATED_FACE_ADJ, (full) =>
-          measured.some(({ words }) => firstOf(full, words) !== undefined) ? " " : full,
-        );
+        if (!noun.test(subject)) continue;
         const traits = noun.test("face") ? outline : specific;
         for (const { trait, words } of measured) {
           const step = firstOf(clause, words);
@@ -1462,8 +1558,15 @@ function readFace(anchor: FigureSubject["anchor"]): Partial<Record<FaceTrait, nu
     }
   };
   read(anchor.face);
+  read(anchor.skin, "skin");
+  read(
+    anchor.hair
+      .split(/[,;.]/)
+      .filter((part) => /\bhairline\b/i.test(part))
+      .join(", "),
+  );
   // The eyes' field often holds adjectives alone, as in "green, almond-shaped".
-  read(anchor.eyes, /eyes/);
+  read(anchor.eyes, "eyes");
   return { ...outline, ...specific };
 }
 
@@ -1503,14 +1606,73 @@ function readHair(
   };
 }
 
+const BEARD_COLOUR = "(?:dark|light|black|brown|gr[ae]y|white|red|ginger|blond|sandy)";
+const BEARD_TRIM = "(?:short|trimmed|neat(?:ly groomed)?|(?:close[- ]?)?cropped|light)";
+// A beard or goatee includes the upper lip. Prefer it over an isolated
+// moustache whichever order a card lists them in.
 const BEARDS: Words<FigureBeard> = [
-  [/\b(?:clean-?shaven|beardless|smooth-?shaven|no beard)\b/i, "none"],
-  [/\b(?:stubble|stubbly|unshaven|five o'?clock shadow|scruff(?:y)?)\b/i, "stubble"],
+  [
+    /\b(?:stubble|stubbly|unshaven|five o'?clock shadow|scruff(?:y)?|(?:three|3)[- ]day beard)\b/i,
+    "stubble",
+  ],
   [/\b(?:goatee|van dyke)\b/i, "goatee"],
-  [/\b(?:short|trimmed|neat|close-?cropped|light) beard\b/i, "short"],
+  [new RegExp(`\\b${BEARD_TRIM}(?: ${BEARD_COLOUR}){0,2} beard\\b`, "i"), "short"],
   [/\b(?:beard(?:ed)?)\b/i, "full"],
   [/\b(?:moustache|mustache)\b/i, "moustache"],
 ];
+
+const FACIAL_HAIR =
+  `(?:(?:visible|noticeable|full|thick|long|${BEARD_TRIM}) )?(?:${BEARD_COLOUR} ){0,2}` +
+  "(?:beard|mou?stache|goatee|facial hair|stubble)\\b";
+const DENIED_HAIR = new RegExp(
+  "\\b(?:beardless\\b|(?:beard|facial hair)(?:[- ]free| (?:is )?shaved(?: off)?|\\s*[:=]\\s*(?:none|no|absent|shaved|(?:clean|smooth)[- ]?shaven))\\b|" +
+    `shav(?:ed|es|ing)(?: off)? (?:(?:his|her|their|the) )?${FACIAL_HAIR}|` +
+    `(?:no|without|neither|lacks?|free of|devoid of|doesn't have|does not have) (?:a |any )?(?:(?:sign|hint|trace) of )?${FACIAL_HAIR}` +
+    `(?:(?:, *${FACIAL_HAIR})*,? +(?:or|nor|and) ${FACIAL_HAIR})?)`,
+  "gi",
+);
+const otherGrooming = (text: string) =>
+  BODY_SITE.test(text) ||
+  /\b(?:head|scalp|armpits?|underarms?|balls|cock|testes|pubes|on the sides)\b|^\s*hair\s*:/i.test(
+    text,
+  );
+
+function readBeard(text: string, hair = false): FigureBeard | undefined {
+  let clean = false;
+  let best: FigureBeard | undefined;
+  for (const line of text.split(/[;!?\r\n]|\.(?!\d)/)) {
+    // Keep the site across a comma in a labelled measurement or hair list.
+    let ambiguous = hair;
+    const present = line.replace(DENIED_HAIR, (denial: string, index: number) => {
+      if (/\b(?:beard(?:less)?|facial hair|stubble)\b/i.test(denial) && !noncurrent(line, index))
+        clean = true;
+      return " ";
+    });
+    for (const raw of clauses(present)) {
+      // Read a label such as "Beard: short" like the equivalent "short beard".
+      const clause = raw.replace(/\b(?:beard|facial hair)\s*[:=]\s*(.+)/i, (_, label: string) =>
+        /\bmou?stache\b/i.test(label) ? label : `${label} beard`,
+      );
+      const facial = /\b(?:face|chin|cheeks?|jaw(?:line)?|facial hair)\b/i.test(clause);
+      if (facial) ambiguous = false;
+      if (otherGrooming(clause)) ambiguous = true;
+      // A specific style wins over a general absence, e.g. "no beard,
+      // just a moustache". A shaved head says nothing about either.
+      for (const [pattern, style] of BEARDS) {
+        if (style === best) break;
+        if (style === "stubble" && ambiguous && !facial) continue;
+        const match = pattern.exec(clause);
+        if (match && !noncurrent(clause, match.index)) {
+          best = style;
+          break;
+        }
+      }
+      const shave = /\b(?:clean|smooth)[- ]?shaven\b/i.exec(clause);
+      if (shave && !ambiguous && !noncurrent(clause, shave.index)) clean = true;
+    }
+  }
+  return best ?? (clean ? "none" : undefined);
+}
 
 const HAIR_CLAUSE = /\b(?:pubic|hair|pubes|bush|patch|triangle|mound|mons|strip|grooming)\b/i;
 const NON_HAIR_ANATOMY =
@@ -1624,7 +1786,14 @@ function withoutNippleClauses(text: string): string {
 }
 
 const NEGATED_FRECKLES =
-  /\b(?:no|without|lacks?|free of|never|not|un)\s*[- ]?(?:freckle(?:s|d)?)\b|\bfreckle[- ]?free\b/gi;
+  /\b(?:no|without|lacks?|free of|never|not|un)[ \t]*-?freckle[sd]?\b|\bfreckle[- ]?free\b/gi;
+const FRECKLES = /\bfreckle[sd]?\b/i;
+const freckleWords = (text: string) => withoutDeniedMarks(text).replace(NEGATED_FRECKLES, " ");
+
+/** A model estimate must not restore freckles explicitly ruled out by the card. */
+export function deniesFreckles(text: string) {
+  return FRECKLES.test(text) && !FRECKLES.test(freckleWords(text));
+}
 
 /** The skin's tone, its undertone, its freckles and, for one who is not human, its colour. */
 function readSkin(anchor: FigureSubject["anchor"], groups: Record<FigureGroup, number>) {
@@ -1643,8 +1812,8 @@ function readSkin(anchor: FigureSubject["anchor"], groups: Record<FigureGroup, n
   const tone = firstOf(text, TONE_WORDS);
   const undertone = firstOf(text, UNDERTONE_WORDS);
   const tint = tone === undefined ? firstOf(coloured, TINT_WORDS) : undefined;
-  const freckleSource = `${text} ${anchor.face}`.replace(NEGATED_FRECKLES, " ");
-  const freckled = /\bfreckle(?:s|d)?\b/i.test(freckleSource);
+  const freckleSource = freckleWords(`${text}. ${anchor.face}`);
+  const freckled = FRECKLES.test(freckleSource);
   return {
     stated: tone !== undefined || tint !== undefined,
     skin: {
@@ -1830,9 +1999,18 @@ export function readFigure(
   );
   const face = measuredTraits(
     readFace(sheet),
-    readFace({ ...sheet, face: cardWords("face", "eyes"), eyes: "" }),
+    readFace({
+      ...sheet,
+      face: cardWords("face", "eyes"),
+      eyes: "",
+      skin: cardWords("skin"),
+      hair: cardWords("hair"),
+    }),
     extracted?.face,
   );
+  const seed = explicitSeed !== undefined ? explicitSeed >>> 0 : figureSeed(anchor.name);
+  const marks = facialMarks(sheet, appearance, face, seed);
+  const beard = readBeard(appearance) ?? readBeard(sheet.face) ?? readBeard(sheet.hair, true);
   fact(
     "face",
     anchor.face === "" ? "Typical features" : anchor.face,
@@ -1849,7 +2027,6 @@ export function readFigure(
   const { pubic, stated: pubicStated } = readPubic(anchor.genitals);
   fact("grooming", PUBIC_LABEL[pubic], pubicStated);
 
-  const seed = explicitSeed !== undefined ? explicitSeed >>> 0 : figureSeed(anchor.name);
   const activity =
     edits?.activity ?? direct.activity ?? extracted?.activity ?? build.activity ?? 1.4;
   const intimate = readIntimate({
@@ -1886,8 +2063,14 @@ export function readFigure(
     girths,
     breast,
     proportions,
-    groups,
+    // A missing description supplies no evidence for a particular head prior.
+    // Keep the existing colour and body defaults independent of that choice.
+    groups:
+      groupStated || anchor.ethnicity.trim()
+        ? groups
+        : { middleEastern: 0.25, asian: 0.25, white: 0.25, black: 0.25 },
     face,
+    ...marks,
     skin,
     eyes: eyes ??
       firstOf(dark ? "dark brown" : "brown", EYE_WORDS) ?? {
@@ -1895,7 +2078,8 @@ export function readFigure(
         outer: [0.075, 0.036, 0.016],
       },
     hair: readHair(anchor, male, age, groups),
-    beard: male < 0.5 ? "none" : (firstOf(`${anchor.face}, ${anchor.hair}`, BEARDS) ?? "none"),
+    beard: male < 0.5 ? "none" : (beard ?? "none"),
+    ...(beard === "none" ? { cleanShaven: true as const } : {}),
     pubic,
     intimate,
     seed,

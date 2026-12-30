@@ -43,17 +43,22 @@ export function figureCardAppearance(
 
 // A past fit or target can govern a whole list ("used to have a 70 cm
 // waist and 95 cm hips"). An independent present predicate starts over.
+const beforeTrait = (text: string, at: number) =>
+  text
+    .slice(Math.max(0, at - 200), at)
+    .split(
+      /[;!?\r\n]|\.(?!\d)|\b(?:but|now|currently|instead|today|presently|these days|however)\b|(?:,|\band\b)\s*(?=(?:(?:she|he|they)\s+)?(?:has|have|is|are|wears|weighs|stands|measures)\b)/i,
+    )
+    .at(-1) ?? "";
+const PAST_OR_PLANNED =
+  /\b(?:used to|no longer|previous(?:ly)?|former(?:ly)?|once (?:had|weighed|wore)|target|goal|ideal|desired|wants?|plans?|planning|considering|hopes?|wishes?|aims?|before (?:surgery|pregnancy|augmentation))\b/i;
+
 // A single negated adjective ("not a wide waist, broad hips") is local.
 export function noncurrent(text: string, at: number): boolean {
-  const clause =
-    text
-      .slice(Math.max(0, at - 200), at)
-      .split(
-        /[;!?\n]|\.(?!\d)|\b(?:but|now|currently|instead|today|presently|these days|however)\b|(?:,|\band\b)\s*(?=(?:(?:she|he|they)\s+)?(?:has|have|is|are|wears|weighs|stands|measures)\b)/i,
-      )
-      .at(-1) ?? "";
+  const clause = beforeTrait(text, at);
   return (
-    /\b(?:(?:does|did|do|is|was|were|has|have)n['’]t|(?:does|did|do|has|have|was|were) not|never|used to|no longer|previous(?:ly)?|former(?:ly)?|once (?:had|weighed|wore)|target|goal|ideal|desired|wants?|plans?|planning|considering|hopes?|wishes?|aims?|before (?:surgery|pregnancy|augmentation))\b|\b(?:waist|hips?|chest|bust|weight|size|measurements?) (?:was|were)\b/i.test(
+    PAST_OR_PLANNED.test(clause) ||
+    /\b(?:(?:does|did|do|is|was|were|has|have)n['’]t|(?:does|did|do|has|have|was|were) not|never)\b|\b(?:waist|hips?|chest|bust|weight|size|measurements?) (?:was|were)\b/i.test(
       clause,
     ) ||
     /\bnot\b[^,]*$|\b(?:was|were|wore|weighed|no)\s+(?:an?\s+)?$/i.test(clause) ||
@@ -68,7 +73,7 @@ const NOUNS = {
     /\b(?:build|frame|physique|figure|silhouette|body(?![- ](?:fat|hair|art|paint|language|weight|temperature|mass|piercings?)\b)|woman|man|person|shoulders|waist|hips|thighs|legs|arms|belly|tummy|stomach|abdomen|midriff|abs)\b/i,
   ass: /\b(?:buttocks?|butt|bottom|backside|glutes|ass|arse|rump)\b/i,
   breasts: /\b(?:(?:breast|silicone|saline) implants?|breasts?|bust|chest)\b/i,
-  face: /\b(?:face|features|nose|lips?|mouth|chin|jaw(?:line)?|cheek(?:bones?|s)?|forehead|brows?)\b/i,
+  face: /\b(?:face|features|nose|lips?|mouth|chin|jaw(?:line)?|cheek(?:bones?|s)?|forehead|(?:eye)?brows?|eyelids?|lashes|temples?|ears?|earlobes?|nostrils?|philtrum|hairline|dimples?|skull|teeth)\b/i,
   eyes: /\beyes?\b/i,
   skin: /\b(?:skin|complexion)\b/i,
   hair: /\bhair\b/i,
@@ -88,8 +93,44 @@ const PAIRED = /^(?:a|an|and|or)$/;
 const FEATURE = new RegExp(`(?:${FEATURES.source})(?!-length\\b)`, "i");
 const HAIR_END =
   /\b(?:to|past|reaches|reaching|skims|brushing|brushes|grazes|grazing)\s+(?:(?:just|below|above|past|down|her|his|their|the)\s+){0,3}(ears?|jaw|chin|shoulders?|waist|hips?|thighs?|knees?|ankles?)\b/;
-const NEGATED =
-  /\b(?:no|not|never|neither|without|lacks?|free of|devoid of|doesn't|does not)\b(?:[ \t]+[a-z-]+){0,3}[ \t]+$/;
+// Negation must govern the mark itself. "Never had freckles" rules them
+// out, while "never hides her freckles" describes a visible feature.
+const DENIED_MARK =
+  /\b(?:no|not|never|neither|nor|without|lacks?|free of|devoid of|(?:does|do|did|is|has|have)(?:n['’]t| not))\b(?:[ \t]+(?:ha(?:s|ve|d)|shows?|bears?|gets?|develops?))?(?:[ \t]+(?:an?|the|any|single|visible|facial|other|obvious|noticeable|small|large|tiny|dark|light|faint|prominent|signs? of|trace of|hint of)){0,4}[ \t]+$/i;
+const SKIN_MARK =
+  /\b(?:scars?|scarred|moles?|beauty[- ](?:spots?|marks?)|spots?|birthmarks?|acne|pimples?|blemish(?:ed|es)?|freckle[sd]?)\b/gi;
+const NEXT_MARK =
+  /^[ \t]*(?:(,)[ \t]*|,?[ \t]*(?:and|or|nor)[ \t]+)(?:(?:any|visible|facial|other|obvious|noticeable|small|large|dark|prominent|signs? of)[ \t]+)*$/i;
+
+/** Strip denied skin marks before splitting a description into features.
+ * Only a closing conjunction makes preceding commas part of a denial.
+ * Walk back once so even a long list on an imported card stays linear. */
+export function withoutDeniedMarks(text: string): string {
+  const marks = [...text.matchAll(SKIN_MARK)];
+  let word = marks.pop();
+  if (!word) return text;
+  const joined = new Set<number>();
+  let list = false;
+  for (const before of marks.reverse()) {
+    const next = NEXT_MARK.exec(text.slice(before.index + before[0].length, word.index));
+    // "No scars, moles or spots" is a list. "No scars, freckled, rosy
+    // cheeks" and "no scars, small mole" start a new description.
+    list = !!next && (!next[1] || (list && !/ed$/i.test(word[0])));
+    if (list) joined.add(word.index);
+    word = before;
+  }
+  let end = 0;
+  let denied = false;
+  return text.replace(SKIN_MARK, (word: string, start: number) => {
+    const gap = text.slice(end, start);
+    end = start + word.length;
+    denied =
+      DENIED_MARK.test(gap) ||
+      PAST_OR_PLANNED.test(beforeTrait(text, start)) ||
+      (denied && joined.has(start));
+    return denied || /^[- ]free\b/i.test(text.slice(end, end + 6)) ? " " : word;
+  });
+}
 const SHADE = /^(?:pale|light|icy|deep|bright|rich|strawberry|sandy|dirty|dyed|naturally)$/;
 
 /** Reuse the sculptor's vocabulary. Only recognized modifiers, attached to
@@ -236,7 +277,7 @@ function standaloneBuild(clause: string): string | undefined {
  * clause or an unrelated modifier, especially "slim waist, broad hips".
  * Bounded windows keep long imported cards linear in the number of words. */
 export function appearanceCues(source: string): AppearanceCue[] {
-  const text = source
+  const text = withoutDeniedMarks(source)
     .toLowerCase()
     .replace(/[‐‑‒–—]/g, "-")
     .replace(/\b(heart|almond|pear|bell|diamond) shaped\b/g, "$1-shaped")
@@ -253,12 +294,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
   // A dusting across the nose or cheeks is often described on its own.
   for (const match of text.matchAll(/\bfreckles?\b(?![- ]free)|\bfreckled\b/g)) {
     const before = text.slice(Math.max(0, match.index - 50), match.index);
-    if (
-      noncurrent(text, match.index) ||
-      NEGATED.test(before) ||
-      /\b(?:fake|drawn|painted|faux)[ \t]+$/.test(before)
-    )
-      continue;
+    if (/\b(?:fake|drawn|painted|faux)[ \t]+$/.test(before)) continue;
     const faint = /\b(?:light|few|faint|dusting|sprinkling|lightly)\b[^,;.\n]{0,20}$/.test(before);
     cues.push({ field: "skin", noun: "freckles", phrase: faint ? "faint freckles" : "freckles" });
     break;

@@ -4,13 +4,14 @@
 # ///
 """Bake the compact facial channels from the same two GNM archives as pack.py.
 
-Usage: uv run --no-project scripts/figure/facial.py <GNM cache> <head_sparse_68.txt> facial.npz
+Usage: uv run --no-project scripts/figure/facial.py <GNM cache> <head_sparse_68.txt> <identity_decoder_model.npz> facial.npz
 No photos, predictions or external services are used.
 """
 from pathlib import Path
 import sys
 import numpy as np
 from scipy.spatial import cKDTree
+from identity import carve_rings, identity_data
 
 
 def region(model, name):
@@ -42,7 +43,7 @@ def head_chart(head, points, offset):
 def expressions(model, vertices):
     """Project anatomical targets onto the GNM eye and lower-face expression bases.
 
-    Solve once here. Each GPU frame blends three short actions,
+    Solve once here. Each GPU frame blends seven short actions,
     without unpacking all 383 source directions on the client.
     """
     t = model["template_vertex_positions"][vertices].astype(float) * 1000
@@ -69,14 +70,30 @@ def expressions(model, vertices):
     jaw = np.array([0*x, -(z-45)*.045*hinge, (y-1584)*.045*hinge]).T
     weights = 1 + 8*(lower | upper) + 2*region(model, "eye_sockets")[vertices]
     w = np.repeat(np.sqrt(weights), 3)
-    target = np.stack((smile, lift, jaw)).reshape(3, -1) * w
-    result = np.zeros((3, len(vertices), 3))
+    # Orbicularis oris narrows and projects the lips. Compression draws
+    # their outer borders in, without driving one wet margin through the other.
+    lip = bell(0, 1533, 144, 28, 12, 16)
+    purse = np.array([-.145*x*lip, -.095*(y-1533)*lip, 2.8*lip]).T
+    press = np.array([.025*x*lip, -.23*(y-1533)*lip, -.65*lip]).T
+    alar = bell(16, 1563, 139, 9, 8, 11)
+    flare = np.array([np.sign(x)*alar*1.1, alar*.36, alar*.45]).T
+    pad = bell(39, 1585, 120, 21, 14, 24)
+    squint = np.array([-np.sign(x)*pad*.35, 1.65*pad, .95*pad]).T
+    targets = np.stack((smile, lift, jaw, purse, press, flare, squint))
+    target = targets.reshape(len(targets), -1) * w
+    result = np.zeros(targets.shape)
     for start, stop in ((0, 100), (100, 200), (200, 350)):
         basis = e[start:stop].reshape(stop-start, -1)
         active = np.any(basis != 0, axis=0)
         b = basis[:, active] * w[active]
         coef = np.linalg.solve(b @ b.T + 1.5*np.eye(len(b)), b @ target[:, active].T)
         result += (coef.T @ basis).reshape(result.shape)
+    # The secondary actions are local. Keep their support off the eye
+    # margins and visible lip seam except where those muscles act.
+    smooth = lambda t: np.clip(t, 0, 1)**2 * (3 - 2*np.clip(t, 0, 1))
+    result[3:5] *= smooth((1568-y)/17)[None, :, None]
+    result[5] *= (smooth((y-1543)/11)*smooth((1596-y)/18))[:, None]
+    result[6] *= (smooth((y-1555)/18)*smooth((1598-y)/9))[:, None]
     # Separate two-byte planes compress better than little-endian pairs.
     packed = np.rint(result * 500).astype("<i2").view(np.uint8)
     return packed.reshape(-1, 2).T.copy()
@@ -97,12 +114,12 @@ def mouth(model):
     return vertices.astype("<f4"), quads.astype("<u4")
 
 
-def build(body, head, landmarks):
+def build(body, head, landmarks, decoder):
     skin = region(body, "skin")
     keep = np.r_[np.flatnonzero(skin), np.flatnonzero(region(body, "eyes"))]
     points = body["template_vertex_positions"].astype(float)
     face = body["vertex_identity_basis"][161:261].astype(float)[:, keep]
-    # The first 48 are the original, version-1 identity solver, in exactly pack.py order.
+    # The 48 high-energy modes use finer quantisation, in pack.py order.
     order = np.argsort(-(face**2).sum((1, 2)))
     indices = np.flatnonzero(region(body, "head")[keep])
     fine = face[order[48:]][:, indices]
@@ -134,7 +151,9 @@ def build(body, head, landmarks):
     depth = cKDTree(points[exterior]).query(points[vertices[nasal]])[0]
     lining = inside.astype(float)
     lining[nasal] = 0.42 + 0.58*np.clip(depth / 0.0045, 0, 1)
-    return dict(faceVertices=indices.astype("<u4"), facialResidual=residual.astype("i1").view("u1"),
+    identity = identity_data(body, head, points, offset, keep[indices], face[order][:, indices], decoder, region)
+    rings = carve_rings(points[vertices], exterior[vertices])
+    return dict(**identity, carveRings=rings, faceVertices=indices.astype("<u4"), facialResidual=residual.astype("i1").view("u1"),
                 lining=np.rint(lining * 255).astype("u1"), landmarkIndices=local.astype("<u4"),
                 landmarkWeights=weights.astype("<f4"),
                 faceChart=chart, expressions=expression, oral=oral, oralQuads=quads)
@@ -143,4 +162,5 @@ def build(body, head, landmarks):
 if __name__ == "__main__":
     root = Path(sys.argv[1]) / "models"
     with np.load(root / "v4_0/gnm_body.npz") as body, np.load(root / "v3_0/gnm_head.npz") as head:
-        np.savez(sys.argv[3], **build(body, head, sys.argv[2]))
+        channels = build(body, head, sys.argv[2], sys.argv[3])
+        np.savez(sys.argv[4], **{name: np.ascontiguousarray(data) for name, data in channels.items()})

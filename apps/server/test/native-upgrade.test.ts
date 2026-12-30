@@ -350,13 +350,50 @@ describe("transactional native data upgrade", () => {
     database.close();
   });
 
+  it("discards obsolete face fits once without losing the source identity or anatomy edits", () => {
+    const { database, ids } = fixture();
+    const client = database.client;
+    client.run("PRAGMA user_version = 5");
+    const kept = {
+      version: 3,
+      seed: 78211,
+      overrides: { height: 167, beard: "none" },
+      extracted: { age: 34 },
+      spec: { height: 167, face: {} },
+    };
+    const subjects = [
+      {
+        ...kept,
+        spec: { ...kept.spec, face: { eyeSize: -1.4 } },
+        extracted: { ...kept.extracted, face: { eyeSize: -1.4 }, beard: "none" },
+        portraitFace: { coefficients: Array(100).fill(0.1) },
+      },
+      { version: 4, seed: 42, portraitFace: { coefficients: Array(170).fill(0.2) } },
+    ];
+    client
+      .query(
+        "INSERT INTO figure_profiles (character_id, appearance_hash, subjects, revision, created_at, updated_at) VALUES (?, ?, ?, 3, 1, 1)",
+      )
+      .run(ids.character, "a".repeat(64), JSON.stringify(subjects));
+    expect(upgradeNativeData(client)).toBe(true);
+    expect(client.query("SELECT subjects, revision FROM figure_profiles").get()).toEqual({
+      subjects: JSON.stringify([
+        { ...kept, extracted: { ...kept.extracted, facePending: true } },
+        subjects[1],
+      ]),
+      revision: 4,
+    });
+    expect(upgradeNativeData(client)).toBe(false);
+    database.close();
+  });
+
   it("counts a version-only upgrade dirty and refuses future versions", () => {
     const first = openUserDatabase(undefined);
     first.client.run("PRAGMA user_version = 0");
     const opened = openUserDatabase(first.client.serialize());
     expect(opened.client.query("SELECT total_changes() AS changes").get()).toEqual({ changes: 0 });
     expect(opened.changes()).toBe(1);
-    opened.client.run("PRAGMA user_version = 6");
+    opened.client.run("PRAGMA user_version = 7");
     expect(() => openUserDatabase(opened.client.serialize())).toThrow(NativeDataError);
     first.close();
     opened.close();
@@ -908,7 +945,7 @@ describe("native data version 3 to 4", () => {
   it("gives the body and the taboos fields of their own in notebooks and sheets, once", () => {
     const { database, told, plain } = versionThree();
     expect(upgradeNativeData(database.client)).toBe(true);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     const stores = createStores(database.db, createMemoryPortraitFiles());
     const parts = { breasts: "70B breasts, small", genitals: "shaved pussy", ass: "firm ass" };
     const notebook = stores.memory.state(told);
@@ -975,7 +1012,7 @@ describe("native data version 1 to 2", () => {
   it("folds cards and retires preset blocks, keeping macro text as written and bumping only changed rows, then writes nothing", () => {
     const { database, ids } = versionOne();
     expect(upgradeNativeData(database.client)).toBe(true);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     const rows = database.client
       .query<{ id: string; card: string; name: string; tags: string; revision: number }, []>(
         "SELECT id, card, name, tags, revision FROM characters",
@@ -1056,7 +1093,7 @@ describe("native data version 1 to 2", () => {
       .query("UPDATE prompt_presets SET blocks = ? WHERE id = ?")
       .run(JSON.stringify(defaultPromptPreset().blocks), ids.prompt);
     expect(upgradeNativeData(database.client)).toBe(true);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     database.close();
   });
 
@@ -1066,7 +1103,7 @@ describe("native data version 1 to 2", () => {
       .query("UPDATE events SET text = ? WHERE id = ?")
       .run("<BOT> {{personality}}waves.", ids.event);
     expect(upgradeNativeData(database.client)).toBe(true);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     const stores = createStores(database.db, createMemoryPortraitFiles());
     const card = stores.characters.get(ids.character);
     expect(card?.revision).toBe(1);
@@ -1120,7 +1157,7 @@ describe("native data version 1 to 2", () => {
 
   it("stores a lorebook file exported before the change with the removed macros as written", async () => {
     const database = openUserDatabase(undefined);
-    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+    expect(database.client.query("PRAGMA user_version").get()).toEqual({ user_version: 6 });
     const stores = createStores(database.db, createMemoryPortraitFiles());
     const { app } = testApp({ instances: sharedStores(stores) });
     const file = {

@@ -1,9 +1,12 @@
+import { type FigureSpec, faceValues } from "@ephemera/core";
 import { random } from "./face.ts";
 import { type BodyModel, clamp, inRegion } from "./model.ts";
 
 /** Brow hairs and lashes: where each one grows and which way it lies. */
 export interface Lashes {
   lids: Lid[];
+  arch: readonly [inner: number, height: number, curve: number, tail: number];
+  fullness: readonly [thickness: number, density: number, balance: number];
   /** Neighbours in the orbital skin, excluding the constrained lid margins. */
   folds: ReadonlyMap<number, readonly number[]>;
   count: number;
@@ -100,13 +103,45 @@ function eyelids(model: BodyModel): Lid[] {
   });
 }
 
-export function lashes(model: BodyModel): Lashes {
+// Template millimetres. Use the same curve to seat the hair roots and
+// to infer their four independent offsets from a portrait.
+export const brow = {
+  start: (gap: number) => 11.8 + 2.3 * gap,
+  end: 52.3,
+  height: 1616,
+  lift: 2.6,
+  arch: 5.7,
+  bend: 1.9,
+  drop: 4.2,
+  tail: 3.75,
+  balance: 1.2,
+  crest: (s: number) => Math.sin(Math.PI * (s * 0.78 + 0.06)),
+  outer: (s: number) => Math.max(0, s - 0.68) / 0.32,
+};
+
+export function lashes(model: BodyModel, person: Pick<FigureSpec, "seed" | "face">): Lashes {
+  const traits = faceValues(person);
+  const thickness = clamp(1 + 0.26 * traits.browThickness, 0.38, 1.74);
+  const density = clamp(1 + 0.29 * traits.browDensity, 0.34, 1.5);
+  const hairs = Math.round(610 * density * Math.sqrt(thickness));
+  const inner = brow.start(traits.browGap);
+  const arch = brow.arch + brow.bend * traits.browArch;
+  const balance = brow.balance * traits.browBalance;
+  // An extremely low, flat, asymmetric brow must still clear both lids.
+  const height = Math.max(
+    1614 + Math.abs(balance) - 0.8 * arch,
+    brow.height + brow.lift * traits.browHeight,
+  );
+  const tail = Math.max(
+    1608 + Math.abs(balance) + brow.drop - height - arch * brow.crest(1),
+    brow.tail * traits.browTail,
+  );
   const { template: T, skinQuads: Q } = model;
   const root: number[] = [];
   const weight: number[] = [];
   const shape: number[] = [];
   const kind: number[] = [];
-  const next = random(20261225);
+  let next = random(person.seed);
   const spread = () => next() + next() - 1;
   const put = (
     hit: { v: readonly number[]; w: readonly number[] },
@@ -138,6 +173,11 @@ export function lashes(model: BodyModel): Lashes {
   // The triangles that face forward, six numbers each: a corner and the two edges from it, seen from the front.
   const corners: (readonly [number, number, number])[] = [];
   const flat: number[] = [];
+  // The face is sampled at far more points than there are orbital triangles.
+  // Bin in template space so changing the brow curve is cheap.
+  const bins = new Map<number, number[]>();
+  const cell = (x: number) => Math.floor(x * 200);
+  const key = (x: number, y: number) => x + 128 * y;
   for (const q of faces) {
     for (let s = 0; s < 2; s++) {
       const [a, b, c] = [Q[q]!, Q[q + 1 + s]!, Q[q + 2 + s]!];
@@ -145,6 +185,14 @@ export function lashes(model: BodyModel): Lashes {
       const [bx, by] = [T[3 * b]! - ax, T[3 * b + 1]! - ay];
       const [cx, cy] = [T[3 * c]! - ax, T[3 * c + 1]! - ay];
       if (bx * cy - cx * by <= 1e-10) continue;
+      for (let x = cell(ax + Math.min(0, bx, cx)); x <= cell(ax + Math.max(0, bx, cx)); x++) {
+        for (let y = cell(ay + Math.min(0, by, cy)); y <= cell(ay + Math.max(0, by, cy)); y++) {
+          const bin = key(x, y);
+          const list = bins.get(bin) ?? [];
+          list.push(corners.length);
+          bins.set(bin, list);
+        }
+      }
       corners.push([a, b, c]);
       flat.push(ax, ay, bx, by, cx, cy);
     }
@@ -152,7 +200,8 @@ export function lashes(model: BodyModel): Lashes {
   const seen = Float64Array.from(flat);
   /** The skin straight behind a point of the face. */
   const behind = (x: number, y: number) => {
-    for (let i = 0, o = 0; i < corners.length; i++, o += 6) {
+    for (const i of bins.get(key(cell(x), cell(y))) ?? []) {
+      const o = 6 * i;
       const px = x - seen[o]!;
       const py = y - seen[o + 1]!;
       const bx = seen[o + 2]!;
@@ -167,15 +216,17 @@ export function lashes(model: BodyModel): Lashes {
     return null;
   };
   for (const side of [1, -1]) {
-    for (let i = 0; i < 680; i++) {
+    next = random(person.seed ^ (side * 0x38b293));
+    for (let i = 0; i < hairs; i++) {
       const s = next() ** 0.9;
       const t = spread() * 0.92;
       const half = 0.0048 * (1 - s) ** 0.55 * (0.58 + 0.42 * Math.min(1, s * 7)) + 0.0009;
       const y =
-        1.6215 +
-        0.0062 * Math.sin(Math.PI * Math.min(1, s * 0.78 + 0.06)) -
-        (0.0042 * Math.max(0, s - 0.68)) / 0.32;
-      const hit = behind(side * (0.0118 + 0.0405 * s), y + t * half);
+        height + balance * side + arch * brow.crest(s) - brow.drop * brow.outer(s) + tail * s;
+      const hit = behind(
+        side * (inner + (brow.end - inner) * s) * 0.001,
+        y * 0.001 + t * half * thickness,
+      );
       if (hit === null) continue;
       // Softly feather inner brow heads with slightly shorter upright hairs.
       const innerFeather = 0.68 + 0.32 * Math.min(1, s * 5.5);
@@ -184,12 +235,15 @@ export function lashes(model: BodyModel): Lashes {
         hit,
         [
           side * (0.35 + Math.min(1, 2.6 * s)) + 0.16 * spread(),
-          up - 0.55 * t + 0.16 * spread(),
+          up - 0.55 * t + 0.16 * spread() + tail * 0.021 * s,
           0.3,
         ],
-        (0.0064 + 0.0028 * Math.sin(Math.PI * s)) * innerFeather * (0.76 + 0.42 * next()),
-        0.55,
-        0.000048,
+        (0.0058 + 0.0026 * Math.sin(Math.PI * s)) *
+          innerFeather *
+          (0.76 + 0.42 * next()) *
+          (1 - 0.34 * s ** 5),
+        0.44 + 0.13 * spread(),
+        0.000048 * Math.sqrt(thickness),
         BROW,
       );
     }
@@ -205,6 +259,7 @@ export function lashes(model: BodyModel): Lashes {
     if (socket(b) && !socket(a)) margin.add(a);
   }
   for (const side of [1, -1]) {
+    next = random(person.seed ^ (side * 0x60ef14));
     const outward = (v: number) => T[3 * v]! * side;
     const rim = [...margin].filter((v) => outward(v) > 0).sort((a, b) => outward(a) - outward(b));
     const [first, last] = [rim[0]!, rim.at(-1)!];
@@ -226,20 +281,18 @@ export function lashes(model: BodyModel): Lashes {
         const [p, q] = [list[j]!, list[j + 1]!];
         const s = (outward(p) - low) / (high - low) - 0.4;
         // Subtle natural tuft clumping & outer-corner sweep for lifelike lash definition.
-        const tuft = Math.sin(uPos * Math.PI * 22) * 0.08;
+        const tuft = Math.sin(uPos * Math.PI * 22) * 0.11;
+        const curl = 0.83 + 0.17 * Math.sin(uPos * 21 + side) + 0.18 * spread();
         const outerBoost = upper ? 1 + 0.32 * Math.max(0, s + 0.2) : 1;
         put(
           { v: [p, q, q], w: [1 - at + j, at - j, 0] },
-          [
-            side * (s * 1.18 + tuft) + 0.08 * spread(),
-            (upper ? -0.06 : -0.34) + 0.14 * spread(),
-            1,
-          ],
+          [side * (s * 1.18 + tuft) + 0.08 * spread(), (upper ? -0.1 : -0.34) + 0.2 * spread(), 1],
           (upper ? 0.0065 + 0.002 * Math.max(0, s + 0.25) : 0.0039) *
             outerBoost *
+            clamp(1 + 0.17 * traits.lashLength, 0.54, 1.58) *
             (0.66 + 0.56 * next()),
-          upper ? 1.65 : -0.28,
-          upper ? 0.000054 : 0.000034,
+          upper ? 1.48 * curl : -0.32 * curl,
+          (upper ? 0.000047 : 0.000035) * (1 + 0.18 * spread()),
           upper ? UPPER_LASH : LOWER_LASH,
         );
       }
@@ -258,6 +311,8 @@ export function lashes(model: BodyModel): Lashes {
     }
   return {
     lids,
+    arch: [inner * 0.001, height * 0.001, arch * 0.001, tail * 0.001],
+    fullness: [thickness, density, balance * 0.001],
     folds,
     count: kind.length,
     root: Uint32Array.from(root),

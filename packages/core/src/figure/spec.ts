@@ -1,4 +1,5 @@
 import type { CastAnchorField, CastSheetEntry } from "../cast/register.ts";
+import type { FaceTrait } from "./features.ts";
 import type { HairCondition, HairStyle } from "./hair.ts";
 
 /*
@@ -8,7 +9,7 @@ import type { HairCondition, HairStyle } from "./hair.ts";
  */
 
 /** Bump for a new fit. Retain the source reading, seed, portrait and edits when rebuilding. */
-export const FIGURE_PROFILE_VERSION = 3;
+export const FIGURE_PROFILE_VERSION = 4;
 
 /** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
 export const FIGURE_APPEARANCE_FIELDS = [
@@ -48,30 +49,7 @@ export const FIGURE_RANGE = {
 export const FIGURE_GROUPS = ["middleEastern", "asian", "white", "black"] as const;
 export type FigureGroup = (typeof FIGURE_GROUPS)[number];
 
-/** Measures of a face, each in standard deviations from the typical one. */
-export const FACE_TRAITS = [
-  "faceWidth",
-  "faceLength",
-  "jawWidth",
-  "chinWidth",
-  "cheekbones",
-  "noseWidth",
-  "noseLength",
-  "noseTilt",
-  "lips",
-  "mouthWidth",
-  "eyeSize",
-  "eyeTilt",
-  "foreheadHeight",
-  "browRidge",
-  "eyeSpacing",
-  "eyeDepth",
-  "noseBridge",
-  "chinProjection",
-  "lipRatio",
-  "cheekFullness",
-] as const;
-export type FaceTrait = (typeof FACE_TRAITS)[number];
+export { FACE_TRAITS, type FaceTrait } from "./features.ts";
 
 /** Regional body proportion targets in standard deviations (-2 to +2), unlocking GNM's 88D shape basis. */
 export interface FigureProportions {
@@ -359,6 +337,16 @@ export interface FigureSpec {
   proportions: FigureProportions;
   groups: Readonly<Record<FigureGroup, number>>;
   face: Readonly<Partial<Record<FaceTrait, number>>>;
+  /** Signed shifts from generated measurements or a registered portrait. Runtime only. */
+  faceLocks?: Readonly<Partial<Record<FaceTrait, number>>>;
+  /** Template millimetres, independent of the source image size and pose. */
+  faceMark?: [number, number];
+  faceScar?: [number, number];
+  /** Distinctive freckles. Each is a point in head space, radius and strength. */
+  faceSpots?: readonly (readonly [number, number, number, number])[];
+  browColour?: Rgb;
+  /** Face only. The body keeps its own freckle coverage. */
+  faceFreckles?: number;
   skin: {
     /** 0 very fair, 1 very deep. */
     tone: number;
@@ -372,6 +360,8 @@ export interface FigureSpec {
   eyes: { inner: Rgb; outer: Rgb };
   hair: FigureHair;
   beard: FigureBeard;
+  /** A stated absence of facial hair takes priority over portrait contrast. */
+  cleanShaven?: true;
   pubic: FigurePubic;
   intimate: FigureIntimate;
   /** Picks the features no word settles, the same ones every time. */

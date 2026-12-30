@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { SUN, SUNLIGHT } from "./daylight.ts";
+import { ROOM_YAW, roomFill, SUN, SUNLIGHT, windowRadiance } from "./daylight.ts";
 import { type N, tsl } from "./nodes.ts";
 
 const {
@@ -318,8 +318,22 @@ export class Sunlight {
   }
 }
 
-/** The reflection of the same distant source, broadened by the corneal film. */
-export function reflection(ray: N): N {
-  const glint = smoothstep(0.994, 0.9998, ray.dot(vec3(SUN)));
-  return vec3(...SUNLIGHT).mul(glint.mul(15));
+/** Corneal reflections in room space. The window frame and the broad, cool
+ * sky stay visible when the smaller highlight moves behind the upper lid. */
+export function reflection(ray: N, fresnel: N): N {
+  const glint = smoothstep(0.982, 0.9996, ray.dot(vec3(SUN)));
+  const toward = ray.dot(vec3(-Math.cos(ROOM_YAW), 0, Math.sin(ROOM_YAW)));
+  const along = ray.dot(vec3(Math.sin(ROOM_YAW), 0, Math.cos(ROOM_YAW)));
+  const frame = smoothstep(0.006, 0.037, along.sub(toward.mul(0.07)).abs())
+    .mul(0.66)
+    .add(0.34);
+  const sky = windowRadiance(ray, float(0.06)).mul(frame).mul(4.3);
+  // Grazing rays meet the lids and socket. Limit the broad return there
+  // so a turning eye does not acquire a bright ring around the iris.
+  const fill = roomFill(ray.y).mul(fresnel.min(0.043)).mul(1.95);
+  return vec3(...SUNLIGHT)
+    .mul(glint.mul(29))
+    .add(sky)
+    .mul(fresnel)
+    .add(fill);
 }

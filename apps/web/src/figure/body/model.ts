@@ -29,8 +29,8 @@ export interface Directions {
   still: number;
 }
 
-/** The original solver uses 48 modes. The face-only payload packs the rest
- * as signed bytes in metres at the scale chosen by scripts/figure/facial.py. */
+/** Store the 48 high-energy modes at finer precision and the other 52
+ * as signed bytes. The identity solve uses both at their native scale. */
 export const EXTRA_FACE_MODES = 52;
 export const EXTRA_FACE_STEP = 4e-6;
 /** Where along the direction to closed eyes a relaxed look rests. */
@@ -40,6 +40,8 @@ export const LIDS = 0.13;
 export interface FacialData {
   /** Head skin followed by eyeballs, in packed vertex order. */
   vertices: Uint32Array;
+  /** Skin vertex to local index, -1 below the head. */
+  local: Int32Array;
   /** The other 52 identity directions in signed 4 micrometre steps, direction first. */
   residual: Int8Array;
   /** GNM Head UV and blend weight per head skin vertex. */
@@ -51,6 +53,17 @@ export interface FacialData {
   landmarkWeights: Float32Array;
   /** Smile, brow lift, and jaw opening in metres, indexed by skin vertex. */
   actions: readonly [Float32Array, Float32Array, Float32Array];
+  /** Pursing, pressing, nostril flare and cheek lift, in head-local order. */
+  accents: readonly [Float32Array, Float32Array, Float32Array, Float32Array];
+  /** Exterior skin vertices with two rings of eight neighbours, in local order. */
+  rings: Uint32Array;
+  /** Quantised GNM IdentitySampler with its last layer projected into Body space. */
+  layers: Int8Array;
+  params: Float32Array;
+  /** Three globe directions and 80 per-mode quantised dental directions. */
+  ocular: Float32Array;
+  dental: Int8Array;
+  dentalScale: Float32Array;
   /** Internal mesh, xyz followed by enamel, lower-jaw and tongue masks. */
   oral: Float32Array;
   oralQuads: Uint32Array;
@@ -82,7 +95,7 @@ function facialData(part: ModelFile["part"], skinCount: number, n: number): Faci
     vertices.some((v, i) => v >= n || (i > 0 && v <= vertices[i - 1]!)) ||
     !chart.every((value) => value >= 0 && value <= 1) ||
     tail.length !== EXTRA_FACE_MODES * 3 * vertices.length ||
-    packed.length !== 6 * chart.length ||
+    packed.length !== 14 * chart.length ||
     lining.length * 3 !== chart.length ||
     chart.length !== 3 * vertices.findIndex((v) => v >= skinCount)
   ) {
@@ -99,26 +112,75 @@ function facialData(part: ModelFile["part"], skinCount: number, n: number): Faci
     oralQuads.some((v) => 6 * v >= oral.length)
   )
     throw new Error("Invalid oral surface");
+  const signed = (name: string) => {
+    const bytes = part(name, "Uint8Array");
+    return new Int8Array(bytes.buffer, bytes.byteOffset, bytes.length);
+  };
+  const layers = signed("identityLayers");
+  const params = part("identityParams", "Float32Array");
+  const ocular = part("ocular", "Float32Array");
+  const rings = part("carveRings", "Uint32Array");
+  const dental = signed("dental");
+  const dentalScale = part("dentalScale", "Float32Array");
+  if (
+    layers.length !== 70 * 64 + 64 * 128 + 128 * 256 + 256 * 512 + 512 * 183 ||
+    params.length !== 2 * (64 + 128 + 256 + 512 + 183) + 9 * 183 ||
+    !params.every(Number.isFinite) ||
+    ocular.length !== 9 * (n - skinCount) ||
+    !ocular.every(Number.isFinite) ||
+    rings.length % 17 ||
+    rings.some((v) => v >= lining.length) ||
+    dental.length !== (80 * oral.length) / 2 ||
+    dentalScale.length !== 80 ||
+    !dentalScale.every((value) => value > 0 && Number.isFinite(value))
+  )
+    throw new Error("Invalid facial identity data");
   const action = (channel: number) => {
-    const out = new Float32Array(3 * skinCount);
+    const out = new Float32Array(channel < 3 ? 3 * skinCount : chart.length);
     for (let i = 0; i < chart.length; i++) {
       const k = channel * chart.length + i;
       const value = ((packed[k]! | (packed[k + packed.length / 2]! << 8)) << 16) >> 16;
-      out[3 * vertices[Math.floor(i / 3)]! + (i % 3)] = value * 2e-6;
+      out[channel < 3 ? 3 * vertices[Math.floor(i / 3)]! + (i % 3) : i] = value * 2e-6;
     }
     return out;
   };
+  const local = new Int32Array(skinCount).fill(-1);
+  for (let i = 0; i < lining.length; i++) local[vertices[i]!] = i;
   return {
     vertices,
+    local,
     residual: new Int8Array(tail.buffer, tail.byteOffset, tail.length),
     chart,
     lining,
     landmarkIndices,
     landmarkWeights,
     actions: [action(0), action(1), action(2)],
+    accents: [action(3), action(4), action(5), action(6)],
+    layers,
+    params,
+    rings,
+    dental,
+    dentalScale,
+    ocular,
     oral,
     oralQuads,
   };
+}
+
+// Shared layout for the skin and hairs rooted in it. The spare component
+// of the smile holds laterality with a soft transition across the midline.
+export const FACIAL_ACTIONS = 7;
+export const FACIAL_STRIDE = 4 * FACIAL_ACTIONS;
+export function addFacialMotion(model: BodyModel, out: Float32Array, at: number, v: number, w = 1) {
+  const { local, actions, accents } = model.facial;
+  const i = local[v]!;
+  if (i < 0) return;
+  out[at + 3]! += w * clamp(model.template[3 * v]! * 80, -1, 1);
+  for (let j = 0; j < FACIAL_ACTIONS; j++) {
+    const values = j < 3 ? actions[j]! : accents[j - 3]!;
+    const start = 3 * (j < 3 ? v : i);
+    for (let k = 0; k < 3; k++) out[at + 4 * j + k]! += w * values[start + k]!;
+  }
 }
 
 export interface BodyModel {
@@ -179,7 +241,7 @@ export function* readModel({ head, part }: ModelFile): Work<BodyModel> {
     throw new Error("GNM body and joint directions disagree");
   const face = yield* directions("face");
   if (face.values.length !== (100 - EXTRA_FACE_MODES) * 3 * n)
-    throw new Error("Expected the original GNM face directions");
+    throw new Error("Unexpected GNM face direction count");
   return {
     n,
     skinCount,
@@ -267,6 +329,9 @@ export function smooth(a: number, b: number, x: number): number {
   const t = clamp((x - a) / (b - a), 0, 1);
   return t * t * (3 - 2 * t);
 }
+/** Vertical support for identity and portrait offsets. The lower head
+ * overlaps the shoulder simulation. Leave its wall and the crown fixed. */
+export const headFade = (y: number) => smooth(1.46, 1.482, y) * smooth(1.704, 1.656, y);
 export const mix = (a: number, b: number, t: number): number => a + (b - a) * t;
 /** `Math.hypot` guards against overflow, which costs it half its speed: this is for inner loops. */
 export const long = (x: number, y: number, z: number): number => Math.sqrt(x * x + y * y + z * z);

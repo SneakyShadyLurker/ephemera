@@ -2,9 +2,11 @@ import type { FigureHair } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import type { Grid } from "../body/collider.ts";
 import type { GroomedHair } from "../body/groom.ts";
+import { FACIAL_ACTIONS } from "../body/model.ts";
 import type { Strands } from "../body/plant.ts";
 import { blank } from "./blank.ts";
 import { finishClay } from "./clay.ts";
+import { type FacialDrive, facialOffset } from "./facial.ts";
 import { HairDynamics } from "./hair.ts";
 import { HairLighting, StudioLighting } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
@@ -538,7 +540,7 @@ export function hairMeshes(
   dye: Dye,
   pixel: Uniform<number>,
   counting: Counting | null,
-  { expression, skull }: { expression?: Uniform<THREE.Vector3>; skull?: Grid | undefined } = {},
+  { drive, skull }: { drive?: FacialDrive; skull?: Grid | undefined } = {},
 ): HairMeshes {
   const at = new THREE.StorageBufferAttribute(strands.at, 4);
   const own = new THREE.StorageBufferAttribute(strands.own, 4);
@@ -546,17 +548,12 @@ export function hairMeshes(
   const sheltering = shelter(renderer, at, own, strands.count, strands.points, bounds, skull);
   let motion: THREE.StorageBufferAttribute | undefined;
   let displace: ((strand: N) => N) | undefined;
-  if (strands.facialMotion && expression) {
+  if (strands.facialMotion && drive) {
     motion = new THREE.StorageBufferAttribute(strands.facialMotion, 4);
     const offsets = storage(motion, "vec4").toReadOnly();
     bounds.expandByScalar(0.012);
     displace = (strand: N) => {
-      const base = int(strand).mul(3);
-      return offsets
-        .element(base)
-        .xyz.mul(expression.x)
-        .add(offsets.element(base.add(1)).xyz.mul(expression.y))
-        .add(offsets.element(base.add(2)).xyz.mul(expression.z));
+      return facialOffset(offsets, int(strand).mul(FACIAL_ACTIONS), drive);
     };
   }
   return buildHairMeshes(

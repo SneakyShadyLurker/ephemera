@@ -1,6 +1,6 @@
 import { canShowFigure, type FigureSpec, type FigureState, type Rgb } from "@ephemera/core";
 import * as THREE from "three/webgpu";
-import { type Lashes, lashes } from "../body/brows.ts";
+import { lashes } from "../body/brows.ts";
 import {
   type HeadBasis,
   isPortraitCoefficients,
@@ -68,7 +68,6 @@ interface Stock {
   engine: Engine;
   weave: Weave;
   dynamics: DynamicTopology;
-  lashes: Lashes;
 }
 
 /** A device with what the studio needs; asked for here, since three leaves some of it out. */
@@ -250,7 +249,6 @@ export class Studio {
         engine,
         weave: Weave.fromTopology(topology, renderer),
         dynamics: new DynamicTopology(engine.model),
-        lashes: lashes(engine.model),
       };
       return studio;
     } catch (error) {
@@ -313,7 +311,7 @@ export class Studio {
         dynamics: stock.dynamics,
         scans,
         atlas: this.atlas,
-        lashes: stock.lashes,
+        lashes: lashes(stock.engine.model, spec),
         pixel: this.pixel,
         counting: this.darkroom.counting,
         clay,
@@ -548,10 +546,11 @@ export class Studio {
       const span = ((tallest - shortest) * 0.925) / 2;
       // Allow room for the outer heads, without including their stride in the close-up.
       const outer = Math.max(0, ...row.map((figure) => Math.abs(figure.group.position.x)));
+      const frame = alone ? row[0]?.faceFrame : undefined;
       view.y = shortest * 0.925 + span;
       view.distance = Math.max(
-        (0.18 + span) / (tangent * free),
-        (outer + 0.15) / (tangent * aspect),
+        ((frame?.halfHeight ?? 0.18) + span) / (tangent * free),
+        (outer + (frame?.halfWidth ?? 0.15)) / (tangent * aspect),
       );
     } else {
       // Frame the swept reach once per clip. On a tall canvas the toes and

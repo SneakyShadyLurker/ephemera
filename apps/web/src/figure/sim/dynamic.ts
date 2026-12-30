@@ -95,7 +95,9 @@ export const RECOVERY = {
   // Use 15 mm as the reference length for weak gradients on broad faces.
   // Limit each correction so a numerical repair cannot propel mobile
   // tissue through an adjacent layer in the next substep.
-  live: { tau: 0.18, reserve: 0.02, passes: 3, repairPasses: 2, maxStep: 0.0035, length: 0.015 },
+  // A roll can load the same fold against both the floor and its inner
+  // wall. Only reversed cells need the extra projections to clear both.
+  live: { tau: 0.18, reserve: 0.02, passes: 3, repairPasses: 4, maxStep: 0.0035, length: 0.015 },
   pose: {
     tau: 0.18,
     jHi: 1.6,

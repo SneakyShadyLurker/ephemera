@@ -1,6 +1,14 @@
 import { type DensePortrait, prepareDense, registerHead } from "./dense.ts";
 import { solve } from "./fit.ts";
-import { type BodyModel, clamp, EXTRA_FACE_MODES, EXTRA_FACE_STEP, smooth } from "./model.ts";
+import {
+  type BodyModel,
+  clamp,
+  EXTRA_FACE_MODES,
+  EXTRA_FACE_STEP,
+  headFade,
+  smooth,
+} from "./model.ts";
+import { protectSurface } from "./surface.ts";
 import type { Work } from "./work.ts";
 
 // Zero-based GNM Shape indices. Anatomical left is the viewer's right.
@@ -294,27 +302,55 @@ export function* fitPortrait(
   skin: Float32Array,
   portrait: PreparedPortrait,
   lids: number,
+  edits?: Float32Array,
 ): Work<Float32Array> {
   const { vertices } = model.facial;
   const delta =
     portrait.kind === "gnm"
       ? registerHead(model, skin, portrait)
       : yield* fitSparse(model, skin, portrait, lids);
-  // Fade into the neck and scalp, then bound the whole deformation with a
-  // single scale so the fitted surface cannot kink around a clipped vertex.
-  let peak = 0;
+  // Fade into the neck and scalp before limiting any displacement.
+  let peak = 0,
+    globePeak = 0;
+  const firstEye = model.facial.lining.length;
   for (let i = 0; i < vertices.length; i++) {
     const t = 3 * vertices[i]!;
     const y = model.template[t + 1]!;
-    const fade =
-      smooth(1.46, 1.482, y) *
-      smooth(1.704, 1.656, y) *
-      smooth(0.022, 0.052, model.template[t + 2]!);
-    for (let j = 0; j < 3; j++) delta[3 * i + j]! *= fade;
-    peak = Math.max(peak, Math.hypot(delta[3 * i]!, delta[3 * i + 1]!, delta[3 * i + 2]!));
+    const fade = headFade(y) * smooth(0.022, 0.052, model.template[t + 2]!);
+    for (let j = 0; j < 3; j++) {
+      if (edits && portrait.kind === "gnm")
+        delta[3 * i + j]! += (edits[t + j]! * portrait.seam[i]!) / 255;
+      delta[3 * i + j]! *= fade;
+    }
+    const r = Math.hypot(delta[3 * i]!, delta[3 * i + 1]!, delta[3 * i + 2]!);
+    peak = Math.max(peak, r);
+    if (i >= firstEye) globePeak = Math.max(globePeak, r);
   }
   if (!Number.isFinite(peak)) throw new RangeError("Unstable portrait fit");
   const limit = portrait.kind === "gnm" ? 0.008 : 0.005;
-  if (peak > limit) for (let i = 0; i < delta.length; i++) delta[i]! *= limit / peak;
+  if (portrait.kind !== "gnm") {
+    if (peak > limit) for (let i = 0; i < delta.length; i++) delta[i]! *= limit / peak;
+    return delta;
+  }
+  if (peak > limit) {
+    // An extreme displacement deep inside the mouth must not dilute an
+    // unrelated nose, jaw or brow with the procedural identity. Round the
+    // transition with a quadratic tangent to the identity and the ceiling.
+    // Both globes share one gain, preserving their shape and relative size.
+    const half = Math.min(0.0015, peak - limit);
+    const start = limit - half;
+    const globeGain = globePeak > limit ? limit / globePeak : 1;
+    for (let i = 0; i < vertices.length; i++) {
+      const k = 3 * i;
+      let gain = globeGain;
+      if (i < firstEye) {
+        const r = Math.hypot(delta[k]!, delta[k + 1]!, delta[k + 2]!);
+        if (r <= start) continue;
+        gain = r >= limit + half ? limit / r : 1 - (r - start) ** 2 / (4 * half * r);
+      }
+      for (let j = k; j < k + 3; j++) delta[j]! *= gain;
+    }
+  }
+  protectSurface(model, delta, { skin, seam: portrait.seam, limit });
   return delta;
 }

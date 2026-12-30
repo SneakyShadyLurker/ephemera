@@ -1,8 +1,11 @@
+import { portraitFaceKey } from "@ephemera/core";
 import { readFile } from "../packing.ts";
 import { colours } from "./colour.ts";
 import { locate, type Photo, zoom } from "./detect.ts";
 import { measure } from "./landmarks.ts";
 import { configure, expandWeights, usingModel } from "./models.ts";
+import { referenceImage } from "./reference.ts";
+import type { Observations } from "./solve.ts";
 import { type Face, type Input, type Reply, THUMB } from "./types.ts";
 
 function photoOf(image: ImageBitmap): Photo {
@@ -38,42 +41,64 @@ function requestParts() {
   });
 }
 
-/** Single-use worker. All models and the version-checked PNG come from the
- * page. No networking, cache, storage or second thread is needed here. */
-async function reconstruct({ png, wasm, model, head }: Input): Promise<Reply> {
-  const image = await createImageBitmap(png);
-  try {
-    const photo = photoOf(image);
-    const file = readFile(model);
-    const headFile = readFile(head);
-    configure(wasm);
-    send({ stage: "finding" });
+/** When adding a view, re-measure the exact versioned crop here. Its
+ * landmarks stay in the worker, never in React state or a saved profile.
+ * One ONNX session and one decoded image are live at a time. */
+async function reconstruct({ png, wasm, model, head, reference }: Input): Promise<Reply> {
+  const file = readFile(model);
+  const headFile = readFile(head);
+  const mean = file.part("mean", "Float32Array");
+  configure(wasm);
+  let weights: Uint8Array<ArrayBuffer> | undefined;
+  const scan = async (photo: Photo, primary?: Observations) => {
+    send({ stage: primary ? "pairing" : "finding" });
     const proposals = await usingModel(file.part("detector", "Uint8Array"), 128, (p) =>
       locate(photo, p),
     );
-    send({ stage: "measuring" });
-    const result = await usingModel(
+    if (!primary) send({ stage: "measuring" });
+    weights ??= expandWeights(file);
+    return usingModel(
       file.part("graph", "Uint8Array"),
       448,
-      (p) => measure(photo, proposals, file, p, headFile),
-      expandWeights(file),
+      (p) => measure(photo, proposals, file, p, headFile, primary),
+      weights,
     );
+  };
+  let image: ImageBitmap | undefined = await createImageBitmap(png);
+  try {
+    let photo = photoOf(image);
+    let result = await scan(photo);
+    if (reference) {
+      const primary = result.faces.find(
+        (f) => portraitFaceKey(f.coefficients) === reference.primaryKey,
+      );
+      if (!primary) return { failure: "changed" };
+      image.close();
+      image = await referenceImage(reference.image).catch(() => undefined);
+      if (!image) return { failure: "image" };
+      photo = photoOf(image);
+      result = await scan(photo, primary.observations);
+    }
     if (!result.faces.length) return { failure: result.failure };
     const faces: Face[] = result.faces.map(({ box, size, portrait, coefficients }) => ({
       id: crypto.randomUUID(),
       size,
       coefficients,
       portrait,
+      ...(reference ? { primaryKey: reference.primaryKey } : {}),
       thumbnail: photo.crop(zoom(box, 1.35), THUMB),
       colours: {},
     }));
     const parts = await requestParts();
     if (parts) {
       try {
-        const heads = result.faces.map(({ box }) => box);
+        const heads = result.faces.map((f) => f.box);
         await usingModel(new Uint8Array(parts), 256, async (predict) => {
-          for (const [i, head] of heads.entries())
-            faces[i]!.colours = await colours(photo, head, heads, predict, result.faces[i]!.roll);
+          for (const [i, head] of result.faces.entries())
+            faces[i]!.colours = await colours(photo, head.box, heads, predict, head.roll, {
+              head,
+              mean,
+            });
         });
         return { faces, colourFailure: false };
       } catch {
@@ -82,7 +107,7 @@ async function reconstruct({ png, wasm, model, head }: Input): Promise<Reply> {
     }
     return { faces, colourFailure: true };
   } finally {
-    image.close();
+    image?.close();
   }
 }
 

@@ -3,6 +3,7 @@ import {
   FIGURE_PORTRAIT_COEFFICIENTS,
   type FigurePortraitFace,
   type FigureUserOverrides,
+  figurePortraitFaceSchema,
   portraitFaceKey,
   profileToFigureSpec,
   resolveFigureSubject,
@@ -16,7 +17,12 @@ import { applyPortraitFace, canMatch, type Match, type Sitter, toPortraitFace } 
 import { isFaceTakenByOther, reconcileChosenFace } from "./PortraitPanel.tsx";
 import type { FigurePerson } from "./people.ts";
 
-function sitter(overrides?: FigureUserOverrides): FigurePerson {
+function sitter(
+  overrides?: FigureUserOverrides,
+  gender: "male" | "female" = "female",
+  face = "",
+  portraitFace?: FigurePortraitFace,
+): FigurePerson {
   const name = "Mara";
   const id = "11111111-1111-4111-8111-111111111111";
   const subject = resolveFigureSubject({
@@ -24,9 +30,10 @@ function sitter(overrides?: FigureUserOverrides): FigurePerson {
       id,
       role: "principal",
       aka: [],
-      anchor: { ...emptyCastAnchor(name, "female"), age: "28", hair: "long dark hair" },
+      anchor: { ...emptyCastAnchor(name, gender), face, age: "28", hair: "long dark hair" },
     },
     overrides,
+    portraitFace,
   });
   return {
     id,
@@ -165,6 +172,52 @@ describe("portrait face matching and persistence helpers", () => {
       hair: false,
     });
     expect(toPortraitFace(fantasy, match)).toEqual({ coefficients });
+  });
+
+  it("keeps a joint match tied to its source crop and respects individual locks across reload", () => {
+    const person = sitter({ face: { browHeight: 0, noseWidth: -1.3 }, beard: "none" });
+    const details = {
+      traits: { browHeight: 1.2, browGap: 0.4 },
+      iris: [0.1, 0.22, 0.46] as [number, number, number],
+      beard: "stubble" as const,
+    };
+    const paired = {
+      ...secondFace,
+      primaryKey: portraitFaceKey(coefficients),
+      colours: { details },
+    };
+    const payload = { ...match, face: paired, details: true };
+    const persisted = figurePortraitFaceSchema.parse(toPortraitFace(person, payload, 3));
+    const restored = sitter(person.profileSubject?.overrides, "female", "wide nose", persisted);
+    const { spec } = applyPortraitFace(restored, persisted);
+    // Keep the card shape under the portrait. Apply the lock only after registration.
+    expect(spec.face).toMatchObject({ browHeight: 0, browGap: 0.4, noseWidth: 1.8 });
+    expect(spec.faceLocks).toEqual({ noseWidth: -1.3 });
+    const beard = (sitter: FigurePerson) => applyPortraitFace(sitter, persisted).spec.beard;
+    expect(beard(sitter())).toBe("none");
+    expect(beard(sitter(undefined, "male"))).toBe("stubble");
+    expect(beard(sitter(undefined, "male", "clean shaven"))).toBe("none");
+    expect(beard(sitter(undefined, "male", "without facial hair"))).toBe("none");
+    expect(beard(sitter(undefined, "male", "clean-shaven scalp"))).toBe("stubble");
+    expect(beard(sitter(undefined, "male", "short beard"))).toBe("short");
+    expect(beard(sitter({ beard: "none" }, "male"))).toBe("none");
+    expect(spec.eyes.inner).toEqual(details.iris);
+    expect(toPortraitFace(person, { ...payload, details: false }, 3, persisted)).not.toHaveProperty(
+      "details",
+    );
+    const unavailable = { ...payload, face: { ...paired, colours: {} } };
+    expect(toPortraitFace(person, unavailable, 3, persisted).details).toEqual(details);
+    expect(toPortraitFace(person, { ...unavailable, face }, 3, persisted)).not.toHaveProperty(
+      "details",
+    );
+    const saved = new Map([[person.id, persisted]]);
+    expect(reconcileChosenFace([secondFace, face], undefined, saved, person.id)).toBe(face);
+    expect(isFaceTakenByOther(saved, "other", coefficients)).toBe(true);
+    expect(isFaceTakenByOther(saved, "other", otherCoefficients, paired.primaryKey)).toBe(true);
+    expect(
+      figurePortraitFaceSchema.safeParse({ ...persisted, details: { traits: { noseWidth: 2 } } })
+        .success,
+    ).toBe(false);
   });
 
   it("reconciles group crop selection against other sitters' saved faces", () => {

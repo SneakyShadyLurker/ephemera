@@ -1,7 +1,13 @@
 import * as THREE from "three/webgpu";
 import { FOLD_TRAVEL } from "../body/ground.ts";
 import { PALM } from "../body/hand.ts";
-import { areaNormals, type BodyModel, long } from "../body/model.ts";
+import {
+  addFacialMotion,
+  areaNormals,
+  type BodyModel,
+  FACIAL_STRIDE,
+  long,
+} from "../body/model.ts";
 import {
   DRIVER,
   type EvaluatedPose,
@@ -55,6 +61,7 @@ import {
 import { HAND_FLOATS, PALM_DAMPING, PALM_FLOATS, Palms } from "../sim/palm.ts";
 import { PelvicFrame, pelvicAnchors } from "../sim/pelvic.ts";
 import { COMPRESSION_START, GRAVITY, RECRUITMENT } from "../sim/tissue.ts";
+import { type FacialDrive, facialOffset } from "./facial.ts";
 import { foldDiscs, foldVisibility } from "./folds.ts";
 import { attachmentFrame, type SurfaceAnchor } from "./nipples.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
@@ -199,8 +206,21 @@ export class DynamicTopology {
     const bWt = new Float32Array(4 * skinCount);
     const tRest = new Float32Array(4 * skinCount);
     const tNorm = new Float32Array(4 * skinCount);
-    // Keep all four actions behind one binding, including on eight-buffer devices.
-    const cDelta = new Float32Array(4 * skinCount * 4);
+    // The blink vector points at its seven optional actions in the same
+    // buffer. Skip rigid vertices entirely, including the back of the head.
+    const { actions, accents, vertices, lining } = model.facial;
+    const moves = (d: Float32Array, v: number) => d[v] || d[v + 1] || d[v + 2];
+    const active = vertices
+      .subarray(0, lining.length)
+      .filter(
+        (v, i) => actions.some((d) => moves(d, 3 * v)) || accents.some((d) => moves(d, 3 * i)),
+      );
+    const cDelta = new Float32Array(4 * skinCount + FACIAL_STRIDE * active.length);
+    active.forEach((v, i) => {
+      const start = 4 * skinCount + FACIAL_STRIDE * i;
+      cDelta[4 * v + 3] = start / 4;
+      addFacialMotion(model, cDelta, start, v);
+    });
     const rawN = areaNormals(T, skinQuads, skinCount);
     const step = closed.step;
     const cVals = closed.values;
@@ -225,13 +245,6 @@ export class DynamicTopology {
       cDelta[v4] = cVals[v3]! * step;
       cDelta[v4 + 1] = cVals[v3 + 1]! * step;
       cDelta[v4 + 2] = cVals[v3 + 2]! * step;
-      for (let i = 0; i < model.facial.actions.length; i++) {
-        const values = model.facial.actions[i]!;
-        const at = v4 + 4 * skinCount * (i + 1);
-        cDelta[at] = values[v3]!;
-        cDelta[at + 1] = values[v3 + 1]!;
-        cDelta[at + 2] = values[v3 + 2]!;
-      }
     }
 
     const baseNodes = cage.nodes.length;
@@ -709,7 +722,7 @@ export class GpuDynamics {
     targetStrain: THREE.StorageBufferAttribute,
     targetStrainDir: THREE.StorageBufferAttribute,
     hasPelvicTissue: boolean,
-    expression: Uniform<THREE.Vector3>,
+    drive: FacialDrive,
     closure: Float32Array,
     areolaLift: N,
   ) {
@@ -1089,12 +1102,11 @@ export class GpuDynamics {
       const blink = frameRO.element(OFF_DRIVERS + 3).w;
       const corr = tslCorrectiveOffset(r, n, frameRO, false);
       const source = unposedSkinRO.element(v).toVar();
-      const baseP = source.xyz.add(corr).add(closedRO.element(v).xyz.mul(blink)).toVar();
+      const lid = closedRO.element(v).toVar();
+      const baseP = source.xyz.add(corr).add(lid.xyz.mul(blink)).toVar();
       baseP.y.addAssign(source.w.mul(blink.sub(0.13)));
-      If(r.y.greaterThan(1.42), () => {
-        baseP.addAssign(closedRO.element(v.add(skinCount)).xyz.mul(expression.x));
-        baseP.addAssign(closedRO.element(v.add(2 * skinCount)).xyz.mul(expression.y));
-        baseP.addAssign(closedRO.element(v.add(3 * skinCount)).xyz.mul(expression.z));
+      If(lid.w.greaterThan(0), () => {
+        baseP.addAssign(facialOffset(closedRO, uint(lid.w), drive));
       });
       const { pos, qr } = tslSkinHybrid(
         baseP,

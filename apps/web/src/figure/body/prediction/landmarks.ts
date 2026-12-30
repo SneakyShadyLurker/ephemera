@@ -2,7 +2,7 @@ import type { DensePortrait } from "../dense.ts";
 import type { ModelFile } from "../packing.ts";
 import { type Box, overlap, type Photo, rgb, zoom } from "./detect.ts";
 import type { Predict } from "./models.ts";
-import { camera, fitHead, readHead } from "./solve.ts";
+import { camera, fitViews, type Observations, readHead } from "./solve.ts";
 import type { Failure } from "./types.ts";
 
 const SIDE = 448;
@@ -11,6 +11,10 @@ const MIN_FACE = 80;
 
 export interface Measurement {
   box: Box;
+  observations: Observations;
+  iris: Float32Array;
+  yaw: number;
+  scale: number;
   size: number;
   roll: number;
   portrait: DensePortrait;
@@ -86,6 +90,7 @@ export async function measure(
   model: ModelFile,
   predict: Predict,
   headFile?: ModelFile,
+  primary?: Observations,
 ) {
   const marks = model.part("marks", "Uint16Array");
   const mirror = model.part("mirror", "Uint16Array");
@@ -115,10 +120,12 @@ export async function measure(
       failure ??= "small";
       continue;
     }
-    const points = combine(
-      [first, await look(photo, box, predict, mirror), await look(photo, zoom(box, 1.15), predict)],
-      marks,
-    );
+    const views = [
+      first,
+      await look(photo, box, predict, mirror),
+      await look(photo, zoom(box, 1.15), predict),
+    ];
+    const points = combine(views, marks);
     const face = bounds(points);
     if (!points.every(Number.isFinite) || !(face.size > 0)) continue;
     if (face.size < MIN_FACE) {
@@ -156,13 +163,32 @@ export async function measure(
     if (!faces.some((f) => overlap(f.box, face) > 0.35)) {
       if (headFile === undefined) throw new RangeError("Missing GNM head basis");
       head ??= readHead(model, headFile);
-      const { portrait, coefficients } = fitHead(head, points, focal);
+      const outline = combine(views, model.part("outline", "Uint16Array"));
+      const iris = combine(views, model.part("iris", "Uint16Array"));
+      // The centre alone qualifies a face. Ignore unusable outline
+      // predictions instead of throwing away otherwise good observations.
+      const extended = new Float32Array(points.length + outline.length);
+      extended.set(points);
+      extended.set(outline, points.length);
+      const observations = { points: outline.every(Number.isFinite) ? extended : points, focal };
+      let fit: ReturnType<typeof fitViews>;
+      try {
+        fit = fitViews(head, primary ? [primary, observations] : [observations]);
+      } catch (error) {
+        // A degenerate solve for a bystander must not discard the group.
+        if (!(error instanceof RangeError)) throw error;
+        failure ??= "unclear";
+        continue;
+      }
       faces.push({
         box: face,
+        observations,
+        iris,
+        yaw: view.x[2],
+        scale: view.scale,
         size: Math.round(face.size),
         roll: Math.atan2(-view.y[0], view.x[0]),
-        portrait,
-        coefficients,
+        ...fit,
       });
     }
   }

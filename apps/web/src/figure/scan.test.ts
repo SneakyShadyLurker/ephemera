@@ -11,6 +11,27 @@ afterEach(() => {
 });
 
 describe("portrait scan recovery", () => {
+  it("rejects oversized second views before loading the portrait or models", async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetch);
+    // The byte size alone cannot bound the decoded bitmap. Exercise
+    // the same preflight used before the browser reads image data.
+    const scanWith = (width: number) => {
+      const header = new Uint8Array(24);
+      header.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+      const sizes = new DataView(header.buffer);
+      sizes.setUint32(16, width);
+      sizes.setUint32(20, 5000);
+      return scanPortrait("test-card", 3, new AbortController().signal, vi.fn(), {
+        primaryKey: "0123456789abcdef",
+        image: new Blob([header]),
+      });
+    };
+    expect(await scanWith(5001)).toEqual({ failure: "image" });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await scanWith(5000)).toEqual({ failure: "missing" });
+  });
+
   it("distinguishes a deleted portrait from a temporary outage", async () => {
     vi.stubGlobal("fetch", async () => new Response(null, { status: 404 }));
     expect(await scan()).toEqual({ failure: "missing" });

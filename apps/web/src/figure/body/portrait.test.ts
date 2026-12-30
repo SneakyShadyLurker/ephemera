@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { emptyCastAnchor, profileToFigureSpec, resolveFigureSubject } from "@ephemera/core";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Engine, type Shape } from "../sim/engine.ts";
 import { shippedModel, specOf } from "../testing.ts";
@@ -30,12 +31,39 @@ beforeAll(() => {
 });
 
 describe("GNM face detail", () => {
-  it("preserves the neutral facial offsets from the rebased model byte for byte", () => {
-    // Recorded before extending the pack. Include two descriptions of the same seed.
+  it("locks an unstated measurement at the sampled shape and nudges it in either direction", () => {
+    const entry = {
+      id: "11111111-1111-4111-8111-111111111111",
+      role: "principal" as const,
+      aka: [],
+      anchor: { ...emptyCastAnchor("Pat", "female"), age: "32" },
+    };
+    const sample = (seed: number, noseWidth?: number) => {
+      const subject = resolveFigureSubject({
+        entry,
+        newSeed: () => seed,
+        overrides: noseWidth === undefined ? undefined : { face: { noseWidth } },
+      });
+      return atOnce(engine.build(profileToFigureSpec(subject))).skin;
+    };
+    const width = (skin: Float32Array) => {
+      const points = projectPortrait68(engine.model, skin);
+      return Math.abs(points[35]![0] - points[31]![0]);
+    };
+    // Check narrowing a narrow nose and widening a wide one, away from the mean.
+    const narrow = sample(0);
+    const wide = sample(1);
+    expect(sample(0, 0).every((v, i) => v === narrow[i])).toBe(true);
+    expect(width(sample(0, -0.1))).toBeLessThan(width(narrow));
+    expect(width(sample(1, 0.1))).toBeGreaterThan(width(wide));
+  }, 15000);
+
+  it("keeps deterministic offsets for the conditional identity model across descriptions", () => {
+    // Include two descriptions of the same seed and a different seed.
     const portrait = (spec: typeof original) =>
       createHash("sha256").update(face.shape(spec)).digest("hex");
     expect(portrait(original)).toBe(
-      "2b288dbafeda087b984e61e7166fc499056ffa2bbc1e404a3c0e735108c701ac",
+      "64fee433db10c09dff22da5b838507cd3dc088d905d92b506408f7da1efe2e4f",
     );
     expect(
       portrait(
@@ -47,9 +75,9 @@ describe("GNM face detail", () => {
           "male",
         ),
       ),
-    ).toBe("6c6074e8234c9fb555ddbd29e23f09c5273e401830c794c6f323cce2c782ddc0");
+    ).toBe("230cb4f2947af03cc487a3455b72c3c633c2ebea1f184ba6aa3c7ede67ffcaf9");
     expect(portrait(other)).toBe(
-      "25a6c35c50d31bf8c8235b20c8a31176f1ddd8b7d0de3987068beb85e65de727",
+      "a0cdd8cdc470bb96b74be00c97126a24b27f7260da5608bd9d70a32a3b1a8f08",
     );
   });
 
@@ -57,11 +85,12 @@ describe("GNM face detail", () => {
     const { model } = engine;
     const { vertices, residual, chart, lining } = model.facial;
     expect(model.faces + residual.length / (3 * vertices.length)).toBe(100);
-    const relief = face.detail(original.seed);
+    const skin = standing.skin.filter((_, i) => i % 4 !== 3);
+    const relief = face.detail(original, skin);
     expect(relief).toEqual(standing.facialRelief);
-    expect(relief).not.toEqual(face.detail(other.seed));
+    expect(relief).not.toEqual(face.detail(other, skin));
     const fixed = inRegion(model, "eye_sockets", "upper_lip", "lower_lip", "mouth_sock");
-    expect(relief.every((h, i) => (fixed(vertices[i]!) ? h === 0 : Math.abs(h) <= 0.000181))).toBe(
+    expect(relief.every((h, i) => (fixed(vertices[i]!) ? h === 0 : Math.abs(h) <= 0.000681))).toBe(
       true,
     );
     expect(relief.filter((h) => Math.abs(h) > 0.00001).length).toBeGreaterThan(1000);

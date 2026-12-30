@@ -3,11 +3,13 @@ import {
   cardHasFigures,
   type FigurePortraitFace,
   type FigureProfileResponse,
+  type FigureUserOverrides,
   figureAgeConflict,
   figureAppearanceHash,
   figureCardAppearance,
   figureModelOf,
   figureReasoningOf,
+  hasFigureExtraction,
   portraitFaceKey,
   readFigureAge,
 } from "@ephemera/core";
@@ -495,7 +497,7 @@ function Sitting({
   const stored = profile?.current ? profile.profile : null;
   const hasFit =
     pending.length === 0 && stored !== null && stored.subjects.length === people.length;
-  const hasExtracted = hasFit && stored.subjects.every((s) => s.extracted !== undefined);
+  const hasExtracted = hasFit && stored.subjects.every(hasFigureExtraction);
   const needsExtraction = canAnalyze && hasDescription && !hasExtracted;
   const model = settings.data ?? null;
   const extractWith = needsExtraction ? model : null;
@@ -716,6 +718,7 @@ function Sitting({
   const onApplyFace = async (
     personId: string,
     nextFace: FigurePortraitFace,
+    patch: FigureUserOverrides,
   ): Promise<string | null> => {
     if (castStale) {
       return refreshAfterSheetChange("save", personId);
@@ -723,7 +726,7 @@ function Sitting({
     if (!canPersist || serverHash === null) {
       return recoverUnreadyPersistence("save", personId);
     }
-    if (isFaceTakenByOther(savedFaces, personId, nextFace.coefficients)) {
+    if (isFaceTakenByOther(savedFaces, personId, nextFace.coefficients, nextFace.primaryKey)) {
       return "This face is already matched to someone else.";
     }
     const nextKey = portraitFaceKey(nextFace.coefficients);
@@ -731,7 +734,7 @@ function Sitting({
     const prevKey = prevSaved ? portraitFaceKey(prevSaved.coefficients) : null;
     const outcome = await patchFigureSubject(characterId, personId, {
       revision: profileRevision,
-      patch: {},
+      patch,
       portraitFace: nextFace,
     });
     if (!outcome.ok) {
@@ -752,7 +755,10 @@ function Sitting({
     return null;
   };
 
-  const onRemoveFace = async (personId: string): Promise<string | null> => {
+  const onRemoveFace = async (
+    personId: string,
+    patch: FigureUserOverrides,
+  ): Promise<string | null> => {
     setFocusFace(null);
     if (castStale) {
       return refreshAfterSheetChange("remove", personId);
@@ -762,7 +768,7 @@ function Sitting({
     }
     const outcome = await patchFigureSubject(characterId, personId, {
       revision: profileRevision,
-      patch: {},
+      patch,
       portraitFace: null,
     });
     if (!outcome.ok) {
@@ -930,6 +936,7 @@ function Sitting({
                 <FigureEditor
                   characterId={characterId}
                   person={person}
+                  {...(sitters[index]?.fit ? { portrait: sitters[index].spec } : {})}
                   revision={profileRevision}
                   appearanceHash={serverHash}
                 />
@@ -948,8 +955,8 @@ function Sitting({
           )}
           <div className="grid gap-2">
             <p className={HELP}>
-              What the card leaves open is typical for the rest. Tattoos, scars and the card's own
-              clothes are not drawn.
+              Unspecified features vary by character. Tattoos and the card's own clothes are not
+              drawn.
               {import.meta.env.DEV ? " Clothed figures wear plain training kit." : ""}
             </p>
             {refreshControl}

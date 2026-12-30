@@ -24,6 +24,7 @@ import {
   figureSource,
   figureSubjectPatchRequestSchema,
   figureSubjectSeed,
+  hasFigureExtraction,
   matchExtractedSubjects,
   mergeUserOverrides,
   notebookFigureChanges,
@@ -399,18 +400,21 @@ export function createFigureApi(deps: ModelRouteDeps) {
         if (!fresh || (fresh.age === undefined && needsAgeReading(entry, nowAppearance.pending))) {
           return { ok: false, error: "figure_failed" };
         }
-        // A one-time age reading should not change measurements on a
-        // previously fitted card. A requested refresh still replaces them.
+        // One-time readings fill gaps without changing a fitted body.
+        // An explicit refresh still replaces the entire reading.
         const saved = sameHash && !job.force ? reconciledPrior[idx]?.extracted : undefined;
-        const extracted =
-          fresh.age === undefined
-            ? (saved ?? fresh)
-            : {
-                ...(saved ?? fresh),
-                name: fresh.name,
-                age: fresh.age,
-                ageSource: nowAppearance.sheet.fingerprint,
-              };
+        const extracted = { ...(saved ?? fresh) };
+        if (saved?.facePending) {
+          delete extracted.facePending;
+          delete extracted.face;
+          if (fresh.face) extracted.face = fresh.face;
+          if (fresh.beard !== undefined) extracted.beard = fresh.beard;
+        }
+        if (fresh.age !== undefined && (!saved || nowAppearance.pending.has(entry.id))) {
+          extracted.name = fresh.name;
+          extracted.age = fresh.age;
+          extracted.ageSource = nowAppearance.sheet.fingerprint;
+        }
         subjects.push(
           resolveFigureSubject({
             entry,
@@ -551,7 +555,7 @@ export function createFigureApi(deps: ModelRouteDeps) {
           !appearance.pending.size &&
           stored.subjects.length === sheet.entries.length &&
           !request.force &&
-          (request.model === undefined || stored.subjects.every((s) => s.extracted !== undefined))
+          (request.model === undefined || stored.subjects.every(hasFigureExtraction))
         ) {
           const rebound = rebindProfileToSheet(stored, sheet.entries, appearanceHash, appearance);
           const profile =

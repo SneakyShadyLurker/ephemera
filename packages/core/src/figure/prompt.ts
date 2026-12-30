@@ -3,13 +3,14 @@ import { castCardKind } from "../cast/prompt.ts";
 import type { CastSheetEntry } from "../cast/register.ts";
 import { canonFields } from "../memory/canon.ts";
 import { tagged } from "../prompt/tagged.ts";
+import { FACE_TRAITS } from "./features.ts";
 import { FIGURE_APPEARANCE_FIELDS } from "./spec.ts";
 
 /*
  * Structured 3D anatomical extraction prompt: static and prefix-cacheable.
  * Reads the character card description directly (in any language) alongside
  * the cast sheet's subject list so each subject gets precise physical measures,
- * body proportions, 20 facial traits, skin tone/undertone, hair, and intimate
+ * body proportions, facial traits, skin tone/undertone, hair, and intimate
  * parameters without prose-to-regex loss.
  */
 
@@ -92,10 +93,19 @@ const BEFORE_IMPLANT_VOLUMES = extractionInstructions(
 /** The last pre-block prompt is part of every saved v2 digest. */
 export const figureExtractInstructionsV2 = (): string => BEFORE_IMPLANT_VOLUMES;
 
-const CURRENT_INSTRUCTIONS = BEFORE_IMPLANT_VOLUMES.replace(
+const BEFORE_FACE_DETAIL = BEFORE_IMPLANT_VOLUMES.replace(
   "Never estimate mL from appearance or cup size.",
   "Exclude implant amounts. Never estimate mL from appearance or cup size.",
 );
+
+export const figureExtractInstructionsV3 = (): string => BEFORE_FACE_DETAIL;
+
+const CURRENT_INSTRUCTIONS = BEFORE_FACE_DETAIL.replace(
+  /^ {2}- "face": .*$/m,
+  '  - "face": optional SD offsets (-2.2 to 2.2), only stated features. Omit marks outside the face. Keys: ' +
+    FACE_TRAITS.join(", ") +
+    ". Positive means more or higher, eyeSize = opening height, eyeTilt/noseTilt = upturn, eyeDepth = deep set, lipRatio = fuller lower lip, Balance and noseBend favour the subject’s left. Distinguish hooding from eye size, brow hair from ridge, almond contour from tilt, and cleft from width.",
+).replace('  - "beard": ', '  - "beard": only if stated, ');
 
 /** Static system instructions for structured figure anatomy extraction. */
 export const figureExtractInstructions = (): string => CURRENT_INSTRUCTIONS;

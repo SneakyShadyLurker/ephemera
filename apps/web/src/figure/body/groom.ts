@@ -251,7 +251,7 @@ class Groomer {
   private readonly drift: Vec;
   readonly scalp: Scalp;
 
-  constructor(head: Head, skin: Collider, hair: FigureHair, next: () => number) {
+  constructor(head: Head, skin: Collider, hair: FigureHair, next: () => number, hairline: number) {
     this.head = head;
     this.skin = skin;
     this.hair = hair;
@@ -268,7 +268,7 @@ class Groomer {
       hair.style !== "Top knot";
     this.scalp = [
       parted ? (hair.parting === "side" ? 0.034 : 0) + (next() - 0.5) * 0.006 : 1,
-      hair.style === "Receding hairline" ? 0.018 : 0,
+      clamp((hair.style === "Receding hairline" ? 0.018 : 0) + 0.004 * hairline, -0.009, 0.024),
       hair.style === "Thinning" ? 0.87 : 0,
       parted && this.twins ? 1 : 0,
     ];
@@ -1267,6 +1267,7 @@ export function* prepareHair(
   hair: FigureHair,
   seed: number,
   surface?: SkinSurfaceSource,
+  hairline = 0,
 ): Work<GroomedHair | null> {
   if (hair.length <= 0) return null;
   const next = random(seed ^ 0x9e3779b9);
@@ -1277,7 +1278,7 @@ export function* prepareHair(
     skin,
     Math.max(0.5, top - Math.max(0.2, hair.length) - 0.12),
   );
-  const groomer = new Groomer(head, collider, hair, next);
+  const groomer = new Groomer(head, collider, hair, next, hairline);
   const curl = curlOf(hair);
   const roots = yield* plant(
     model,

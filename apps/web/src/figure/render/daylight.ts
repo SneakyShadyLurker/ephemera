@@ -32,6 +32,8 @@ const [cos, sin] = [Math.cos(ROOM_YAW), Math.sin(ROOM_YAW)];
 /** From the studio's axes to the room's, whose window looks out along minus x. */
 const indoors = (x: number, z: number) => [x * cos - z * sin, x * sin + z * cos] as const;
 const sunwards = indoors(SUN.x, SUN.z);
+const FLOOR_FILL = [0.112, 0.077, 0.06] as const;
+const CEILING_GAIN = [0.07, 0.109, 0.143] as const;
 
 const smooth = (from: number, to: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - from) / (to - from)));
@@ -63,7 +65,11 @@ export function sky(x: number, y: number, z: number): Vec {
   if (hx < -WALL + 1e-6 && inPane(hy, hz)) return outside(x, y, z);
   // Plaster above and warm textiles below, as the window and the sunlit floor light them.
   const h = 0.5 + 0.5 * y;
-  const fill: Vec = [0.112 + 0.07 * h, 0.077 + 0.109 * h, 0.06 + 0.143 * h];
+  const fill: Vec = [
+    FLOOR_FILL[0] + CEILING_GAIN[0] * h,
+    FLOOR_FILL[1] + CEILING_GAIN[1] * h,
+    FLOOR_FILL[2] + CEILING_GAIN[2] * h,
+  ];
   // The sun reaches the far wall past the people, and warms what stands across from the window.
   if (hx > WALL - 1e-6) {
     const back = (2 * WALL) / -sunwards[0];
@@ -112,8 +118,13 @@ const WIDE = 0.58;
 const irradiance = (n: N) =>
   vec3(...TINT).mul(n.dot(vec3(TOWARDS)).add(0.38).div(1.38).max(0).pow(1.55).mul(1.05));
 
-/** Its share of what a surface of some roughness mirrors along `r`. */
-function radiance(r: N, roughness: N): N {
+/** Broad return from the same plaster and textiles as the environment map. */
+export function roomFill(y: N): N {
+  return vec3(...FLOOR_FILL).add(vec3(...CEILING_GAIN).mul(y.mul(0.5).add(0.5)));
+}
+
+/** The window's share of what a surface of some roughness mirrors along `r`. */
+export function windowRadiance(r: N, roughness: N): N {
   const blur = roughness.mul(roughness).mul(0.9).add(0.05).toVar();
   const x = r.x.mul(cos).sub(r.z.mul(sin));
   const z = r.x.mul(sin).add(r.z.mul(cos));
@@ -142,7 +153,7 @@ export function shade(open: Opening) {
     radiance: (light: N, r: N, roughness: N) =>
       without(
         light,
-        radiance(r, roughness).toVar(),
+        windowRadiance(r, roughness).toVar(),
         r,
         roughness.mul(roughness).mul(0.9).add(0.12),
       ),

@@ -250,6 +250,50 @@ describe("figure profiles store and API", () => {
     expect(calls()).toBe(0);
   });
 
+  it("reads a purged face once even after a local refit and keeps the saved body and locks", async () => {
+    const entry = makeEntry();
+    const name = entry.anchor.name;
+    const face = { hooding: 1.7, noseWidth: 0.9 };
+    const { app, stores, characterId, calls } = setup([
+      answer({ subjects: [{ name, age: 46, heightCm: 188, face, beard: "none" }] }),
+    ]);
+    stores.castSheets.put(characterId, { fingerprint: fingerprintOf(card), entries: [entry] });
+    const extracted = {
+      name,
+      age: 29,
+      ageSource: fingerprintOf(card),
+      heightCm: 169,
+      weightKg: 61,
+    };
+    const overrides = { face: { noseWidth: -0.5 } };
+    const prior = resolveFigureSubject({
+      entry,
+      extracted: { ...extracted, facePending: true },
+      overrides,
+      newSeed: () => 427,
+    });
+    stores.figureProfiles.put(characterId, {
+      appearanceHash: figureAppearanceHashV2([entry], card.tags),
+      subjects: [{ ...prior, version: FIGURE_PROFILE_VERSION - 1 }],
+    });
+    const analyze = async (model?: string) => {
+      const response = await app.request(`/api/figure/${characterId}/analyze`, postJson({ model }));
+      return figureProfileResponseSchema.parse(await response.json()).profile;
+    };
+    expect((await analyze())?.subjects[0]?.extracted?.facePending).toBe(true);
+    expect(calls()).toBe(0);
+    const fitted = await analyze("fake-model");
+    const subject = fitted?.subjects[0];
+    expect(subject?.extracted).toEqual({ ...extracted, face, beard: "none" });
+    expect(subject).toMatchObject({
+      seed: 427,
+      overrides,
+      spec: { height: prior.spec.height, age: 29, face: { hooding: 1.7, noseWidth: -0.5 } },
+    });
+    expect(await analyze("fake-model")).toEqual(fitted);
+    expect(calls()).toBe(1);
+  });
+
   it("gives identical namesakes on separate cards distinct stable detail without moving measurements", async () => {
     const { app, stores, characterId } = setup();
     const entry = makeEntry();

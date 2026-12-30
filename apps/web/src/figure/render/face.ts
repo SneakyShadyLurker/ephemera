@@ -1,5 +1,7 @@
+import { type FigureSpec, faceValues } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { BROW, type Lashes, type Lid, UPPER_LASH } from "../body/brows.ts";
+import { sampleIdentity } from "../body/face.ts";
 import { type BodyModel, clamp, inRegion, smooth } from "../body/model.ts";
 import { SUN } from "./daylight.ts";
 import { StudioLighting } from "./light.ts";
@@ -37,11 +39,17 @@ export interface Feature {
   wear(skin: Float32Array, closure: Float32Array): void;
 }
 
-function facialPosition(blink: Uniform<number>, expression: Uniform<THREE.Vector3>): N {
-  return attribute("position", "vec3")
+function facialPosition(
+  blink: Uniform<number>,
+  expression: Uniform<THREE.Vector3>,
+  sides: Uniform<THREE.Vector2>,
+): N {
+  const rest = attribute("position", "vec3");
+  const side = rest.x.mul(80).clamp(-1, 1);
+  return rest
     .add(attribute("closedDelta", "vec3").mul(blink.sub(0.13)))
-    .add(attribute("smileDelta", "vec3").mul(expression.x))
-    .add(attribute("browDelta", "vec3").mul(expression.y))
+    .add(attribute("smileDelta", "vec3").mul(expression.x.add(side.mul(sides.x))))
+    .add(attribute("browDelta", "vec3").mul(expression.y.add(side.mul(sides.y))))
     .add(attribute("jawDelta", "vec3").mul(expression.z));
 }
 
@@ -53,19 +61,22 @@ export function trackFeature(
   mesh: THREE.Mesh,
   blink: Uniform<number>,
   expression: Uniform<THREE.Vector3>,
+  sides: Uniform<THREE.Vector2>,
 ): void {
   const { geometry } = mesh;
   const lids = geometry.hasAttribute("closedDelta");
   const jaw = geometry.hasAttribute("mandible");
   const priorBlink = lids ? tsl.uniform(blink.value) : null;
   const priorExpression = lids || jaw ? tsl.uniform(expression.value.clone()) : null;
+  const priorSides = lids ? tsl.uniform(sides.value.clone()) : null;
   const previous = priorBlink
-    ? facialPosition(priorBlink, priorExpression!)
+    ? facialPosition(priorBlink, priorExpression!, priorSides!)
     : jaw
       ? jawPosition(priorExpression!)
       : positionLocal;
   const motion = mountedMotion(() => {
     if (priorBlink) priorBlink.value = blink.value;
+    priorSides?.value.copy(sides.value);
     priorExpression?.value.copy(expression.value);
   });
   (mesh.material as THREE.NodeMaterial).mrtNode = motionOutput(
@@ -83,6 +94,7 @@ export function browMesh(
   blink: Uniform<number>,
   model: BodyModel,
   expression: Uniform<THREE.Vector3>,
+  sides: Uniform<THREE.Vector2>,
 ): Feature {
   const { count, root, weight, shape, kind } = lashes;
   const points = count * RINGS * SIDES;
@@ -115,16 +127,39 @@ export function browMesh(
     out.needsUpdate = true;
     return out;
   };
+  const u = new THREE.Vector3(),
+    v = new THREE.Vector3(),
+    outward = new THREE.Vector3();
   const grow = (skin: Float32Array, i: number) => {
     const base = i * RINGS * SIDES;
     const type = kind[i]!;
     const [length, bend] = [shape[6 * i + 3]!, shape[6 * i + 4]!];
-    const p: [number, number, number] = [0, 0, type === BROW ? 0.0003 : 0];
+    const p: [number, number, number] = [0, 0, 0];
     for (let j = 0; j < 3; j++) {
       for (let k = 0; k < 3; k++) p[k]! += weight[3 * i + j]! * skin[4 * root[3 * i + j]! + k]!;
     }
     const d: [number, number, number] = [shape[6 * i]!, shape[6 * i + 1]!, shape[6 * i + 2]!];
-    if (type === UPPER_LASH) d[1] -= 0.05;
+    if (type === BROW) {
+      // Grow sideways in this person's tangent plane, including at the
+      // temple where a comb parallel to the image would leave the skin.
+      const a = 4 * root[3 * i]!,
+        b = 4 * root[3 * i + 1]!,
+        c = 4 * root[3 * i + 2]!;
+      const edge = (axis: THREE.Vector3, to: number) =>
+        axis.set(skin[to]! - skin[a]!, skin[to + 1]! - skin[a + 1]!, skin[to + 2]! - skin[a + 2]!);
+      outward.crossVectors(edge(u, b), edge(v, c)).normalize();
+      if (outward.z < 0) outward.negate();
+      if (outward.z < 1e-5) outward.set(0, 0, 1);
+      u.set(outward.z, 0, -outward.x).normalize();
+      v.crossVectors(outward, u);
+      u.multiplyScalar(d[0])
+        .addScaledVector(v, d[1])
+        .addScaledVector(outward, d[2] * 0.74);
+      u.toArray(d);
+      p[0] += outward.x * 0.00019;
+      p[1] += outward.y * 0.00019;
+      p[2] += outward.z * 0.00019;
+    } else if (type === UPPER_LASH) d[1] -= 0.05;
     for (let r = 0; r < RINGS; r++) {
       const l = Math.hypot(...d);
       const [ux, uy, uz] = [d[0] / l, d[1] / l, d[2] / l];
@@ -147,8 +182,11 @@ export function browMesh(
       p[0] += ux * step;
       p[1] += uy * step;
       p[2] += uz * step;
-      if (type === BROW) d[2] -= bend * 0.13;
-      else d[1] += bend * 0.22;
+      if (type === BROW) {
+        d[0] -= bend * 0.19 * outward.x;
+        d[1] -= bend * 0.19 * outward.y;
+        d[2] -= bend * 0.19 * outward.z;
+      } else d[1] += bend * 0.22;
     }
   };
   for (let at = 0; at < points; at++) {
@@ -178,11 +216,11 @@ export function browMesh(
     depthWrite: false,
   });
   // Brows run darker than scalp hair, and lashes rich dark keratin for crisp eye framing.
-  const brow = hair.mul(0.56).add(vec3(0.0035, 0.0026, 0.0022));
-  const dark = hair.mul(0.08).add(vec3(0.003, 0.0024, 0.002));
+  const brow = hair.mul(0.46).add(vec3(0.0035, 0.0026, 0.0022));
+  const dark = hair.mul(0.044).add(vec3(0.003, 0.0024, 0.002));
   const set = material as unknown as Record<string, N>;
   // Displace every upper & lower lash by its exact weighted `model.closed` root delta (`blink - 0.13` relative to relaxed rest).
-  const here = facialPosition(blink, expression).toVar();
+  const here = facialPosition(blink, expression, sides).toVar();
   // Spread subpixel tubes over one pixel while preserving their projected coverage.
   const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz;
   const extra = eye.sub(here).length().mul(pixel).mul(0.65).min(0.001).toVar();
@@ -213,6 +251,7 @@ export function tearMesh(
   blink: Uniform<number>,
   expression: Uniform<THREE.Vector3>,
   tone: Uniform<number>,
+  sides: Uniform<THREE.Vector2>,
 ): Feature {
   const samples = 64,
     rows = 5;
@@ -296,7 +335,7 @@ export function tearMesh(
   const material = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.27, side: THREE.DoubleSide });
   const set = material as unknown as Record<string, N>;
   const rim = varying(attribute("rim", "vec3"), "vRim");
-  set.positionNode = facialPosition(blink, expression);
+  set.positionNode = facialPosition(blink, expression, sides);
   set.colorNode = mix(
     mix(vec3(0.45, 0.228, 0.2), vec3(0.13, 0.058, 0.046), rim.x),
     vec3(0.48, 0.195, 0.16),
@@ -319,9 +358,42 @@ export function tearMesh(
   };
 }
 
-/** GNM upper and lower teeth, gums and tongue. Fit the arch once to the person's lips. */
-export function mouthMesh(model: BodyModel, expression: Uniform<THREE.Vector3>): Feature {
-  const { oral, oralQuads } = model.facial;
+/** Conditional dental arches with a common hinge. Keep the centre line
+ * continuous through the gums while varying incisor size and separation. */
+function oralShape(model: BodyModel, spec: FigureSpec) {
+  const { oral, dental, dentalScale } = model.facial;
+  const { teeth } = sampleIdentity(model, spec);
+  const { toothGap, toothSize } = faceValues(spec);
+  const drift = new Float32Array(oral.length / 2);
+  for (let d = 0; d < teeth.length; d++) {
+    const scale = teeth[d]! * dentalScale[d]!;
+    for (let i = 0; i < drift.length; i++) drift[i]! += scale * dental[drift.length * d + i]!;
+  }
+  const fitted = oral.slice();
+  for (let v = 0; v < oral.length; v += 6) {
+    const x = oral[v]!,
+      y = oral[v + 1]!,
+      z = oral[v + 2]!;
+    const front = smooth(0.107, 0.135, z) * (1 - oral[v + 5]!);
+    const gap = smooth(0.02, 0.005, Math.abs(x)) * front * clamp(x / 0.00075, -1, 1);
+    const size = front * toothSize;
+    fitted[v]! +=
+      0.0026 * Math.tanh(drift[v / 2]! / 0.0036) + gap * toothGap * 0.00029 + size * x * 0.022;
+    fitted[v + 1]! +=
+      0.0012 * Math.tanh(drift[v / 2 + 1]! / 0.00155) +
+      size * (y - (oral[v + 4] ? 1.522 : 1.541)) * 0.041;
+    fitted[v + 2]! += 0.0013 * Math.tanh(drift[v / 2 + 2]! / 0.0019) + size * 0.00021;
+  }
+  return fitted;
+}
+
+export function mouthMesh(
+  model: BodyModel,
+  expression: Uniform<THREE.Vector3>,
+  spec: FigureSpec,
+): Feature {
+  const { oralQuads } = model.facial;
+  const oral = oralShape(model, spec);
   const geometry = new THREE.BufferGeometry();
   const n = oral.length / 6;
   const position = new THREE.BufferAttribute(new Float32Array(n * 3), 3);
@@ -332,7 +404,8 @@ export function mouthMesh(model: BodyModel, expression: Uniform<THREE.Vector3>):
     const v = 6 * i;
     tissue.setXYZ(i, oral[v + 3]!, oral[v + 4]!, oral[v + 5]!);
     // Same hinge and opening angle as the lower-face action in facial.py.
-    const angle = 0.045 * oral[v + 4]!;
+    const angle =
+      0.045 * oral[v + 4]! * (1 - 0.18 * oral[v + 5]! * smooth(0.086, 0.126, oral[v + 2]!));
     open.setXYZ(i, 0, (0.045 - oral[v + 2]!) * angle, (oral[v + 1]! - 1.584) * angle);
   }
   geometry.setAttribute("position", position);
@@ -347,7 +420,11 @@ export function mouthMesh(model: BodyModel, expression: Uniform<THREE.Vector3>):
   const flesh = mix(vec3(0.13, 0.023, 0.022), vec3(0.19, 0.04, 0.045), mask.z);
   const gap = varying(attribute("aperture", "vec4"), "vAperture").dot(vec4(1, expression));
   const light = smoothstep(0.0001, 0.004, gap);
-  nodes.colorNode = mix(flesh, vec3(0.53, 0.46, 0.38), mask.x).mul(light.mul(0.64).add(0.025));
+  const warmth = clamp((spec.age - 32) / 52 + 0.21 * Math.cos(spec.seed), -0.36, 1);
+  const enamel = tsl.uniform(
+    new THREE.Vector3(0.53 - 0.08 * warmth, 0.46 - 0.11 * warmth, 0.38 - 0.13 * warmth),
+  );
+  nodes.colorNode = mix(flesh, enamel, mask.x).mul(light.mul(0.64).add(0.025));
   nodes.specularIntensityNode = light.mul(0.22);
   material.setupLightingModel = () => new StudioLighting(null, false) as never;
   const mesh = new THREE.Mesh(geometry, material);
@@ -423,22 +500,30 @@ export interface Iris {
   inner: Uniform<THREE.Vector3>;
   outer: Uniform<THREE.Vector3>;
   seed: Uniform<THREE.Vector3>;
+  scale: Uniform<THREE.Vector2>;
 }
 
 interface Socket {
   eyeToHead: Uniform<THREE.Matrix4>;
   blink: Uniform<number>;
   expression: Uniform<THREE.Vector3>;
+  sides: Uniform<THREE.Vector2>;
 }
 
 /** Project the moving eye onto the fitted opening in head coordinates. Five
  * samples per margin track the arc, even when the eye turns under a blink.
  * The jaw action has zero displacement here. */
-function lidShadow(model: BodyModel, lid: Lid, { eyeToHead, blink, expression }: Socket) {
+function lidShadow(model: BodyModel, lid: Lid, { eyeToHead, blink, expression, sides }: Socket) {
   const at = varying(eyeToHead.mul(vec4(positionLocal, 1)).xy, "vSocket");
   const span = tsl.uniform(new THREE.Vector2());
   const along = at.x.sub(span.x).mul(span.y).clamp(0, 1).toVar();
-  const weights = vec4(1, blink.sub(0.13), expression.x, expression.y);
+  const side = Math.sign(model.template[3 * lid.upper[0]!]!);
+  const weights = vec4(
+    1,
+    blink.sub(0.13),
+    expression.x.add(sides.x.mul(side)),
+    expression.y.add(sides.y.mul(side)),
+  );
   const margin = (path: number[]) => {
     const samples = Array.from({ length: 5 }, () => tsl.uniform(new THREE.Vector4()));
     let height: N = samples[0]!;
@@ -619,8 +704,20 @@ export function eyeMesh(
   const direction = normal.mul(cosine.mul(eta).sub(transmitted)).sub(toEye.mul(eta)).toVar();
   const irisDepth = capZ.sub(radius - 0.0031).max(0);
   const distance = irisDepth.div(direction.z.negate().max(0.2));
-  const refractedXY = p.xy.add(direction.xy.mul(distance)).toVar();
+  const refractedXY = p.xy.add(direction.xy.mul(distance)).div(iris.scale.x).toVar();
   const r = refractedXY.length().toVar();
+  // Compress the radial fibres as the pupil opens. The limbus stays fixed.
+  const pupilDistance = r.div(iris.scale.y);
+  const radial = r
+    .sub(iris.scale.y.mul(0.00186))
+    .div(float(R).sub(iris.scale.y.mul(0.00186)))
+    .clamp();
+  const fibres = refractedXY.mul(
+    radial
+      .mul(R - 0.00186)
+      .add(0.00186)
+      .div(r.max(0.0001)),
+  );
 
   // Keep the paired colours while varying the radial fibres of each iris.
   // Rotate only the texture. Caustics and reflections stay in the light frame.
@@ -628,8 +725,8 @@ export function eyeMesh(
   const c = tsl.cos(phase);
   const s = tsl.sin(phase);
   const irisUv = vec2(
-    refractedXY.x.mul(c).sub(refractedXY.y.mul(s)).mul(eyeSide),
-    refractedXY.y.mul(c).add(refractedXY.x.mul(s)).negate(),
+    fibres.x.mul(c).sub(fibres.y.mul(s)).mul(eyeSide),
+    fibres.y.mul(c).add(fibres.x.mul(s)).negate(),
   )
     .div(R * 2.083)
     .add(0.5)
@@ -650,11 +747,11 @@ export function eyeMesh(
     .clamp(-1, 1)
     .mul(0.32)
     .add(1.06)
-    .mul(smoothstep(0.0019, 0.0052, r).mul(0.88).add(0.12));
+    .mul(smoothstep(0.0019, 0.0052, r).mul(0.76).add(0.24));
   // Crisp dark pupillary ruff rim right around the pupil edge.
-  const ruff = smoothstep(0.00185, 0.0023, r).mul(0.36).add(0.64);
+  const ruff = smoothstep(0.00185, 0.0023, pupilDistance).mul(0.36).add(0.64);
   const irisColour = baseHue
-    .mul(stroma.mul(1.48).add(0.065))
+    .mul(stroma.mul(1.65).add(0.115))
     .mul(bowlCaustic)
     .mul(ruff)
     .add(iris.inner.mul(fiberRelief.max(0)).mul(0.4));
@@ -691,7 +788,7 @@ export function eyeMesh(
   const shaded = shadow.shade;
   const set = material as unknown as Record<string, N>;
   const globe = mix(white, irisColour, limbus).mul(limbalRim.oneMinus());
-  set.colorNode = mix(globe, vec3(0.002), smoothstep(0.00198, 0.00174, r)).mul(shaded);
+  set.colorNode = mix(globe, vec3(0.002), smoothstep(0.00198, 0.00174, pupilDistance)).mul(shaded);
 
   // The wet surface: a steep glassy cornea over the iris, the round globe elsewhere.
   const curve = mix(float(radius), float(0.0118), smoothstep(0.0052, 0.0068, rRaw));
@@ -702,11 +799,11 @@ export function eyeMesh(
   // Sunlight on the cornea. Tear highlights belong to the moving lid.
   const facing = surface.dot(toEye).clamp().toVar();
   const mirrored = surface.mul(facing.mul(2)).sub(toEye).toVar();
-  const ray = modelWorldMatrix.mul(vec4(mirrored, 0)).xyz.toVar();
+  const ray = modelWorldMatrix.mul(vec4(mirrored, 0)).xyz.normalize().toVar();
   const corneaMask = smoothstep(0.0085, 0.006, rRaw);
   // The analytic reflection replaces the punctual clearcoat highlight.
   const fresnel = mix(0.025, 1, facing.oneMinus().pow(5));
-  set.emissiveNode = reflection(ray).mul(fresnel).mul(corneaMask).mul(shaded);
+  set.emissiveNode = reflection(ray, fresnel).mul(corneaMask).mul(shaded.sqrt());
   material.setupLightingModel = () =>
     new StudioLighting(null, false, float(1), float(0.06)) as never;
   const mesh = new THREE.Mesh(geometry, material);

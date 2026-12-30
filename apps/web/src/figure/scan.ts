@@ -6,7 +6,8 @@ import headUrl from "./assets/head.gnm?url";
 import partsUrl from "./assets/parts.gnm?url";
 import modelUrl from "./assets/prediction.gnm?url";
 import workerUrl from "./body/prediction/portrait-worker.ts?worker&url";
-import type { Input, Reply, Stage } from "./body/prediction/types.ts";
+import { acceptsReference } from "./body/prediction/reference.ts";
+import type { Input, Reference, Reply, Stage } from "./body/prediction/types.ts";
 
 type Result = Exclude<Reply, { stage: Stage }>;
 // This TypeScript DOM library does not yet include Trusted Types. The
@@ -46,6 +47,7 @@ export async function scanPortrait(
   version: number,
   signal: AbortSignal,
   progress: (stage: Stage) => void,
+  reference?: Reference,
 ): Promise<Result> {
   const job = new AbortController();
   const deadline = AbortSignal.timeout(120_000);
@@ -53,6 +55,9 @@ export async function scanPortrait(
   let failure: "network" | "model" = "network";
   let worker: Worker | undefined;
   try {
+    if (reference && !(await acceptsReference(reference.image).catch(() => false)))
+      return { failure: "image" };
+    life.throwIfAborted();
     const response = await apiFetch(portraitUrl("characters", id, version, "full"), {
       signal: life,
       cache: "no-store",
@@ -84,7 +89,10 @@ export async function scanPortrait(
         }
       };
       target.onerror = target.onmessageerror = () => reject(new Error("Prediction failed"));
-      target.postMessage({ png, wasm, model, head } satisfies Input, [wasm, model, head]);
+      target.postMessage(
+        { png, wasm, model, head, ...(reference ? { reference } : {}) } satisfies Input,
+        [wasm, model, head],
+      );
     });
   } catch (error) {
     if (signedOutNow(error)) return { failure: "signedOut" };

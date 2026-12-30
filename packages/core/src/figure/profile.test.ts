@@ -179,6 +179,30 @@ describe("figure profile helpers", () => {
     ).toBeNull();
   });
 
+  it("keeps a mark on its own line and honours an extracted shave unless edited", () => {
+    const entry = makeEntry("22222222-2222-4222-8222-222222222222", "Pat", "male", {
+      face: "square jaw, dark beard",
+    });
+    const input = {
+      entry,
+      appearance: [
+        "Face: oval, small scar on chin",
+        "Eyes: green, almond",
+        "Skin: olive, small mole on left cheek",
+        "Hands: slim",
+      ].join("\n"),
+      extracted: { name: "Pat", beard: "none", face: { beautyMark: 0.6, scar: 1 } },
+    } as const;
+    const { spec } = resolveFigureSubject(input);
+    expect(spec.faceScar?.[1]).toBe(1501);
+    expect(spec.faceMark).toEqual([43, 1560]);
+    expect(spec.face).toMatchObject(input.extracted.face);
+    expect(spec).toMatchObject({ beard: "none", cleanShaven: true });
+    expect(resolveFigureSubject({ ...input, overrides: { beard: "short" } }).spec.beard).toBe(
+      "short",
+    );
+  });
+
   it("preserves stable seeds across renames, locks user overrides, and resets cleanly to extracted baseline", () => {
     const id = "22222222-2222-4222-8222-222222222222";
     const entry = makeEntry(id, "Elin Varga", "female", {
@@ -196,6 +220,7 @@ describe("figure profile helpers", () => {
           heightCm: 170,
           proportions: { shoulders: -0.6, legRatio: 1.2 },
           skin: { tone: 0.16, undertone: -0.35 },
+          face: { browArch: 0.9, noseWidth: -1.6 },
         },
       ],
     }).subjects[0];
@@ -211,12 +236,53 @@ describe("figure profile helpers", () => {
     expect(first.spec.proportions.legRatio).toBe(1.2);
     expect(first.spec.skin.undertone).toBe(-0.35);
     expect(first.extracted).toEqual(extracted);
+    const clearSkin = resolveFigureSubject({
+      entry,
+      appearance: "She doesn't have scars, spots or freckles.",
+      extracted: { name: entry.anchor.name, skin: { freckles: 1 } },
+    });
+    expect(clearSkin.spec.skin.freckles).toBe(0);
+    const marked = resolveFigureSubject({
+      entry: makeEntry(id, "Pat", "male", { skin: "no scars, small mole on his left cheek" }),
+      appearance:
+        "Fair skin, no blemishes, freckles across his nose. Genitals: 17 cm, clean-shaven.",
+      extracted: {
+        name: "Pat",
+        beard: "goatee",
+        skin: { freckles: 0.78 },
+        face: { beautyMark: 0.6 },
+      },
+    });
+    expect(marked.spec).toMatchObject({
+      beard: "goatee",
+      skin: { freckles: 0.78 },
+      face: { beautyMark: 0.6 },
+    });
+    expect(marked.spec.faceMark?.[0]).toBeGreaterThan(0);
+    const terse = resolveFigureSubject({
+      entry: makeEntry(id, "Pat", "male", {
+        face: "square jaw, dark beard",
+        skin: "Fair skin, no scars, freckled, rosy cheeks",
+      }),
+      appearance: "No scars, small mole, green eyes.",
+      extracted: {
+        name: "Pat",
+        beard: "short",
+        face: { beautyMark: 0.64, scar: 1 },
+        skin: { freckles: 0.78 },
+      },
+    });
+    expect(terse.spec.beard).toBe("short");
+    expect(terse.spec.skin.freckles).toBe(0.78);
+    expect(terse.spec.face.beautyMark).toBe(0.64);
+    expect(terse.spec.face.scar).toBeUndefined();
 
     // User edits height + shoulders; overrides win and facts show `from: "user"`.
     const overrides = mergeUserOverrides(undefined, {
       height: 175,
       hairstyle: "High ponytail",
       hairCondition: "Wet",
+      face: { browArch: 0, noseWidth: 0.3 },
       proportions: { shoulders: 0.8 },
     });
     const edited = resolveFigureSubject({
@@ -258,7 +324,19 @@ describe("figure profile helpers", () => {
       curl: first.spec.hair.curl,
       root: first.spec.hair.root,
     });
-    const restored = mergeUserOverrides(refreshed.overrides, { hairstyle: null });
+    expect(refreshed.spec.face).toMatchObject({ browArch: 0, noseWidth: 0.3 });
+    const restored = mergeUserOverrides(refreshed.overrides, {
+      hairstyle: null,
+      face: { noseWidth: null },
+    });
+    expect(restored.face).toEqual({ browArch: 0 });
+    const unlocked = resolveFigureSubject({
+      entry: renamed,
+      extracted,
+      prior: refreshed,
+      overrides: restored,
+    });
+    expect(unlocked.spec.face).toMatchObject({ browArch: 0, noseWidth: -1.6 });
     expect(restored).toMatchObject({ height: 175, hairCondition: "Wet" });
     expect(restored).not.toHaveProperty("hairstyle");
 

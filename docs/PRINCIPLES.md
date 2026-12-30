@@ -278,10 +278,12 @@ The app shell may start one dedicated worker at the configured origin's
 permitted policy, `ephemera-portrait`, returns the fixed worker URL. Only
 the worker response permits WebAssembly compilation. Its policy blocks
 network requests, imported scripts and child workers. [Portrait matching](FIGURE.md#local-portrait-fitting)
-runs locally on request; temporary scan crops stay in tab memory and clear on
-`pagehide`, while applied faces save only their 100 neutral identity weights
-and optional colour samples in the character's encrypted `figure_profiles` row
-(never the portrait image, landmarks, or mesh buffers).
+runs locally on request. The optional second photo stays on the device.
+Temporary crops stay in tab memory and clear on `pagehide`. Applying a
+match saves only 170 neutral identity weights, the portrait version when
+available, a source crop key for a joint fit and any selected colour and
+feature measurements in the character's encrypted `figure_profiles` row.
+Images, raw landmarks and mesh buffers never enter that row.
 
 In single-user local mode, the loopback gateway assigns the configured
 username to every local request, so every account and program on that machine
