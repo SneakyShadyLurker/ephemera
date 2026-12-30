@@ -43,8 +43,7 @@ import { tsl } from "./nodes.ts";
 import { clampFloorRise, clearRayIntervals, Orbit, rayBoxExit, rayBoxInterval } from "./orbit.ts";
 import { hairMeshes } from "./strands.ts";
 import { Studio } from "./studio.ts";
-import type { Level } from "./subdivide.ts";
-import { buildMeshTopology, type MeshTopology } from "./surface.ts";
+import { buildMeshTopology, type MeshTopology, refineTopology } from "./surface.ts";
 import { createClayVulva, vulvaBed } from "./vulva.ts";
 
 let model: BodyModel;
@@ -53,26 +52,6 @@ let maleSkin: Float32Array;
 let plumpFemaleSkin: Float32Array;
 let topology: MeshTopology;
 let refinedTemplate: Float32Array;
-
-function applyLevel3(level: Level, src: Float32Array, stride: number): Float32Array {
-  const out = new Float32Array(level.count * 3);
-  for (let v = 0; v < level.count; v++) {
-    let x = 0;
-    let y = 0;
-    let z = 0;
-    for (let i = level.offset[v]!; i < level.offset[v + 1]!; i++) {
-      const u = level.index[i]!;
-      const w = level.weight[i]!;
-      x += src[stride * u]! * w;
-      y += src[stride * u + 1]! * w;
-      z += src[stride * u + 2]! * w;
-    }
-    out[3 * v] = x;
-    out[3 * v + 1] = y;
-    out[3 * v + 2] = z;
-  }
-  return out;
-}
 
 function posedSkin(m: BodyModel, spec: FigureSpec): Float32Array {
   const fitter = new Fitter(m);
@@ -447,8 +426,7 @@ function exactRefinedSurfacePoint(
   tx: number,
   ty: number,
 ): [number, number, number] {
-  let refinedSkin = applyLevel3(topology.one, skin, 4);
-  for (const lvl of topology.extra) refinedSkin = applyLevel3(lvl, refinedSkin, 3);
+  const refinedSkin = refineTopology(topology, skin, 4);
   const idx = topology.fineIndex;
   let bestZ = -Infinity;
   let bestPos: [number, number, number] = [0, 0, 0];
@@ -497,9 +475,7 @@ beforeAll(() => {
   );
   maleSkin = posedSkin(model, specOf({ gender: "male", height: "184cm", weight: "84kg" }));
   topology = atOnce(buildMeshTopology(model.skinQuads, model.skinCount, model.template));
-  let tpl = applyLevel3(topology.one, model.template, 3);
-  for (const lvl of topology.extra) tpl = applyLevel3(lvl, tpl, 3);
-  refinedTemplate = tpl;
+  refinedTemplate = refineTopology(topology, model.template, 3);
 });
 
 describe("high-poly intimate anatomy meshes", () => {
@@ -546,8 +522,7 @@ describe("high-poly intimate anatomy meshes", () => {
       const spec = specOf({ breasts, ass });
       spec.intimate.breasts.asymmetry = 0.018;
       const shape = atOnce(engine.build({ ...spec, age, height, weight, breast }));
-      let skin = applyLevel3(topology.one, shape.skin, 4);
-      for (const level of topology.extra) skin = applyLevel3(level, skin, 3);
+      const skin = refineTopology(topology, shape.skin, 4);
 
       // An upright volume cage can still fold the finer skin back through
       // itself. Compare non-neighbouring triangles in overlapping 2 mm bins.
@@ -1184,9 +1159,7 @@ describe("high-poly intimate anatomy meshes", () => {
       "relaxed",
       new THREE.MeshBasicMaterial(),
     );
-    const coarse = applyLevel3(topology.one, femaleSkin, 4);
-    let fine = coarse;
-    for (const level of topology.extra) fine = applyLevel3(level, fine, 3);
+    const fine = refineTopology(topology, femaleSkin, 4);
     const hips = new THREE.Matrix4().makeRotationX(0.7);
     const leg = hips.clone().multiply(new THREE.Matrix4().makeTranslation(-0.02, 0, 0));
     const tissue = rig.tissue!;
@@ -1299,9 +1272,7 @@ describe("high-poly intimate anatomy meshes", () => {
       tissue.step(base.delta, leg("left_leg"), leg("right_leg"), 1 / 60, true, 0);
       const mount = base.delta.clone().multiply(tissue.local);
       const projection = pelvis.opening!.clone().multiply(mount.invert());
-      const coarse = applyLevel3(topology.one, controls, 4);
-      let fine = coarse;
-      for (const level of topology.extra) fine = applyLevel3(level, fine, 3);
+      const fine = refineTopology(topology, controls, 4);
       assertOpeningClearsSkin(fine, topology.coarseIndex, projection);
       assertOpeningClearsSkin(fine, topology.fineIndex, projection.clone().multiply(tissue.world));
     }

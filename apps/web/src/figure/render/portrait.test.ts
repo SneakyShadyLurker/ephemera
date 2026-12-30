@@ -16,6 +16,9 @@ vi.mock("./figure.ts", async (original) => ({
       this.shape = build.shape;
       return { passes: [], scalp: undefined };
     }
+    surfacePasses() {
+      return [];
+    }
     syncAttached() {}
     dispose() {}
   },

@@ -375,9 +375,12 @@ const FAINT = 0.004;
 const SKIN_FAINT = 0.03;
 const GRAIN = 1 / 0.0768; // One 76.8 mm repeat of the fine relief.
 
-const triplanarWeights = (facing: N, power: number, cutoff: number): N =>
+const triplanarWeights = (facing: N, power: 5 | 8, cutoff: number): N =>
   Fn(() => {
-    const w = abs(normalize(facing)).pow(vec3(power)).toVar();
+    const a = abs(normalize(facing)).toVar();
+    const a2 = a.mul(a).toVar();
+    const a4 = a2.mul(a2).toVar();
+    const w = (power === 8 ? a4.mul(a4) : a4.mul(a)).toVar();
     w.divAssign(w.x.add(w.y).add(w.z));
     // Skin marks must fade continuously where a projection vanishes.
     if (cutoff === SKIN_FAINT) w.assign(w.sub(cutoff).max(0));
@@ -395,7 +398,6 @@ function laying(
   { rest, across, down }: Pick<Site, "rest" | "across" | "down">,
   withLay = true,
 ) {
-  const weight = withLay ? triplanarWeights(facing, 5, FAINT) : null;
   const sides = [(p: N) => p.zy, (p: N) => p.xz, (p: N) => p.xy] as const;
   /** The slope a scan's leaning gives, back on the axes of its side. */
   const axes = [
@@ -404,7 +406,7 @@ function laying(
     (q: N) => vec3(q.x, q.y, 0),
   ] as const;
   const lay = (map: THREE.Texture, scale: number, turn = 0, at: N = rest.xyz): Laid => {
-    const w = weight!;
+    const w = triplanarWeights(facing, 5, FAINT);
     const c = Math.cos(turn);
     const k = Math.sin(turn);
     const spread = (p: N) =>
@@ -989,13 +991,16 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         const { tU, tV } = tangentBasis(normalize(flat).toVar());
         stretchDir.assign(tU.mul(cos(stretchAngle)).add(tV.mul(sin(stretchAngle))));
         const wElong = smoothstep(0, 0.06, skinStretch).mul(0.55).mul(frontFace.oneMinus()).toVar();
-        const dTap = stretchDir.mul(skinStretch.mul(0.0014)).toVar();
-        const tapP = lay(scans.detail, GRAIN, 0, rs.add(dTap));
-        const tapM = lay(scans.detail, GRAIN, 0, rs.sub(dTap));
-        const elongSlope = tapP.slope.add(tapM.slope).mul(0.5);
-        const elongCav = tapP.tone.z.add(tapM.tone.z).mul(0.5);
-        micro.assign(mix(micro, elongSlope, wElong));
-        cavity.assign(mix(cavity, elongCav, wElong));
+        // Skip the 2x triplanar detail fetches on the front face (where wElong == 0).
+        If(wElong.greaterThan(0), () => {
+          const dTap = stretchDir.mul(skinStretch.mul(0.0014)).toVar();
+          const tapP = lay(scans.detail, GRAIN, 0, rs.add(dTap));
+          const tapM = lay(scans.detail, GRAIN, 0, rs.sub(dTap));
+          const elongSlope = tapP.slope.add(tapM.slope).mul(0.5);
+          const elongCav = tapP.tone.z.add(tapM.tone.z).mul(0.5);
+          micro.assign(mix(micro, elongSlope, wElong));
+          cavity.assign(mix(cavity, elongCav, wElong));
+        });
       });
 
       const paTex = vec3(0.5).toVar();
@@ -1725,7 +1730,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         cover,
       ),
     );
-    settled.cavity.assign(openness.pow(1.5));
+    settled.cavity.assign(openness.mul(sqrt(openness)));
     return colour;
   });
   return material;
@@ -2011,7 +2016,7 @@ export function attachedSkinMaterial(
     );
     settled.sheenRoughness.assign(float(0.64));
     settled.spread.assign(nail.mul(0.75).oneMinus());
-    settled.cavity.assign(openness.pow(1.5));
+    settled.cavity.assign(openness.mul(sqrt(openness)));
     return colour;
   });
   return material;

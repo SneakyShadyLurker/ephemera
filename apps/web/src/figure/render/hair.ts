@@ -103,6 +103,7 @@ export class HairDynamics {
   private readonly gustPhase = uniform(new THREE.Vector2());
   private readonly step = uniform(1 / 120);
   private readonly steps = uniform(1, "uint");
+  private readonly changedBandMask = uniform(0, "uint");
   private readonly buffers: THREE.StorageBufferAttribute[] = [];
   private elapsed = 0;
   private rebase = true;
@@ -157,16 +158,12 @@ export class HairDynamics {
     const origin = (p: N) => transform(this.head, p);
     const local = (p: N) => transform(this.inverse, p);
     const reset = this.valid.lessThan(0.5);
-    const clear = Fn(() => {
-      cells.element(instanceIndex).assign(uint(0));
-      return undefined;
-    })().compute(CELLS * 5);
 
     // L0 indices survive subdivision. Scatter the actual dressed, posed surface
     // and select the nearest sample to each cell centre, with a stable tie break.
     const contacts = Fn(() => {
       const index = instanceIndex;
-      const p = volume.cell(local(skin.element(index).xyz)).toVar();
+      const p = volume.cell(local(skin.element(index.add(surface.currOffset)).xyz)).toVar();
       const center = p.floor().toVar();
       const dist = center
         .sub(SIDE * 0.5 - 0.5)
@@ -181,7 +178,7 @@ export class HairDynamics {
         });
       });
       return undefined;
-    })().compute(surface.strainControl.count);
+    })().compute(surface.strainControl.count, [128]);
 
     // Integer accumulation is order independent. Positions and velocities are
     // read before any guide moves, including across workgroup boundaries.
@@ -202,16 +199,23 @@ export class HairDynamics {
       atomicAdd(add.element(cell.add(CELLS * 2)), uint(int(v.y)));
       atomicAdd(add.element(cell.add(CELLS * 3)), uint(int(v.z)));
       return undefined;
-    })().compute(nodes);
+    })().compute(nodes, [128]);
+    // Resolve writes the 3D hair density/velocity volume and immediately zeroes all 5 grid
+    // planes on the hot cache lines so the next frame needs no separate `clear` dispatch.
     const resolve = Fn(() => {
       const id = instanceIndex;
-      const n = float(read.element(id.add(CELLS))).toVar();
-      const value = (k: number) => float(int(read.element(id.add(k * CELLS))));
+      const n = float(cells.element(id.add(CELLS))).toVar();
+      const value = (k: number) => float(int(cells.element(id.add(k * CELLS))));
       const v = vec3(value(2), value(3), value(4)).div(max(1, n).mul(FIXED));
       const xyz = ivec3(id.mod(SIDE), id.div(SIDE).mod(SIDE), id.div(SIDE * SIDE));
       textureStore(volume.texture, xyz, vec4(v, n.mul((0.022 * 34_560) / nodes)));
+      cells.element(id).assign(uint(0));
+      cells.element(id.add(CELLS)).assign(uint(0));
+      cells.element(id.add(CELLS * 2)).assign(uint(0));
+      cells.element(id.add(CELLS * 3)).assign(uint(0));
+      cells.element(id.add(CELLS * 4)).assign(uint(0));
       return undefined;
-    })().compute(CELLS);
+    })().compute(CELLS, [128]);
 
     const chain = workgroupArray("vec4", GUIDE_POINTS);
     const solve = Fn(() => {
@@ -362,7 +366,9 @@ export class HairDynamics {
                 .element(cellId(cell.add(neighbour(i, 5).mul(3)).clamp(0, SIDE - 1)))
                 .toVar();
               If(candidate.notEqual(0), () => {
-                const diff = corrected.sub(skin.element(candidate.bitAnd(65535)).xyz).toVar();
+                const diff = corrected
+                  .sub(skin.element(candidate.bitAnd(65535).add(surface.currOffset)).xyz)
+                  .toVar();
                 const distance = diff.dot(diff).toVar();
                 If(distance.lessThan(best), () => {
                   best.assign(distance);
@@ -379,9 +385,12 @@ export class HairDynamics {
             // Surface keeps both displayed poses in one buffer. Bring the
             // contact plane to the same substep as the guide. Using the end
             // pose on every step can kick a lock off a turning shoulder.
-            const sample = skin.element(vertex).xyz.toVar();
-            const prior = skin.element(vertex.add(uint(surface.normal.count))).xyz.toVar();
+            const sample = skin.element(vertex.add(surface.currOffset)).xyz.toVar();
+            const prior = skin.element(vertex.add(surface.prevOffset)).xyz.toVar();
+            const band = surface.ringOffset.element(vertex).shiftRight(uint(28));
+            const shifted = this.changedBandMask.bitAnd(uint(1).shiftLeft(band)).notEqual(uint(0));
             const travel = reset
+              .or(shifted)
               .select(vec3(0), limit(sample.sub(prior), frameTime.mul(maxSpeed)))
               .toVar();
             const separation = corrected.sub(sample).add(travel.mul(fraction.oneMinus())).toVar();
@@ -456,17 +465,11 @@ export class HairDynamics {
         .element(id.add(this.offsetBase))
         .assign(vec4(reset.select(vec3(0), prior.sub(here)), 0));
       return undefined;
-    })().compute(locks.length / 4);
+    })().compute(locks.length / 4, [128]);
     const expand = followers(this.links, this.locks, own, output, each, plan);
-    this.passes = [
-      clear,
-      ...(this.pinned ? [] : [contacts]),
-      solve,
-      scatter,
-      resolve,
-      deform,
-      expand,
-    ].map(asPass);
+    this.passes = [...(this.pinned ? [] : [contacts]), solve, scatter, resolve, deform, expand].map(
+      asPass,
+    );
   }
 
   /** Previous world position from a small history of guide offsets. Motion
@@ -492,6 +495,7 @@ export class HairDynamics {
     dt: number,
     reset: boolean,
     display = true,
+    changedBandMask = 0,
   ) {
     this.rebase ||= reset;
     this.elapsed += dt;
@@ -503,6 +507,7 @@ export class HairDynamics {
     this.headHeight.value = headHeight;
     this.inverse.value.copy(head).invert();
     this.valid.value = this.rebase ? 0 : 1;
+    this.changedBandMask.value = changedBandMask >>> 0;
     this.gustPhase.value.set(...gustPhase);
     const duration = Math.min(this.elapsed, 1 / 15);
     this.steps.value = this.rebase

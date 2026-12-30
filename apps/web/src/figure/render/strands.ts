@@ -12,6 +12,7 @@ import { HairLighting, StudioLighting } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { openness, type Shelter, shelter, sheltered } from "./shelter.ts";
 import { type Depths, LATE, Sieve } from "./sieve.ts";
+import { hairVeilShadow } from "./sunlight.ts";
 import type { Surface } from "./surface.ts";
 import {
   Counted,
@@ -32,6 +33,8 @@ const {
   Fn,
   fract,
   cameraWorldMatrix,
+  Loop,
+  If,
   instanceIndex,
   int,
   max,
@@ -43,6 +46,7 @@ const {
   smoothstep,
   storage,
   transformNormalToView,
+  uint,
   uniform,
   varying,
   vec2,
@@ -177,19 +181,31 @@ function hairMaterial(
   { tangent, own, along, open }: HairSite,
   dye: Dye,
   scalp?: HairDynamics,
+  veilFast?: { colour: N },
 ): THREE.NodeMaterial {
   const lit = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide });
-  const tone = own.x.sub(0.5).mul(0.55).add(own.z.sub(0.5).mul(0.5)).add(1);
-  const wet = scalp?.wet ?? float(0);
-  const colour = mix(dye.root, dye.tip, smoothstep(0.26, 0.93, along))
-    .mul(tone)
-    // Sun and age bleach the lengths a little.
-    .mul(mix(0.86, 1.08, smoothstep(0, 0.75, along)))
-    .mul(mix(1, 0.55, wet))
-    .clamp(0.001, 0.98)
-    .toVar();
+  const colour =
+    veilFast?.colour ??
+    (() => {
+      const tone = own.x.sub(0.5).mul(0.55).add(own.z.sub(0.5).mul(0.5)).add(1);
+      const wet = scalp?.wet ?? float(0);
+      return (
+        mix(dye.root, dye.tip, smoothstep(0.26, 0.93, along))
+          .mul(tone)
+          // Sun and age bleach the lengths a little.
+          .mul(mix(0.86, 1.08, smoothstep(0, 0.75, along)))
+          .mul(mix(1, 0.55, wet))
+          .clamp(0.001, 0.98)
+          .toVar()
+      );
+    })();
   const set = lit as unknown as Record<string, N>;
-  set.colorNode = vec4(colour, 1);
+  set.colorNode = veilFast
+    ? Fn(() => {
+        hairVeilShadow.assign(true);
+        return vec4(colour, 1);
+      })()
+    : vec4(colour, 1);
   set.roughnessNode = float(0.5);
   set.specularIntensityNode = float(0);
   const view = transformNormalToView(tangent).normalize().toVar();
@@ -273,7 +289,7 @@ function buildHairMeshes(
     const { here, tangent } = line(int(strand), i);
     const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz;
     const toEye = eye.sub(here.xyz).toVar();
-    const mine = own.element(strand);
+    const mine = own.element(strand).toVar();
     const pixelWidth = toEye.length().mul(pixel).mul(filter).toVar();
     const u = scalp ? float(i).div(float(each.sub(1))) : here.w;
     // Cut hair ends bluntly. A beard's hair was never cut and runs to a point.
@@ -288,17 +304,108 @@ function buildHairMeshes(
           ? mix(0.6, 1, smoothstep(0, scalp.rootFade, here.w))
           : mix(0.21, 1, smoothstep(0, 0.058, here.w)),
       )
-      .mul(scalp ? widthScale : 1);
+      .mul(scalp ? widthScale : 1)
+      .toVar();
+    const ratio = wide.div(pixelWidth).toVar();
     const drawn = scalp
       ? strand.lessThan(active).select(wide.add(pixelWidth), float(0))
       : max(wide, pixelWidth.mul(0.72));
     const across = normalize(cross(tangent, toEye));
     return {
       corner: here.xyz.add(across.mul(side).mul(drawn).mul(0.5)),
-      ratio: wide.div(pixelWidth),
+      ratio,
       site: { tangent, own: mine, along: here.w, point: here.xyz },
     };
   };
+  /**
+   * Analytic solid-threshold ribbon corner for counted scalp hair: clips tapering or root-faded
+   * segments to the exact `ratio(t) == lot(along(t))` crossing and draws each passing strand
+   * at `max(ratio, 1)` pixels wide (`offset < max(width, 1) && lot < width` in `solid`) so
+   * hardware early-Z / TBDR HSR runs without fragment `discard()`.
+   */
+  const solidCorner = (strand: N, i0: N, end: N, side: N) =>
+    Fn(() => {
+      const s = int(strand).toVar();
+      const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz.toVar();
+      const mine = own.element(strand).toVar();
+      const clipped = smoothstep(0.5, 0, mine.y).mul(0.48).toVar();
+      const baseThresh = fract(mine.x.mul(37.17)).mul(0.84).add(0.028).toVar();
+      const invSegs = float(1)
+        .div(float(each.sub(1)))
+        .toVar();
+      const threshAt = (along: N) =>
+        baseThresh.add(max(smoothstep(scalp!.rootFade, 0, along).mul(0.26), clipped));
+      const sampleEnd = (idx: N) => {
+        const { here, tangent } = line(s, idx);
+        const toEye = eye.sub(here.xyz).toVar();
+        const pixelWidth = toEye.length().mul(pixel).toVar();
+        const u = float(idx).mul(invSegs);
+        const taper = smoothstep(1, scalp!.taperAt, u).mul(0.58).add(0.42);
+        const wide = mine.w
+          .mul(taper)
+          .mul(mix(0.6, 1, smoothstep(0, scalp!.rootFade, here.w)))
+          .mul(widthScale)
+          .toVar();
+        const ratio = wide.div(pixelWidth).toVar();
+        const thresh = threshAt(here.w).toVar();
+        const pass = ratio.greaterThan(thresh).toVar();
+        return { here: here.xyz, along: here.w, tangent, pixelWidth, ratio, thresh, pass };
+      };
+      const e0 = sampleEnd(i0);
+      const e1 = sampleEnd(i0.add(1));
+      const isEnd1 = end.equal(uint(1)).toVar();
+      const isEnd0 = end.equal(uint(0)).toVar();
+      const mPos = isEnd1.select(e1.here, e0.here);
+      const oPos = isEnd1.select(e0.here, e1.here);
+      const mAlong = isEnd1.select(e1.along, e0.along);
+      const oAlong = isEnd1.select(e0.along, e1.along);
+      const mTan = isEnd1.select(e1.tangent, e0.tangent);
+      const oTan = isEnd1.select(e0.tangent, e1.tangent);
+      const mPx = isEnd1.select(e1.pixelWidth, e0.pixelWidth);
+      const oPx = isEnd1.select(e0.pixelWidth, e1.pixelWidth);
+      const mRatio = isEnd1.select(e1.ratio, e0.ratio);
+      const oRatio = isEnd1.select(e0.ratio, e1.ratio);
+      const mThresh = isEnd1.select(e1.thresh, e0.thresh);
+      const oThresh = isEnd1.select(e0.thresh, e1.thresh);
+      const mPass = isEnd1.and(e1.pass).or(isEnd0.and(e0.pass)).toVar();
+      const oPass = isEnd1.and(e0.pass).or(isEnd0.and(e1.pass)).toVar();
+      const pos = mPos.toVar();
+      const tan = mTan.toVar();
+      const halfWidth = float(0).toVar();
+      If(strand.lessThan(active), () => {
+        If(mPass, () => {
+          halfWidth.assign(mPx.mul(max(mRatio, float(1))).mul(0.5));
+        }).Else(() => {
+          If(oPass, () => {
+            const tCross = float(0).toVar();
+            If(oThresh.equal(mThresh), () => {
+              // Constant threshold (all tapering/mid segments): solve raw ratio(t) == lot.
+              tCross.assign(oRatio.sub(oThresh).div(oRatio.sub(mRatio).max(1e-6)).clamp(0, 1));
+            }).Else(() => {
+              // Nonlinear root-fade crossing: bisect exact ratio(t) > lot(along(t)) in 8 steps.
+              const lo = float(0).toVar();
+              const hi = float(1).toVar();
+              Loop({ start: uint(0), end: uint(8), type: "uint", condition: "<" }, () => {
+                const mid = lo.add(hi).mul(0.5).toVar();
+                const rMid = mix(oRatio, mRatio, mid).toVar();
+                const thMid = threshAt(mix(oAlong, mAlong, mid)).toVar();
+                const ok = rMid.greaterThan(thMid);
+                lo.assign(ok.select(mid, lo));
+                hi.assign(ok.select(hi, mid));
+              });
+              tCross.assign(lo.add(hi).mul(0.5));
+            });
+            pos.assign(mix(oPos, mPos, tCross));
+            tan.assign(normalize(mix(oTan, mTan, tCross).add(vec3(0, -1e-9, 0))));
+            const pxCross = mix(oPx, mPx, tCross);
+            const rCross = mix(oRatio, mRatio, tCross);
+            halfWidth.assign(pxCross.mul(max(rCross, float(1))).mul(0.5));
+          });
+        });
+      });
+      const across = normalize(cross(tan, eye.sub(pos)));
+      return pos.add(across.mul(side).mul(halfWidth));
+    })();
 
   const dark = new THREE.MeshBasicNodeMaterial({ side: THREE.DoubleSide });
   const castStrand = int(instanceIndex).mul(CASTING).toVar();
@@ -430,8 +537,8 @@ function buildHairMeshes(
   // projected width as a head falls below about 260 pixels across.
   // At a band or a woven tail every guide crosses the same small area.
   const stride = scalp?.gathered ? 5 : 2;
-  const veil = scalp && !scalp.cropped ? forward(stride, true) : null;
-  const scale = (mesh: THREE.Mesh, sieve: Sieve | null) => {
+  const wantsVeil = scalp !== undefined && !scalp.cropped;
+  const scale = (mesh: THREE.Mesh, sieve: Sieve | null, forwardVeil: THREE.Mesh | null) => {
     if (!scalp) return;
     const centre = bounds.getCenter(new THREE.Vector3());
     const world = new THREE.Vector3();
@@ -446,14 +553,19 @@ function buildHairMeshes(
       widthScale.value = (count / show) ** 0.91;
       if (sieve) sieve.limit(show);
       else (mesh.geometry as THREE.InstancedBufferGeometry).instanceCount = show;
-      if (veil) veil.geometry.instanceCount = Math.floor(show / stride);
+      if (forwardVeil) {
+        (forwardVeil.geometry as THREE.InstancedBufferGeometry).instanceCount = Math.floor(
+          show / stride,
+        );
+      }
     };
   };
   // On very short stubble there is little overdraw and no solid interior.
   if (counting === null || scalp?.cropped) {
     const shown = forward(1, scalp?.cropped);
-    if (veil) shown.add(veil);
-    scale(shown, null);
+    const forwardVeil = wantsVeil ? forward(stride, true) : null;
+    if (forwardVeil) shown.add(forwardVeil);
+    scale(shown, null, forwardVeil);
     return makeState(shown, [], null, dispose);
   }
 
@@ -463,33 +575,28 @@ function buildHairMeshes(
     pixel,
     displace,
     scalp ? widthScale : undefined,
+    wantsVeil ? stride : undefined,
+    scalp ? { taperAt: scalp.taperAt, rootFade: scalp.rootFade } : undefined,
   );
-  const edge = ribbon(sieve.piece.div(each), int(sieve.piece.mod(each).add(sieve.end)), sieve.side);
-  const numbered = countedMaterial(
-    edge.corner,
-    varying(sieve.piece, "vPiece").setInterpolation("flat", "first"),
-  );
-  if (scalp) {
-    const code = numbered.fragmentNode as unknown as N;
-    const visible = solid(
-      sieve.side,
-      edge.ratio,
-      {
-        along: varying(edge.site.along, "vAlong"),
-        own: varying(edge.site.own.xy, "vStrand"),
-      },
-      scalp,
+  const makeNumbered = (piece: N) => {
+    const strand = piece.div(each);
+    const i0 = int(piece.mod(each));
+    const cornerPos = scalp
+      ? solidCorner(strand, i0, sieve.end, sieve.side)
+      : ribbon(strand, i0.add(int(sieve.end)), sieve.side, 1).corner;
+    const mat = countedMaterial(
+      cornerPos,
+      varying(piece, "vPiece").setInterpolation("flat", "first"),
     );
-    numbered.fragmentNode = Fn(() => {
-      visible.equal(false).discard();
-      return code;
-    })() as never;
-  }
-  numbered.side = THREE.DoubleSide;
-  const late = new Counted(sieve.late, numbered);
-  late.layers.set(LATE);
-  const early = new Counted(sieve.early, numbered);
-  scale(early, sieve);
+    mat.side = THREE.DoubleSide;
+    return mat;
+  };
+  const early = new Counted(sieve.early, makeNumbered(sieve.earlyPiece));
+  const late = new Counted(sieve.late, makeNumbered(sieve.latePiece));
+  // Layer 0 replays previous-frame late pieces before sieve.pass; layer LATE adds newly visible ones after.
+  late.layers.set(0);
+  late.layers.enable(LATE);
+  scale(early, sieve, null);
   const counted = [early, late];
 
   // Every piece between two points of a strand has a number.
@@ -525,8 +632,43 @@ function buildHairMeshes(
   );
   if (scalp) lit.mrtNode = scalp.motion(s, along, point);
   const shown = shadingMesh(lit, litAt(seen));
-  // A sparse second layer softens fine edges in front of the opaque depth.
-  if (veil) shown.add(veil);
+  // A sparse second layer softens fine edges in front of the opaque depth, culled by the same Hi-Z sieve.
+  if (wantsVeil && sieve.veil && sieve.veilPiece) {
+    const veilStrand = sieve.veilPiece.div(each);
+    const veilIdx = int(sieve.veilPiece.mod(each).add(sieve.end));
+    const veilRibbon = ribbon(veilStrand, veilIdx, sieve.side, 1.6);
+    const { own: vOwn, along: vAlong, point: vPoint } = veilRibbon.site;
+    const vTone = vOwn.x.sub(0.5).mul(0.55).add(vOwn.z.sub(0.5).mul(0.5)).add(1);
+    const vWet = scalp?.wet ?? float(0);
+    // Hoist smooth per-vertex hair colour out of overdrawn veil fragments.
+    const vColour = mix(dye.root, dye.tip, smoothstep(0.26, 0.93, vAlong))
+      .mul(vTone)
+      .mul(mix(0.86, 1.08, smoothstep(0, 0.75, vAlong)))
+      .mul(mix(1, 0.55, vWet))
+      .clamp(0.001, 0.98);
+    const interpolated = {
+      tangent: varying(veilRibbon.site.tangent, "vTangent"),
+      own: varying(vOwn, "vStrand"),
+      along: varying(vAlong, "vAlong"),
+      point: varying(vPoint, "vLocal"),
+      open: varying(openAt(int(veilStrand), veilIdx), "vOpen"),
+    };
+    const veilMat = hairMaterial(interpolated, dye, scalp, {
+      colour: varying(vColour, "vVeilCol").toVar(),
+    });
+    veilMat.transparent = true;
+    veilMat.forceSinglePass = true;
+    veilMat.depthWrite = false;
+    veilMat.depthFunc = THREE.LessDepth;
+    veilMat.opacityNode = coverage(sieve.side, veilRibbon.ratio)
+      .mul(Math.min(stride, 4))
+      .min(0.54) as never;
+    veilMat.positionNode = veilRibbon.corner as never;
+    const veilMesh = new THREE.Mesh(sieve.veil, veilMat);
+    veilMesh.frustumCulled = false;
+    veilMesh.receiveShadow = true;
+    shown.add(veilMesh);
+  }
   return makeState(shown, counted, sieve, () => {
     sieve.dispose();
     dispose();

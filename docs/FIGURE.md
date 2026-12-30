@@ -961,8 +961,13 @@ differently, which breaks the bands up into glints.
 `Studio` (`render/studio.ts`) renders with three.js on WebGPU. Compute passes
 subdivide each skin mesh twice globally and up to five levels around the
 eyes, nose, lips, breast and gluteal folds, midline and groin. A sixth
-level doubles linear sampling along the sternum and gluteal cleft. The last
-two subdivision stencils are composed once for all poses. Local refinement
+level doubles linear sampling along the sternum and gluteal cleft. Regional
+levels three through six are composed once into a single sparse operator from
+level two, and surface positions ping-pong in place across displayed poses.
+At full-body distances where regional triangles are sub-pixel, visibility-buffer
+rendering uses the conforming level-two mesh (about 508k vertices and 1.02M
+triangles); close-ups switch to the full 1.69M-vertex, 3.39M-triangle mesh
+partitioned into 15 anatomical frustum bands. Local refinement
 also covers the ear and jaw. Between levels the renderer checks how far the
 control points moved along the surface normal. It refines sharply curved
 areas and uses both faces of each shared edge at a resolution boundary.
@@ -1086,10 +1091,12 @@ most of the work is in not shading what nobody sees:
   bindings, the studio shades all materials as it draws them.
 - **Hidden strands stay out.** Off-screen hair keeps moving and casting
   shadows, but skips the visibility pass. For visible volumes, `render/sieve.ts`
-  draws the pieces the last frame showed, tests the active pieces against the
-  surrounding depth and draws newly visible pieces. Translucent fibres and
-  short stubble blend directly over the picture, leaving the underlying
-  skin diffusion and motion intact.
+  pre-culls sub-threshold solid scalp segments, draws surviving early and late
+  segments as 4-vertex indexed indirect quads with analytic solid widths (no
+  fragment discard), and emits a separate order-preserving Hi-Z-culled
+  translucent edge veil with 2-tap TAA transmittance shadows. Short stubble
+  blends directly over the picture, leaving underlying skin diffusion and
+  motion intact.
 - **Only what shows is worked out.** The skin materials (`render/skin.ts`)
   region-guard anatomical masks, garment SDFs, and hand/face/pelvic features,
   fuse base triplanar skin fetches into one 3-axis pass, use single-cell
