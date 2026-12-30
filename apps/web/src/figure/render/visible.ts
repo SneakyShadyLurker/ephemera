@@ -296,12 +296,10 @@ function prepareAttachedTransform(
       const rScale = float(1).add(bulgeM1.mul(rEnv)).toVar();
       const drDdn = bulgeM1.mul(drEnvDh).mul(dhDdn).toVar();
 
-      // Strictly monotone C1 axial mapping (jn >= 0.21 > 0 for every valid bend/compress/cushion).
+      // The entire collar travels with its areolar patch. Translating
+      // the base contributes no additional gradient along the papilla.
       const sAx = max(float(0.45), float(1).sub(f.s2.w)).toVar();
       const H = invH.greaterThan(1e-5).select(float(1).div(invH), float(0)).toVar();
-      const cShift = clamp(f.s4.w, sAx.mul(H).mul(-0.22), H.mul(0.22)).toVar();
-      const uCush = h2.mul(float(3).sub(h.mul(2)));
-      const duCushDh = h.mul(float(1).sub(h)).mul(6);
       const bendU = f.s0.w;
       const bendV = f.s1.w;
       const bend2 = bendU.mul(bendU).add(bendV.mul(bendV)).toVar();
@@ -311,7 +309,7 @@ function prepareAttachedTransform(
 
       const dU = du.mul(rScale.sub(1)).add(bendU.mul(h2));
       const dV = dv.mul(rScale.sub(1)).add(bendV.mul(h2));
-      const dN = dnAct.mul(sAx.sub(1)).add(cShift.mul(uCush)).add(foreshort);
+      const dN = dnAct.mul(sAx.sub(1)).add(f.s4.w).add(foreshort);
       const posOut = pBase.add(uAx.mul(dU)).add(vAx.mul(dV)).add(nAx.mul(dN));
 
       // Exact upper-triangular Jacobian columns in (uAx, vAx, nAx): diag(rScale, rScale, jn) + (ju, jv) in col 3.
@@ -321,7 +319,6 @@ function prepareAttachedTransform(
         float(0.15),
         float(1)
           .add(active.mul(sAx.sub(1)))
-          .add(cShift.mul(duCushDh).mul(dhDdn))
           .add(dForeshortDdn),
       );
       return { posOut, rScale, ju, jv, jn };
@@ -411,7 +408,6 @@ export function attachedMeshes(
   liveTransform?: AttachedLiveTransform,
 ): AttachedSeen {
   const needsExtra = kind !== "foot";
-  const needsUv = kind === "pelvis";
   const toe = liveTransform?.kind === "toe" ? liveTransform.mat : undefined;
   const previousToe = toe ? tsl.uniform(new THREE.Matrix4()) : undefined;
   const motion = mountedMotion(() => {
@@ -428,7 +424,12 @@ export function attachedMeshes(
     const flat = attribute("normal", "vec3");
     const xf = transform(position, flat, needsExtra ? attribute("tangent", "vec4") : null);
     const normal = normalize(varying(xf.norm!, "vAttachNormal"));
-    const uv = needsUv ? varying(attribute("uv", "vec2"), "vAttachUv") : vec2(0);
+    const uv =
+      kind === "nipple"
+        ? anat.xy
+        : needsExtra
+          ? varying(attribute("uv", "vec2"), "vAttachUv")
+          : vec2(0);
     const anat2 = needsExtra ? varying(attribute("anat2", "vec4"), "vAttachAnat2") : vec4(0);
     const liveTan = xf.tan !== null ? varying(xf.tan, "vAttachTangent") : vec4(1, 0, 0, 1);
     const tangent = needsExtra ? vec4(normalize(liveTan.xyz), liveTan.w) : vec4(1, 0, 0, 1);
@@ -449,8 +450,8 @@ export function attachedMeshes(
     const u = dFdx(at).toVar();
     const v = dFdy(at).toVar();
     const facing = varying(flat, "vAttachFlat");
-    const uvAcross = needsUv ? dFdx(uv).toVar() : vec2(0);
-    const uvDown = needsUv ? dFdy(uv).toVar() : vec2(0);
+    const uvAcross = needsExtra ? dFdx(uv).toVar() : vec2(0);
+    const uvDown = needsExtra ? dFdy(uv).toVar() : vec2(0);
     const material = dress({
       motion: motion.drawn(xf.before),
       rest,
@@ -466,7 +467,7 @@ export function attachedMeshes(
       down,
       uvAcross,
       uvDown,
-      derivatives: needsUv ? [across, down, u, v, uvAcross, uvDown] : [across, down, u, v],
+      derivatives: needsExtra ? [across, down, u, v, uvAcross, uvDown] : [across, down, u, v],
     });
     if (liveTransform !== undefined) {
       (material as unknown as Record<string, N>).positionNode = xf.pos;
@@ -522,7 +523,7 @@ export function attachedMeshes(
     const normSrc = geometry.getAttribute("normal").array;
     const restSrc = geometry.getAttribute("rest").array;
     const anatSrc = geometry.getAttribute("anat").array;
-    const uvAttr = needsUv ? geometry.getAttribute("uv") : undefined;
+    const uvAttr = kind === "pelvis" ? geometry.getAttribute("uv") : undefined;
     const uvSrc = uvAttr?.array;
     for (let v = 0; v < vertCount; v++) {
       const v3 = 3 * v;
@@ -619,13 +620,17 @@ export function attachedMeshes(
   const liveNorm = normalize(
     blend([xfCorners[0].norm!, xfCorners[1].norm!, xfCorners[2].norm!]),
   ).toVar();
-  const uv = needsUv ? vec2(normU.w, restV.w).toVar() : vec2(0);
-  const uvAcross = needsUv
-    ? vec2(blend(normUs, right).w, blend(restVs, right).w).sub(uv).toVar()
-    : vec2(0);
-  const uvDown = needsUv
-    ? vec2(blend(normUs, below).w, blend(restVs, below).w).sub(uv).toVar()
-    : vec2(0);
+  const anatomy = cornered(anatAttr);
+  const anat = blend(anatomy).toVar();
+  const uv = kind === "nipple" ? anat.xy : needsExtra ? vec2(normU.w, restV.w).toVar() : vec2(0);
+  const uvDelta = (by: N) => {
+    if (!needsExtra) return vec2(0);
+    const at =
+      kind === "nipple" ? blend(anatomy, by).xy : vec2(blend(normUs, by).w, blend(restVs, by).w);
+    return at.sub(uv).toVar();
+  };
+  const uvAcross = uvDelta(right);
+  const uvDown = uvDelta(below);
   const seen = blend([a, b, c]).toVar();
 
   const blendedTan =
@@ -638,7 +643,7 @@ export function attachedMeshes(
       seen,
     ),
     rest: vec4(restV.xyz, 0).toVar(),
-    anat: blend(cornered(anatAttr)).toVar(),
+    anat,
     anat2: anat2Attr !== null ? blend(cornered(anat2Attr)).toVar() : vec4(0),
     uv,
     tangent:

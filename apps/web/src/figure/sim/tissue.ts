@@ -25,7 +25,7 @@ export interface Material {
   /** Stiffness in pascals of the cell over three cage nodes. */
   young: (a: number, b: number, c: number, layer: number) => number;
   /** Relative resistance to shear at unchanged bulk modulus. */
-  shearScale?: (a: number, b: number, c: number) => number;
+  shearScale?: (a: number, b: number, c: number, layer: number) => number;
   /** Dimensionless resistance to severe local volume loss. */
   compression?: number;
   /** Fascial attachment stiffness per unit mass, s⁻². */
@@ -455,7 +455,7 @@ export class Tissue {
       const young = material.young(c0, n1, n2, layer);
       const density = material.density?.(c0, n1, n2, layer) ?? DENSITY;
       const bulk = young / (3 * (1 - 2 * POISSON));
-      const m = (young / (2 * (1 + POISSON))) * (material.shearScale?.(c0, n1, n2) ?? 1);
+      const m = (young / (2 * (1 + POISSON))) * (material.shearScale?.(c0, n1, n2, layer) ?? 1);
       mu[e] = m;
       // The tangent bulk modulus of this energy at J = 1 is lambda - mu/3.
       lambda[e] = bulk + m / 3;

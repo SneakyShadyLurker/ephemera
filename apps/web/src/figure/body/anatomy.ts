@@ -88,6 +88,7 @@ export class Anatomy {
   private bridge: {
     inside: number[];
     blend: number[];
+    expansion: number[];
     ring: number[];
     weights: Float32Array;
   } | null = null;
@@ -132,8 +133,7 @@ export class Anatomy {
         this.belly[v] = smooth(0.88, 0.97, y) * (1 - smooth(1.12, 1.2, y)) * smooth(-0.02, 0.06, z);
       }
       if (z > 0 && !limb && N[3 * v + 2]! > -0.2) {
-        const rx = x > 0.1 ? 0.106 : 0.1;
-        const dx = (x - 0.1) / rx;
+        const dx = Math.max(0, x - 0.1) / 0.106;
         const dy = (y - 1.24) / (y > 1.24 ? 0.155 : 0.12);
         this.breast[v] = 1 - smooth(0.82, 1, Math.sqrt(dx * dx + dy * dy));
       }
@@ -268,9 +268,9 @@ export class Anatomy {
    * Bridges the breasts with a thin-plate spline through the chest around
    * them. It knows nothing of the mesh, so uneven spacing cannot dent it.
    */
-  *flattenChest(P: Float32Array): Work<void> {
+  *flattenChest(P: Float32Array, girthIncrease = 0): Work<void> {
     this.bridge ??= yield* this.planBridge();
-    const { inside, blend, ring, weights } = this.bridge;
+    const { inside, blend, expansion, ring, weights } = this.bridge;
     const rn = ring.length;
     const ringPos = new Float32Array(3 * rn);
     for (let j = 0; j < rn; j++) {
@@ -295,7 +295,7 @@ export class Anatomy {
       const b = blend[i]!;
       P[v3]! += b * (fx - P[v3]!);
       P[v3 + 1]! += b * (fy - P[v3 + 1]!);
-      P[v3 + 2]! += b * (fz - P[v3 + 2]!);
+      P[v3 + 2]! += b * (fz + girthIncrease * expansion[i]! - P[v3 + 2]!);
     }
   }
 
@@ -304,13 +304,22 @@ export class Anatomy {
     const { template: T, skinCount } = this.model;
     const inside: number[] = [];
     const blend: number[] = [];
+    const expansion: number[] = [];
     const around: number[] = [];
     for (let v = 0; v < skinCount; v++) {
       if (this.trunk[v] === 0 || T[3 * v + 2]! < -0.02) continue;
-      const r = Math.hypot((Math.abs(T[3 * v]!) - 0.095) / 0.092, (T[3 * v + 1]! - 1.242) / 0.122);
+      // Bridge the whole anterior chest. Two disjoint ellipses let the
+      // scan's existing bust between them become part of the rib wall.
+      const x = Math.abs(T[3 * v]!);
+      const y = (T[3 * v + 1]! - 1.242) / 0.122;
+      const r = Math.hypot(Math.max(0, x - 0.095) / 0.092, y);
       if (r < 1) {
         inside.push(v);
         blend.push(1 - smooth(0.86, 1, r));
+        // The perimeter alone misses expansion of the anterior arc in
+        // a broad measured chest. Approximate the radial increase as
+        // extra circumference / (2π), tapering smoothly to the edge.
+        expansion.push(0.17 * (1 - (x / 0.187) ** 4) ** 2 * smooth(1, 0, y * y));
       } else if (r < 1.24) around.push(v);
     }
     // Unrolled around the trunk, so the side of the chest is not foreshortened.
@@ -363,7 +372,7 @@ export class Anatomy {
         weights[i * n + j] = w;
       }
     }
-    return { inside, blend, ring, weights };
+    return { inside, blend, expansion, ring, weights };
   }
 
   areaAndNormals(P: Float32Array): { normals: Float32Array; areas: Float32Array } {
@@ -396,6 +405,8 @@ export type ButtMorph = FigureIntimate["butt"];
 export const FLAT_LANDMARK: Point = [0.1202, 1.2633];
 /** Subpixel tolerance for coincident contact faces, in metres per side. */
 export const CONTACT_EPSILON = 0.00005;
+/** Minimum half-width of the skin fixed to the sternum, in template metres. */
+export const STERNAL_HALF = 0.007;
 
 const DEFAULT_BREAST: BreastMorph = {
   shape: "teardrop",
@@ -468,6 +479,11 @@ export function axillaryFascia(ax: number, y: number, z: number): number {
   );
 }
 
+/** Fullness and support shared by the free pole and its landmark. */
+function upperSupport(morph: BreastMorph): number {
+  return smooth(0.82, 1.24, morph.upperFullness) * morph.firmness;
+}
+
 /** Fit one unloaded surface per side. All distances are in metres, volume in ml per side. */
 export function breasts(
   anatomy: Anatomy,
@@ -490,9 +506,12 @@ export function breasts(
     morph;
   const profile = CHEST[shape];
   const implant = shape === "augmented";
+  // The fuller, firmer pole curves back toward its attachment. Keep
+  // the longer, sloping upper section of softer reference profiles.
+  const dome = upperSupport(morph);
   const widthScale = profile.width / Math.cbrt(projection);
   const taper = clamp((conicality - 0.65) / 0.8, 0, 1);
-  const sternalHalf = clamp(0.008 + spacing * 0.023, 0.007, 0.024);
+  const sternalHalf = clamp(0.008 + spacing * 0.023, STERNAL_HALF, 0.024);
   const sternalRamp = implant || shape === "closeSet" ? 0.014 : 0.018;
   const bQuads = anatomy.breastQuads;
   const baseVol = volume(P, bQuads);
@@ -535,14 +554,17 @@ export function breasts(
     // not. Roll the growth of the root off smoothly with the fitted frame.
     const excess = Math.max(0.15, sideMl / 365) - 1;
     const size = 1 + excess / Math.hypot(1, Math.max(0, excess) / (1.3 * frame ** 1.5));
-    const radX = 0.08 * size ** 0.23 * widthScale * Math.sqrt(frame);
-    const radY = (0.068 * size ** 0.26 * profile.length * frame ** 0.25) / projection ** 0.18;
+    const rootX = 0.08 * size ** 0.23 * widthScale * Math.sqrt(frame);
+    const rootY = (0.068 * size ** 0.26 * profile.length * frame ** 0.25) / projection ** 0.18;
     const radius = Math.cbrt((0.75 * targetSideVol) / Math.PI);
-    const depth = Math.max(0, targetSideVol - 0.000365) / (Math.PI * radX * radY);
+    const depth = Math.max(0, targetSideVol - 0.000365) / (Math.PI * rootX * rootY);
     // Each 5 cm of extra mean depth adds about 465 Pa of load at the root.
     const stress = Math.hypot(1, depth / 0.05);
     loadScale[side === 1 ? 0 : 1] = stress;
     const mobile = 1 - 1 / (stress * stress);
+    const round = dome * smooth(90, 300, sideMl) * (1 - mobile);
+    const radX = rootX * (1 - 0.07 * round);
+    const radY = rootY * (1 - 0.07 * round);
     // Once the free radius exceeds the template chest width,
     // the draped rim needs to leave the wall more normally or it can
     // sweep right across the next column before clearing the ribs.
@@ -569,16 +591,27 @@ export function breasts(
 
     const innerReach = Math.min(
       radX,
-      Math.max(0.035, Math.abs(ox) - sternalHalf) * (1 + 0.22 * drape),
+      Math.max(0.035, Math.abs(ox) - sternalHalf) * (1 + 0.28 * drape + 0.17 * round),
     );
     const outerReach = radX * (1.025 + 0.1 * splay + 0.06 * Math.max(0, spacing));
-    const upperSpan = 1.13 + 0.15 * (upperFullness - 1) + 0.38 * drape * (1.45 - morph.firmness);
+    const upperSpan =
+      1.13 + 0.15 * (upperFullness - 1) + mix(0.07 * round, 0.38 * (1.45 - morph.firmness), drape);
     const lowerSpan = 0.945 + 0.17 * (lowerFullness - 1) - 0.06 * drape;
     const apexShiftU = splay * 0.13 * radX;
     const apexShiftY =
-      (profile.offset - 0.035 * ptosis - 0.07 * drape * (1 - ptosis)) *
+      (profile.offset + 0.074 * round - 0.035 * ptosis - 0.07 * drape * (1 - ptosis)) *
       radY *
       (1 - 0.55 * suspension);
+    // Fit a hemisphere of the requested volume. Turn it in this side's
+    // projection frame, keeping the longer upper attachment and letting
+    // the loaded free sweep take over as the root runs out of space.
+    const cap = Math.cbrt(2) * radius;
+    // Narrow the transverse and vertical axes as projection rises.
+    // Balance their area with the inverse scale in the forward axis.
+    const equator = cap * widthScale * 1.09;
+    const tall = (cap * profile.length) / projection ** 0.18;
+    const depthScale = projection ** (1 / 3 + 0.18);
+    const medial = 0.14 * cap * inward;
     let linVol = 0;
     for (const v of list) {
       const v3 = 3 * v;
@@ -652,10 +685,26 @@ export function breasts(
       const base = Math.hypot(1, (fatDepth?.[v] ?? 0) / (0.75 * radius));
       const roll =
         (drape * smooth(0.18, 0.82, -yNorm)) / (base * Math.hypot(1, (stress * stress - 1) / 5));
-      const dyOut = dyBase * Math.cos(roll) - dzBase * Math.sin(roll);
-      const dzOut = Math.max(0.14 * dzBase, dzBase * Math.cos(roll) + dyBase * Math.sin(roll));
+      let dyOut = dyBase * Math.cos(roll) - dzBase * Math.sin(roll);
+      let dzOut = Math.max(0.14 * dzBase, dzBase * Math.cos(roll) + dyBase * Math.sin(roll));
       const returnMedial = smooth(0.24, 0.77, -xNorm) * smooth(0.5, 0.06, spacing);
-      const dxOut = dxBase - (side * 0.43 * returnMedial * dzOut) / stress;
+      let dxOut = dxBase - (side * (0.43 + 0.12 * drape) * returnMedial * dzOut) / stress;
+      if (round > 0) {
+        // The equator falls at 70% of the root radius. Past it the
+        // surface curves back under the pole before blending into skin.
+        const sweep = 2.25;
+        const theta = sweep * r;
+        const arcScale = (r > 0 ? Math.sin(theta) / r : sweep) * (1 - 0.12 * taper * (1 - r2));
+        const east = side * (equator * arcScale * xNorm * width + apexShiftU - medial);
+        const north = tall * arcScale * yNorm * pole ** 0.18 + apexShiftY;
+        const crown = cap * depthScale * Math.cos(theta) * fullness;
+        const join = round * smooth(1, 0.5, r);
+        const front = crown * Math.cos(pitch) - north * outY;
+        dxOut = mix(dxOut, (east * Math.cos(yaw) + front * Math.sin(yaw) - dx) / cap, join);
+        dyOut = mix(dyOut, (north * Math.cos(pitch) + crown * outY - dy) / cap, join);
+        const depth = 0.29 * cap + front * Math.cos(yaw) - east * Math.sin(yaw) - dz;
+        dzOut = mix(dzOut, Math.max(0.1 * dzOut, depth / cap), join);
+      }
       const lengthOut = long(dxOut, dyOut, dzOut);
       direction[v3] = mask * dxOut;
       direction[v3 + 1] = mask * dyOut;
@@ -735,7 +784,8 @@ export function breastLandmark(
 ): Point | null {
   const { template: T, skinCount } = anatomy.model;
   const yaw = side * (0.285 + 0.76 * morph.splay + 0.06 * morph.spacing);
-  const pitch = CHEST[morph.shape].pitch - 0.09 * (morph.ptosis - 0.25);
+  const pitch =
+    CHEST[morph.shape].pitch - 0.09 * (morph.ptosis - 0.25) + 0.065 * upperSupport(morph);
   const nx = Math.sin(yaw) * Math.cos(pitch);
   const ny = Math.sin(pitch);
   const nz = Math.cos(yaw) * Math.cos(pitch);

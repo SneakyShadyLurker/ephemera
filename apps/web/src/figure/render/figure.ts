@@ -465,8 +465,9 @@ export class Figure {
     const next = random(spec.seed);
     // Draw the motion phase after the skin seed to preserve existing appearances.
     const seed = uniform(new THREE.Vector3(next() * 23, next() * 23, next() * 23));
-    const nippleAngle = next() * Math.PI * 2;
+    const leftAngle = next() * Math.PI * 2;
     this.seedPhase = next() * Math.PI * 2;
+    const rightAngle = next() * Math.PI * 2;
     const j = (name: string) => model.jointNames.indexOf(name);
     this.jointIdx = {
       hips: j("hips"),
@@ -538,12 +539,7 @@ export class Figure {
       bust: uniform(0),
       breastFold: uniform(breastFold),
       breastSculpt: uniform(
-        new THREE.Vector4(
-          breastSpec.spacing,
-          augmented ? 1 : breastSpec.firmness,
-          augmented ? 1 : 0,
-          breastSpec.ptosis,
-        ),
+        new THREE.Vector2(breastSpec.ptosis, augmented ? 1 : breastSpec.firmness),
       ),
       buttA: uniform(
         new THREE.Vector4(
@@ -600,7 +596,7 @@ export class Figure {
         ),
       ),
       pelvisPigment: uniform(isMalePelvis ? penSpec.pigmentShift : vulvSpec.pigmentShift),
-      nippleAngle: uniform(nippleAngle),
+      nippleAngle: uniform(new THREE.Vector2(leftAngle, rightAngle)),
       seed,
     };
     this.look = look;
@@ -1065,7 +1061,7 @@ export class Figure {
       state,
       PLACEHOLDER_MATERIAL,
       1,
-      atlasAngle,
+      atlasAngle.x,
     );
     this.rightNipple = createNipples(
       nippleAnchors,
@@ -1074,7 +1070,7 @@ export class Figure {
       state,
       PLACEHOLDER_MATERIAL,
       -1,
-      atlasAngle,
+      atlasAngle.y,
     );
     this.leftNippleSeen = addAttached(
       this.leftNipple.shown.geometry,

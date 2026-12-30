@@ -935,6 +935,8 @@ export function areolaMetric(anchor: SurfaceAnchor, spec: FigureSpec, side: 1 | 
 
 /** Shared physiological state coefficients for nipples & areolae (synced with surface.ts & skin.ts). */
 export interface NippleStateMetrics {
+  /** Amount of the soft subareolar dome remaining after contraction. */
+  puffRelax: number;
   /** 0 relaxed to 1 erect/hardened (driven by cold, semi, aroused). */
   erect: number;
   /** 0 relaxed to 1 thermoregulatory contraction (cold tightens areola & deepens puckering). */
@@ -999,6 +1001,7 @@ export function nippleStateMetrics(
     0.03 * (papillaScale - 1) * (1 - erect);
 
   return {
+    puffRelax,
     erect,
     cold,
     arousal,
