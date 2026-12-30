@@ -4,6 +4,8 @@ import { type N, tsl } from "./nodes.ts";
 
 const {
   cameraWorldMatrix,
+  cos,
+  floor,
   Fn,
   float,
   If,
@@ -11,15 +13,27 @@ const {
   ivec2,
   property,
   screenCoordinate,
+  sin,
   smoothstep,
   texture,
   textureLoad,
+  uint,
   uniform,
   vec2,
   vec3,
   vec4,
-  vogelDiskSample,
 } = tsl;
+
+const GOLDEN_ANGLE = 2.399963229728653;
+const vogelTable = (n: number) =>
+  Array.from({ length: n }, (_, i) => {
+    const r = Math.sqrt((i + 0.5) / n);
+    const theta = i * GOLDEN_ANGLE;
+    return { x: Math.cos(theta) * r, y: Math.sin(theta) * r, r };
+  });
+const BLOCKER_TAPS = vogelTable(4);
+const FILTER_TAPS = vogelTable(6);
+const SINK_TAPS = vogelTable(8);
 
 /** The axes of the picture the sun sees: to its right and up. */
 const RIGHT = new THREE.Vector3(0, 1, 0).cross(SUN).normalize();
@@ -72,6 +86,8 @@ export const facet = property("vec3", "sunFacet");
 /** Minimum filter radius in texels where a material asks for a softer shadow.
  * Like the facet, this is local to the fragment and otherwise starts at zero. */
 export const shadowRadius = property("float", "sunShadowRadius");
+/** Set by the translucent hair edge veil so overdrawn sub-pixel ribbons use fast 2-tap TAA shadows. */
+export const hairVeilShadow = property("bool", "hairVeilShadow");
 
 /** The rectangle of the sun's view that holds these people, in metres from the room's origin. */
 export function framed(people: readonly Stage[]) {
@@ -135,7 +151,7 @@ class View {
    * blockers set how soft the edge is. `measure` hears how deep the point lies
    * behind the first surface, and may answer that this is all it wants.
    */
-  visibility(sample: N, measure?: (depth: N) => N, fibrous?: N): void {
+  visibility(sample: N, measure?: (depth: N, seen: N) => N, fibrous?: N, isRoom = false): void {
     const { extent, size } = this;
     this.light.shadow.filterNode = (input) => {
       const { depthTexture } = input;
@@ -148,8 +164,59 @@ class View {
       const seen = float(1).toVar();
       const inside = at.xy.sub(0.5).abs();
       If(inside.x.max(inside.y).lessThan(0.5).and(at.z.lessThan(1)), () => {
-        const centre = gap(at.xy);
-        const enough = measure?.(centre);
+        const fastVeil = () => {
+          if (isRoom) {
+            seen.assign(texture(depthTexture, at.xy).compare(at.z));
+          } else {
+            const angle = interleavedGradientNoise(screenCoordinate.xy)
+              .add(sample.x)
+              .mul(2 * Math.PI)
+              .toVar();
+            const ca = cos(angle).toVar();
+            const sa = sin(angle).toVar();
+            const invExt = vec2(1).div(extent.xy).toVar();
+            // Cycle all 4 opposite Vogel pairs across frames via the independent temporal dimension
+            // so every radius in SINK_TAPS receives equal weight over time at 2 taps/frame.
+            const pair = uint(floor(sample.y.mul(4)))
+              .bitAnd(uint(3))
+              .toVar();
+            const is1 = pair.equal(uint(1));
+            const is2 = pair.equal(uint(2));
+            const is3 = pair.equal(uint(3));
+            const pickTap = (a: number, b: number, c: number, d: number) =>
+              is3.select(
+                vec2(SINK_TAPS[d]!.x, SINK_TAPS[d]!.y),
+                is2.select(
+                  vec2(SINK_TAPS[c]!.x, SINK_TAPS[c]!.y),
+                  is1.select(
+                    vec2(SINK_TAPS[b]!.x, SINK_TAPS[b]!.y),
+                    vec2(SINK_TAPS[a]!.x, SINK_TAPS[a]!.y),
+                  ),
+                ),
+              );
+            const t0 = pickTap(0, 1, 2, 3).toVar();
+            const t1 = pickTap(4, 5, 6, 7).toVar();
+            const radius = fibrous ? 0.0032 : LOOSEST;
+            const d0 = vec2(ca.mul(t0.x).sub(sa.mul(t0.y)), sa.mul(t0.x).add(ca.mul(t0.y)))
+              .mul(radius)
+              .mul(invExt);
+            const d1 = vec2(ca.mul(t1.x).sub(sa.mul(t1.y)), sa.mul(t1.x).add(ca.mul(t1.y)))
+              .mul(radius)
+              .mul(invExt);
+            if (fibrous) {
+              const s0 = tsl.exp(gap(at.xy.add(d0)).sub(FRINGE).max(0).mul(-DENSE));
+              const s1 = tsl.exp(gap(at.xy.add(d1)).sub(FRINGE).max(0).mul(-DENSE));
+              seen.assign(s0.add(s1).mul(0.5));
+            } else {
+              seen.assign(
+                texture(depthTexture, at.xy.add(d0))
+                  .compare(at.z)
+                  .add(texture(depthTexture, at.xy.add(d1)).compare(at.z))
+                  .mul(0.5),
+              );
+            }
+          }
+        };
         // The first strand in the sun's view says how deep a point lies in the hair. Light fades
         // with that depth, so a lock shades the next one softly, and a hand or the head altogether.
         const sink = () => {
@@ -157,61 +224,74 @@ class View {
             .add(sample.x)
             .mul(2 * Math.PI)
             .toVar();
+          const ca = cos(angle).toVar();
+          const sa = sin(angle).toVar();
+          const invExt = vec2(1).div(extent.xy).toVar();
           const sum = float(0).toVar();
-          for (let i = 0; i < 8; i++) {
-            const delta = vogelDiskSample(i, 8, angle).mul(0.0032);
-            const depth = gap(at.xy.add(delta.div(extent.xy)));
+          for (const tap of SINK_TAPS) {
+            const delta = vec2(ca.mul(tap.x).sub(sa.mul(tap.y)), sa.mul(tap.x).add(ca.mul(tap.y)))
+              .mul(0.0032)
+              .mul(invExt);
+            const depth = gap(at.xy.add(delta));
             sum.addAssign(tsl.exp(depth.sub(FRINGE).max(0).mul(-DENSE)));
           }
           seen.assign(sum.div(8));
         };
-        const look = () => {
-          const angle = interleavedGradientNoise(screenCoordinate.xy)
-            .add(sample.x)
-            .mul(2 * Math.PI)
-            .toVar();
-          // A tilted plane is no shadow on itself: follow its slope from tap to tap.
-          const named = facet.dot(facet).greaterThan(0.25).toVar();
-          const world = cameraWorldMatrix.mul(vec4(facet, 0)).xyz.toVar();
-          const slope = named.select(
-            vec2(world.dot(vec3(RIGHT)), world.dot(vec3(UP)).negate()).div(
-              world.dot(vec3(SUN)).max(0.14),
-            ),
-            vec2(0),
-          );
-          const tilt = slope.toVar();
-          const steep = named.select(float(0.22), 0.6).toVar();
-          const distance = centre.max(0).toVar();
-          const count = centre.greaterThan(0).select(1, 0).toVar();
-          for (let i = 0; i < 4; i++) {
-            const delta = vogelDiskSample(i, 4, angle).mul(SEARCH).toVar();
-            const d = gap(at.xy.add(delta.div(extent.xy)))
-              .add(delta.dot(tilt))
+        const fullLook = () => {
+          const centre = gap(at.xy);
+          const enough = measure?.(centre, seen);
+          const look = () => {
+            const angle = interleavedGradientNoise(screenCoordinate.xy)
+              .add(sample.x)
+              .mul(2 * Math.PI)
               .toVar();
-            const blocker = d.greaterThan(delta.length().mul(steep));
-            distance.addAssign(blocker.select(d, 0));
-            count.addAssign(blocker.select(1, 0));
-          }
-          const width = distance
-            .div(count.max(1))
-            .mul(PENUMBRA)
-            .min(0.095)
-            .max(named.select(extent.x.div(size.x).mul(shadowRadius.max(0.55)), LOOSEST))
-            .toVar();
-          const sum = float(0).toVar();
-          for (let i = 0; i < 6; i++) {
-            const delta = vogelDiskSample(i, 6, angle).mul(width).toVar();
-            const depth = at.z.add(delta.dot(tilt).div(extent.z));
-            sum.addAssign(texture(depthTexture, at.xy.add(delta.div(extent.xy))).compare(depth));
-          }
-          seen.assign(sum.div(6));
-        };
-        const ask = () => {
+            const ca = cos(angle).toVar();
+            const sa = sin(angle).toVar();
+            const rotated = (x: number, y: number) =>
+              vec2(ca.mul(x).sub(sa.mul(y)), sa.mul(x).add(ca.mul(y)));
+            // A tilted plane is no shadow on itself: follow its slope from tap to tap.
+            const named = facet.dot(facet).greaterThan(0.25).toVar();
+            const world = cameraWorldMatrix.mul(vec4(facet, 0)).xyz.toVar();
+            const slope = named.select(
+              vec2(world.dot(vec3(RIGHT)), world.dot(vec3(UP)).negate()).div(
+                world.dot(vec3(SUN)).max(0.14),
+              ),
+              vec2(0),
+            );
+            const tilt = slope.toVar();
+            const steep = named.select(float(0.22), 0.6).toVar();
+            const distance = centre.max(0).toVar();
+            const count = centre.greaterThan(0).select(1, 0).toVar();
+            for (const tap of BLOCKER_TAPS) {
+              const delta = rotated(tap.x * SEARCH, tap.y * SEARCH).toVar();
+              const d = gap(at.xy.add(delta.div(extent.xy)))
+                .add(delta.dot(tilt))
+                .toVar();
+              const blocker = d.greaterThan(steep.mul(tap.r * SEARCH));
+              distance.addAssign(blocker.select(d, 0));
+              count.addAssign(blocker.select(1, 0));
+            }
+            const width = distance
+              .div(count.max(1))
+              .mul(PENUMBRA)
+              .min(0.095)
+              .max(named.select(extent.x.div(size.x).mul(shadowRadius.max(0.55)), LOOSEST))
+              .toVar();
+            const sum = float(0).toVar();
+            for (const tap of FILTER_TAPS) {
+              const delta = rotated(tap.x, tap.y).mul(width).toVar();
+              const depth = at.z.add(delta.dot(tilt).div(extent.z));
+              sum.addAssign(texture(depthTexture, at.xy.add(delta.div(extent.xy))).compare(depth));
+            }
+            seen.assign(sum.div(6));
+          };
           if (enough) If(enough.equal(false), look);
           else look();
         };
-        if (fibrous) If(fibrous, sink).Else(ask);
-        else ask();
+        If(hairVeilShadow, fastVeil).Else(() => {
+          if (fibrous) If(fibrous, sink).Else(fullLook);
+          else fullLook();
+        });
       });
       return seen as never;
     };
@@ -280,13 +360,17 @@ export class Sunlight {
     light.userData.transmission = { thickness, transmissionOnly, fibrous } satisfies Transmission;
     this.people.visibility(
       sample,
-      (depth) => {
+      (depth, seen) => {
         thickness.assign(depth);
+        // Thick back-facing skin cannot transmit sun; zero seen so SunShadow skips the 11-tap room map.
+        If(transmissionOnly.and(depth.lessThanEqual(0).or(depth.greaterThanEqual(0.035))), () => {
+          seen.assign(0);
+        });
         return transmissionOnly;
       },
       fibrous,
     );
-    this.room.visibility(sample);
+    this.room.visibility(sample, undefined, undefined, true);
     this.shadow = new SunShadow(light, this.room.light);
     light.shadow.shadowNode = this.shadow;
   }

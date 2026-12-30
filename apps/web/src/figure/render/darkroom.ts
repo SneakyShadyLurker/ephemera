@@ -103,8 +103,8 @@ export class Darkroom {
       material.depthWrite = false;
       return new THREE.QuadMesh(material);
     };
-    const viewDepth = (p: N) =>
-      perspectiveDepthToViewZ(at("depth", p).level(0).x, this.near, this.far).negate();
+    const depthToViewZ = (d: N) => perspectiveDepthToViewZ(d, this.near, this.far).negate();
+    const viewDepth = (p: N) => depthToViewZ(at("depth", p).level(0).x);
 
     // Diffusion through skin as two Gaussians per colour (d'Eon 2007), one axis at a time.
     // Reuses the center pixel directly (zero redundant fetch) and trims the ±8.5 mm endpoints (weight < 0.0008).
@@ -132,36 +132,36 @@ export class Darkroom {
       .filter((_, i) => i !== centerIdx)
       .map(({ t, w }) => ({ t, k: normW(w) }));
     const invReach = 1 / reach;
-    const scatter = (from: Input, axis: N, pigment: N) =>
+    const scatter = (from: Input, axis: N, pigment: N, knownZ?: N) =>
       Fn(() => {
-        const here = at(from).toVar();
+        const here = at(from).level(0).toVar();
         // Negative coverage marks the set. Reuse the two diffusion passes
         // for focus falloff behind the subject, without sampling across its silhouette.
         If(here.a.lessThan(0), () => {
+          const zRoom = knownZ ?? viewDepth(uv());
           const radius = this.projection
             .mul(0.016)
-            .mul(
-              float(1)
-                .div(this.focus)
-                .sub(float(1).div(viewDepth(uv()))),
-            )
-            .clamp(0, 9);
-          const step = axis.mul(this.texel).mul(radius.mul(0.38));
-          const sum = here.rgb.mul(2).toVar();
-          const seen = float(2).toVar();
-          for (const i of [-3, -1, 1, 3]) {
-            const tap = at(from, uv().add(step.mul(i)))
-              .level(0)
-              .toVar();
-            const w = tap.a.lessThan(-0.998).select(Math.abs(i) === 1 ? 1.7 : 0.62, 0);
-            sum.addAssign(tap.rgb.mul(w));
-            seen.addAssign(w);
-          }
-          here.assign(vec4(sum.div(seen), -1));
+            .mul(float(1).div(this.focus).sub(float(1).div(zRoom)))
+            .clamp(0, 9)
+            .toVar();
+          If(radius.greaterThan(0.05), () => {
+            const step = axis.mul(this.texel).mul(radius.mul(0.38));
+            const sum = here.rgb.mul(2).toVar();
+            const seen = float(2).toVar();
+            for (const i of [-3, -1, 1, 3]) {
+              const tap = at(from, uv().add(step.mul(i)))
+                .level(0)
+                .toVar();
+              const w = tap.a.lessThan(-0.998).select(Math.abs(i) === 1 ? 1.7 : 0.62, 0);
+              sum.addAssign(tap.rgb.mul(w));
+              seen.addAssign(w);
+            }
+            here.assign(vec4(sum.div(seen), -1));
+          });
         });
         // Only skin scatters light, and skip the 16-tap gather where radius is sub-pixel (e.g. cloth/far views).
         If(here.a.greaterThan(0), () => {
-          const z = viewDepth(uv()).toVar();
+          const z = (knownZ ?? viewDepth(uv())).toVar();
           const pixels = this.projection.mul(reach).div(z).mul(pigment.a).toVar();
           If(pixels.greaterThan(0.35), () => {
             const stepUv = axis.mul(pixels).mul(this.texel).toVar();
@@ -170,10 +170,12 @@ export class Darkroom {
             for (const { t, k } of sideTaps) {
               const p = uv().add(stepUv.mul(t)).toVar();
               const there = at(from, p).level(0).toVar();
-              const step = viewDepth(p).sub(z).mul(invReach);
-              const keep = exp(step.mul(step).mul(-1.2)).mul(there.a.max(0)).toVar();
-              sum.addAssign(there.rgb.mul(k).mul(keep));
-              seen.addAssign(k.mul(keep));
+              If(there.a.greaterThan(0), () => {
+                const step = viewDepth(p).sub(z).mul(invReach);
+                const keep = exp(step.mul(step).mul(-1.2)).mul(there.a).toVar();
+                sum.addAssign(there.rgb.mul(k).mul(keep));
+                seen.addAssign(k.mul(keep));
+              });
             }
             const wide = smoothstep(0.35, 1.1, pixels);
             here.assign(vec4(mix(here.rgb, sum.div(seen.max(1e-5)), here.a.mul(wide)), here.a));
@@ -184,35 +186,38 @@ export class Darkroom {
 
     // Put the scattered light back under the highlights before reprojection.
     const now = Fn(() => {
-      const pigment = at("pigment").toVar();
+      const pigment = at("pigment").level(0).toVar();
       const tint = pigment.rgb;
-      const colour = at("colour").rgb.toVar();
-      const original = at("scattered").rgb.toVar();
+      const colour = at("colour").level(0).rgb.toVar();
+      const original = at("scattered").level(0).rgb.toVar();
       const diffuse = original.mul(tint).toVar();
       // Transparent hairs can darken the colour below the underlying skin diffuse.
       // Replace only the share still visible through them, keeping highlights sharp.
       const visible = colour.div(diffuse.max(1e-5)).min(1);
-      const soft = scatter("half", vec2(0, 1), pigment).toVar();
+      const rawD = at("depth").level(0).x.toVar();
+      const z = depthToViewZ(rawD).toVar();
+      const soft = scatter("half", vec2(0, 1), pigment, z).toVar();
       const skin = colour.sub(diffuse).max(0).add(soft.rgb.mul(tint).mul(visible));
       // Hair is composited only into colour. Keep its change to the set in focus.
       const room = soft.rgb.add(colour.sub(original)).max(0);
       const current = soft.a.lessThan(0).select(room, skin);
-      return this.transport.resolve(this.inputs, this.texel, current, viewDepth(uv()).toVar());
+      return this.transport.resolve(this.inputs, this.texel, current, z, rawD);
     })();
     const show = Fn(() => {
       // A new silhouette has no usable history. Filter only along strong edges.
-      const c = at("sum").rgb.toVar();
+      const c = at("sum").level(0).rgb.toVar();
       const luma = (v: N) => v.dot(vec3(0.2126, 0.7152, 0.0722));
       const corner = (x: number, y: number) =>
-        luma(at("sum", uv().add(this.texel.mul(vec2(x, y)).mul(0.5))).rgb).toVar();
+        luma(at("sum", uv().add(this.texel.mul(vec2(x, y)).mul(0.5))).level(0).rgb).toVar();
       const a = corner(-1, -1),
         b = corner(1, -1),
         d = corner(-1, 1),
         e = corner(1, 1);
       const gradient = vec2(a.add(b).sub(d).sub(e), b.add(e).sub(a).sub(d)).toVar();
-      const contrast = gradient.length().toVar();
-      If(contrast.greaterThan(luma(c).mul(0.18).max(0.03)), () => {
-        const along = gradient.div(contrast).mul(this.texel).mul(0.65);
+      const contrast2 = dot(gradient, gradient).toVar();
+      const thresh = luma(c).mul(0.18).max(0.03).toVar();
+      If(contrast2.greaterThan(thresh.mul(thresh)), () => {
+        const along = gradient.div(contrast2.sqrt()).mul(this.texel).mul(0.65);
         const sides = at("sum", uv().add(along))
           .level(0)
           .rgb.add(at("sum", uv().sub(along)).level(0).rgb);
@@ -226,7 +231,11 @@ export class Darkroom {
         [-3, -1],
         [1, -3],
       ] as const) {
-        glow.addAssign(at("sum", uv().add(vec2(x, y).mul(this.texel).mul(2.2))).rgb.mul(0.25));
+        glow.addAssign(
+          at("sum", uv().add(vec2(x, y).mul(this.texel).mul(2.2)))
+            .level(0)
+            .rgb.mul(0.25),
+        );
       }
       c.addAssign(glow.sub(1.1).max(0).mul(0.05));
       const toned = agxToneMapping(c, float(1)).toVar();
@@ -243,8 +252,8 @@ export class Darkroom {
       return vec4(clamp(screen.add(grain), 0, 1), 1);
     })();
     this.steps = {
-      across: step(scatter("scattered", vec2(1, 0), at("pigment"))),
-      gather: step(this.transport.gather(this.inputs, this.texel, viewDepth)),
+      across: step(scatter("scattered", vec2(1, 0), at("pigment").level(0))),
+      gather: step(this.transport.gather(this.inputs, this.texel, viewDepth, depthToViewZ)),
       sum: step(now),
       show: step(show),
     };
@@ -427,7 +436,10 @@ export class Darkroom {
     const { renderer, counting } = this;
     if (counting === null) return;
     for (const [sieve, body] of sieves) sieve.aim(camera, body);
-    void renderer.compute([...counting.depths.passes, ...sieves.map(([sieve]) => sieve.pass)]);
+    void renderer.compute([
+      ...counting.depths.passes,
+      ...sieves.flatMap(([sieve]) => sieve.passes),
+    ]);
     renderer.autoClear = false;
     camera.layers.set(LATE);
     renderer.render(counted, camera);

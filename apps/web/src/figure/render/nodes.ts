@@ -1,5 +1,6 @@
 import * as TSL from "three/tsl";
 import type { MRTNode } from "three/webgpu";
+import * as THREE from "three/webgpu";
 
 /*
  * Shader nodes, typed as they are used: every node chains the same members,
@@ -81,12 +82,18 @@ type Function =
   | "asin"
   | "atan"
   | "atomicAdd"
+  | "atomicLoad"
   | "atomicMax"
+  | "atomicMin"
+  | "atomicOr"
+  | "atomicStore"
   | "atomicSub"
   | "attribute"
   | "bool"
   | "clamp"
   | "cos"
+  | "countOneBits"
+  | "countTrailingZeros"
   | "cross"
   | "dFdx"
   | "dFdy"
@@ -116,12 +123,14 @@ type Function =
   | "sqrt"
   | "step"
   | "storage"
+  | "storageBarrier"
   | "texture"
   | "texture3D"
   | "textureStore"
   | "textureLoad"
   | "transformNormalToView"
   | "uint"
+  | "uintBitsToFloat"
   | "uv"
   | "uniformArray"
   | "uvec2"
@@ -154,7 +163,8 @@ type Value =
   | "screenCoordinate"
   | "screenSize"
   | "screenUV"
-  | "vertexIndex";
+  | "vertexIndex"
+  | "workgroupId";
 type Library = { readonly [K in Function]: (...args: readonly unknown[]) => N } & {
   readonly [K in Value]: N;
 } & {
@@ -167,6 +177,21 @@ export const tsl = TSL as unknown as Library;
 
 /** Motion.xyz is previous minus current world position in metres. Zero w rejects history. */
 export const MOTION = { skin: 1, floor: 2, historyOnly: 3, room: 4, hair: 5 } as const;
+
+class WorkgroupUniformLoadNode extends THREE.Node {
+  private readonly target: THREE.Node;
+  constructor(target: THREE.Node) {
+    super("uint");
+    this.target = target;
+  }
+  override generate(builder: THREE.NodeBuilder): string {
+    return `workgroupUniformLoad( &${this.target.build(builder, "uint")} )`;
+  }
+}
+
+/** WGSL `workgroupUniformLoad(&elem)`: synchronizes the workgroup and returns a statically uniform `u32`. */
+export const workgroupUniformLoad = (elem: N): N =>
+  tsl.nodeObject(new WorkgroupUniformLoadNode(elem as unknown as THREE.Node));
 export const motionOutput = (delta: N, role: keyof typeof MOTION, valid?: N) =>
   tsl.mrt({ motion: tsl.vec4(delta, valid ? valid.select(MOTION[role], 0) : MOTION[role]) });
 

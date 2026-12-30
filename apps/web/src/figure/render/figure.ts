@@ -26,7 +26,9 @@ import { invertRigidMat4 } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { createFemalePelvis, createMalePelvis, type PelvisRig } from "./anatomy.ts";
 import { CLAY, clayMaterial, finishClay } from "./clay.ts";
+
 import { earSite, facePaint } from "./complexion.ts";
+
 import { type DynamicTopology, GpuDynamics, identityNippleXform } from "./dynamics.ts";
 import { browMesh, eyeMesh, type Feature, mouthMesh, tearMesh, trackFeature } from "./face.ts";
 import { bareFootMesh } from "./feet.ts";
@@ -53,7 +55,7 @@ import {
   scalpMeshes,
 } from "./strands.ts";
 import { CASTERS } from "./sunlight.ts";
-import { personal, Surface, type Weave } from "./surface.ts";
+import { bandOfRest, personal, SKIN_BAND_COUNT, Surface, type Weave } from "./surface.ts";
 import {
   type AttachedKind,
   type AttachedLiveTransform,
@@ -62,6 +64,7 @@ import {
   insideOpening,
   marks,
   type Seen,
+  type SkinSeen,
   skinMeshes,
 } from "./visible.ts";
 import { createClayVulva, vulvaBed } from "./vulva.ts";
@@ -360,6 +363,25 @@ export class Figure {
   };
   private readonly irisScale = uniform(new THREE.Vector2(1, 1));
   private readonly pupil: number;
+  private readonly skinSeen: SkinSeen;
+  private bandJointBoxes: readonly (readonly {
+    readonly joint: number;
+    readonly box: THREE.Box3;
+  }[])[] = [];
+  private bandDeltaMats: THREE.Matrix4[] = [];
+  private bandDeltaReady: Uint8Array = new Uint8Array(0);
+  private readonly scratchBandBox = new THREE.Box3();
+  private lastPose: EvaluatedPose | null = null;
+  private pendingDisplay: {
+    pose: EvaluatedPose;
+    clampedDt: number;
+    discontinuous: boolean;
+    motion: Exclude<PlaybackMotion, "relaxedIdle">;
+    time: number;
+  } | null = null;
+  private usingMedium = false;
+  private lastSurfBandMask = 0;
+  private lastSurfMedium = false;
   private readonly blinkUniform: Uniform<number> = uniform(0.13);
   private hairDynamics: HairDynamics | null = null;
   private readonly leftToeDelta: Uniform<THREE.Matrix4> = uniform(new THREE.Matrix4());
@@ -444,10 +466,10 @@ export class Figure {
     const j = (name: string) => model.jointNames.indexOf(name);
     this.jointIdx = {
       hips: j("hips"),
-      leftLeg: j("left_leg"),
-      rightLeg: j("right_leg"),
       spine3: j("spine_3"),
       head: j("head"),
+      leftLeg: j("left_leg"),
+      rightLeg: j("right_leg"),
       leftEye: j("left_eye"),
       rightEye: j("right_eye"),
       leftFoot: j("left_foot"),
@@ -579,18 +601,20 @@ export class Figure {
           clothed: look.clothed,
           templateHalfWidth: look.vulvaBed?.chart.z ?? 0.022,
         };
-    this.add(
-      skinMeshes(
-        weave,
-        surface,
-        counting?.numbers ?? null,
-        this.clay ? clayMaterial : (site) => skinMaterial(look, scans, site),
-        opening,
-      ),
+    const skin = skinMeshes(
+      weave,
+      surface,
+      counting?.numbers ?? null,
+      this.clay ? clayMaterial : (site) => skinMaterial(look, scans, site),
+      opening,
     );
+    this.skinSeen = skin;
+    this.add(skin);
     const dark = new THREE.MeshBasicNodeMaterial();
     const caster = dark as unknown as Record<string, N>;
-    caster.positionNode = storage(surface.position, "vec4").toReadOnly().element(vertexIndex).xyz;
+    caster.positionNode = storage(surface.position, "vec4")
+      .toReadOnly()
+      .element(vertexIndex.add(surface.currOffset)).xyz;
     if (opening) {
       // Subdivision retains the original vertex IDs at the start of each level.
       const tx = tsl.varying(
@@ -700,6 +724,11 @@ export class Figure {
       );
   }
 
+  /** Distinct surface compute passes owned by this figure (both fine and medium tiers). */
+  surfacePasses(): THREE.ComputeNode[] {
+    return this.surface.passes();
+  }
+
   /** What was calculated of the body; asking before that is a mistake. */
   get shape(): Shape {
     if (this.body === null) throw new Error("This figure has no body yet");
@@ -766,7 +795,7 @@ export class Figure {
       for (const one of hair.counted) this.counted.add(one);
       this.cast(hair.caster);
       this.understudies.push(hair.caster, hair.shown, ...hair.counted);
-      if (hair.sieve) passes.push(hair.sieve.pass);
+      if (hair.sieve) passes.push(...hair.sieve.passes);
       passes.push(...hair.shelter.passes);
     }
     return passes;
@@ -775,7 +804,7 @@ export class Figure {
   /** The fitted scalp's draw pipelines and live compute passes can now be compiled together. */
   embody({ shape, nippleAnchors, hair, beard, skull, pubic }: Build) {
     const { spec, look, clothed, state } = this;
-    const { renderer, model, dynamics, pixel, counting } = this.shared;
+    const { renderer, model, weave, dynamics, pixel, counting } = this.shared;
     const isMalePelvis = spec.intimate.anatomy === "male";
     const root = look.hair;
     // Natural body/pubic hair pigment matched to scalp melanin without crushing into flat pitch black.
@@ -832,6 +861,80 @@ export class Figure {
     this.idle = idleStyle(spec, model, rig, this.load);
     this.bodyBoxes = bodyBoundsBoxes(shape.skin);
     this.liveBoxes = this.bodyBoxes;
+    if (counting !== null && weave.canBandCull && weave.bands !== null) {
+      const bandJointMaps = Array.from(
+        { length: SKIN_BAND_COUNT },
+        () => new Map<number, THREE.Box3>(),
+      );
+      const tpl = model.template;
+      const fitted = shape.skin;
+      const { boneIndex, boneWeight, skinQuads } = model;
+      const addBandVert = (b: number, v: number) => {
+        const v4 = 4 * v;
+        this.scratchVecA.set(fitted[v4]!, fitted[v4 + 1]!, fitted[v4 + 2]!);
+        const map = bandJointMaps[b]!;
+        let weighted = false;
+        for (let k = 0; k < 4; k++) {
+          if (boneWeight[v4 + k]! <= 0) continue;
+          weighted = true;
+          const jIdx = boneIndex[v4 + k]!;
+          let box = map.get(jIdx);
+          if (box === undefined) {
+            box = new THREE.Box3();
+            map.set(jIdx, box);
+          }
+          box.expandByPoint(this.scratchVecA);
+        }
+        if (!weighted) {
+          let box = map.get(0);
+          if (box === undefined) {
+            box = new THREE.Box3();
+            map.set(0, box);
+          }
+          box.expandByPoint(this.scratchVecA);
+        }
+      };
+      const vertBands = new Uint8Array(model.skinCount);
+      for (let v = 0; v < model.skinCount; v++) {
+        const v3 = 3 * v;
+        const b = bandOfRest(tpl[v3]!, tpl[v3 + 1]!);
+        vertBands[v] = b;
+        addBandVert(b, v);
+      }
+      // Include all 4 corners of every L0 quad touching a band so seam-crossing L1..L6
+      // triangles inherit a strictly conservative convex-hull bound over all influencing joints.
+      for (let q = 0; q < skinQuads.length; q += 4) {
+        const v0 = skinQuads[q]!,
+          v1 = skinQuads[q + 1]!,
+          v2 = skinQuads[q + 2]!,
+          v3 = skinQuads[q + 3]!;
+        const cx = 0.25 * (tpl[3 * v0]! + tpl[3 * v1]! + tpl[3 * v2]! + tpl[3 * v3]!);
+        const cy =
+          0.25 * (tpl[3 * v0 + 1]! + tpl[3 * v1 + 1]! + tpl[3 * v2 + 1]! + tpl[3 * v3 + 1]!);
+        const touched =
+          (1 << bandOfRest(cx, cy)) |
+          (1 << vertBands[v0]!) |
+          (1 << vertBands[v1]!) |
+          (1 << vertBands[v2]!) |
+          (1 << vertBands[v3]!);
+        for (let m = touched; m !== 0; m &= m - 1) {
+          const b = 31 - Math.clz32(m & -m);
+          addBandVert(b, v0);
+          addBandVert(b, v1);
+          addBandVert(b, v2);
+          addBandVert(b, v3);
+        }
+      }
+      this.bandJointBoxes = bandJointMaps.map((map) =>
+        Array.from(map, ([joint, box]) => ({ joint, box })),
+      );
+      this.bandDeltaMats = Array.from(
+        { length: model.jointNames.length },
+        () => new THREE.Matrix4(),
+      );
+      this.bandDeltaReady = new Uint8Array(model.jointNames.length);
+    }
+    this.skinSeen.setMesh(false, null);
     const [left, right] = [shape.nippleLeft, shape.nippleRight];
     look.nipples.value.set(left[0], left[1], -right[0], right[1]);
     look.areolaLeft.value.set(...areolaMetric(nippleAnchors[0], spec, 1));
@@ -865,8 +968,7 @@ export class Figure {
     );
     this.standMats.clear();
     this.standInvMats.clear();
-    for (const idx of Object.values(this.jointIdx)) {
-      if (idx < 0) continue;
+    for (let idx = 0; idx < model.jointNames.length; idx++) {
       this.standMats.set(idx, new THREE.Matrix4().fromArray(standEval.boneMatrices, 16 * idx));
       const inv = invertRigidMat4(standEval.boneMatrices, idx);
       this.standInvMats.set(idx, new THREE.Matrix4().fromArray(inv));
@@ -925,6 +1027,11 @@ export class Figure {
       this.add(strands, mount);
       this.cast(strands.caster, mount);
       this.strands.push(strands);
+      if (strands.sieve) {
+        for (const pass of strands.sieve.passes) {
+          if (!livePasses.includes(pass)) livePasses.push(pass);
+        }
+      }
       livePasses.push(...strands.shelter.passes);
     };
 
@@ -1026,7 +1133,7 @@ export class Figure {
       scalp = meshes;
       this.hairDynamics = dynamics;
       livePasses.push(...dynamics.passes);
-      if (meshes.sieve) livePasses.push(meshes.sieve.pass);
+      if (meshes.sieve) livePasses.push(...meshes.sieve.passes);
       addHair(meshes, this.headMount);
     }
     if (beard !== null)
@@ -1234,8 +1341,23 @@ export class Figure {
       setMountMatrix(this.pelvisMount, this.scratchMatA.multiplyMatrices(base, tissue.local));
       this.syncOpening();
     }
-    // Dynamics consumes the control cage. Only the displayed substep needs its fine surface.
-    if (display) this.surface.update(renderer, this.clothed);
+    // Dynamics consumes the control cage. Defer surface & hair display updates until the
+    // camera frustum is finalized (`publishDisplay`) so tier/band culling has zero lag.
+    this.lastPose = pose;
+    if (display) {
+      this.pendingDisplay = { pose, clampedDt, discontinuous, motion, time };
+    } else {
+      this.hairDynamics?.update(
+        renderer,
+        this.headMount.shown.matrix,
+        this.deltaBone(pose, this.jointIdx.spine3!, this.scratchMatA),
+        body.rig.joints[3 * this.jointIdx.head! + 1]! - body.rig.floorY,
+        windAt(motion, time),
+        clampedDt,
+        discontinuous,
+        false,
+      );
+    }
 
     // 2. Drive live eyelid blink on upper & lower lashes.
     this.blinkUniform.value = action.blink;
@@ -1299,24 +1421,142 @@ export class Figure {
       setMountMatrix(this.pelvisMount, dHips);
     }
 
-    this.hairDynamics?.update(
-      renderer,
-      this.headMount.shown.matrix,
-      this.deltaBone(pose, this.jointIdx.spine3!, this.scratchMatA),
-      body.rig.joints[3 * head! + 1]! - body.rig.floorY,
-      windAt(motion, time),
-      clampedDt,
-      discontinuous,
-      display,
-    );
-
-    if (display) {
-      this.liveJoints = pose.worldJoints;
-      for (const { shelter } of this.strands) shelter.settle(renderer);
-    }
+    if (display) this.liveJoints = pose.worldJoints;
     this.refreshLiveBounds(pose);
     this.group.updateMatrixWorld(true);
     this.counted.updateMatrixWorld(true);
+  }
+
+  /**
+   * Selects the sub-pixel Nyquist mesh tier (L2 at full-body distance vs full L6 with
+   * 15-band frustum culling on close-ups) and executes deferred `Surface` and `HairDynamics`
+   * updates against the exact current-frame frustum. Returns true if TAA history must reset.
+   */
+  publishDisplay(
+    renderer: THREE.WebGPURenderer,
+    camera: THREE.PerspectiveCamera,
+    frustum: THREE.Frustum,
+    pixel: number,
+    reset: boolean,
+  ): boolean {
+    const { body, lastPose } = this;
+    if (body === null || lastPose === null) return false;
+    const { weave, counting } = this.shared;
+    const fx = this.group.position.x;
+    const boxes = this.motionActive ? this.liveBoxes : this.bodyBoxes;
+    let minDistSq = Infinity;
+    const cx = camera.position.x;
+    const cy = camera.position.y;
+    const cz = camera.position.z;
+    for (const box of boxes) {
+      const dx = Math.max(box.minX + fx - cx, 0, cx - (box.maxX + fx));
+      const dy = Math.max(box.minY - cy, 0, cy - box.maxY);
+      const dz = Math.max(box.minZ - cz, 0, cz - box.maxZ);
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < minDistSq) minDistSq = d2;
+    }
+    const minDist = Number.isFinite(minDistSq) ? Math.sqrt(minDistSq) : 0;
+    const mmPerPx = minDist * pixel;
+    const canMedium = weave.medium !== null && counting !== null;
+    // Hysteresis around 0.85 mm/px: full-body views (>= ~1.2 mm/px) use conforming L2 (~1.02M tris),
+    // while any zoom-in or Face view uses full L6 (3.39M tris) with 15-band frustum culling.
+    const nextMedium = canMedium && (this.usingMedium ? mmPerPx >= 0.00082 : mmPerPx >= 0.0009);
+    const tierChanged = nextMedium !== this.usingMedium;
+    this.usingMedium = nextMedium;
+
+    let visReqMask = 0xffff;
+    let surfBandMask = 0xffff;
+    if (nextMedium) {
+      this.skinSeen.setMesh(true, null);
+    } else if (
+      counting !== null &&
+      weave.canBandCull &&
+      weave.bands !== null &&
+      this.bandJointBoxes.length === SKIN_BAND_COUNT
+    ) {
+      this.bandDeltaReady.fill(0);
+      visReqMask = 0x8000;
+      surfBandMask = 0x8000;
+      const activeOffsets: number[] = [];
+      for (let b = 0; b < SKIN_BAND_COUNT; b++) {
+        const band = weave.bands[b]!;
+        if (band.count === 0) continue;
+        const entries = this.bandJointBoxes[b]!;
+        if (entries.length === 0) continue;
+        const union = this.scratchBandBox.makeEmpty();
+        for (const { joint: jIdx, box } of entries) {
+          const mat = this.bandDeltaMats[jIdx]!;
+          if (this.bandDeltaReady[jIdx] === 0) {
+            this.deltaBone(lastPose, jIdx, mat);
+            this.bandDeltaReady[jIdx] = 1;
+          }
+          this.scratchBox.copy(box).applyMatrix4(mat);
+          union.union(this.scratchBox);
+        }
+        union.min.x += fx;
+        union.max.x += fx;
+        // Conservative padding: rigid limbs/head need 3 cm (6 cm surf lookahead), soft chest/pelvis 6 cm (10 cm surf).
+        const isSoftBand = b >= 2 && b <= 7;
+        const visPad = isSoftBand ? 0.06 : 0.03;
+        const surfPad = isSoftBand ? 0.1 : 0.06;
+        this.scratchBox.copy(union).expandByScalar(visPad);
+        if (frustum.intersectsBox(this.scratchBox)) {
+          visReqMask |= band.adjMask;
+          activeOffsets.push(b * 20);
+          surfBandMask |= band.adjMask;
+        } else {
+          this.scratchBox.copy(union).expandByScalar(surfPad);
+          if (frustum.intersectsBox(this.scratchBox)) {
+            surfBandMask |= band.adjMask;
+          }
+        }
+      }
+      if (reset || tierChanged) surfBandMask = 0xffff;
+      this.skinSeen.setMesh(false, activeOffsets);
+    } else {
+      this.skinSeen.setMesh(false, null);
+    }
+
+    const uncovered = !nextMedium && (visReqMask & ~this.lastSurfBandMask) !== 0;
+    const pending = this.pendingDisplay;
+    this.pendingDisplay = null;
+    if (pending !== null) {
+      // Suppress hair contact travel only on bands whose surface representation (or 1-ring)
+      // changed between the previous and current displayed poses.
+      const prevEff = this.lastSurfMedium ? 0 : this.lastSurfBandMask & 0x7fff;
+      const nextEff = nextMedium ? 0 : surfBandMask & 0x7fff;
+      const diff = prevEff ^ nextEff;
+      let changedBandMask = 0;
+      if (diff !== 0) {
+        if (weave.bands !== null) {
+          for (let b = 0; b < SKIN_BAND_COUNT; b++) {
+            if ((diff & weave.bands[b]!.adjMask) !== 0) changedBandMask |= 1 << b;
+          }
+        } else {
+          changedBandMask = 0xffff;
+        }
+      }
+      this.surface.update(renderer, this.clothed, nextMedium, surfBandMask, true);
+      this.hairDynamics?.update(
+        renderer,
+        this.headMount.shown.matrix,
+        this.deltaBone(pending.pose, this.jointIdx.spine3!, this.scratchMatA),
+        body.rig.joints[3 * this.jointIdx.head! + 1]! - body.rig.floorY,
+        windAt(pending.motion, pending.time),
+        pending.clampedDt,
+        pending.discontinuous,
+        true,
+        changedBandMask,
+      );
+      for (const { shelter } of this.strands) shelter.settle(renderer);
+      this.lastSurfBandMask = nextMedium ? 0x8000 : surfBandMask;
+      this.lastSurfMedium = nextMedium;
+    } else if (tierChanged || uncovered) {
+      this.surface.update(renderer, this.clothed, nextMedium, surfBandMask, false);
+      this.lastSurfBandMask = nextMedium ? 0x8000 : surfBandMask;
+      this.lastSurfMedium = nextMedium;
+    }
+    return tierChanged || uncovered;
   }
 
   /** Puts the figure in the row; its skin and hairs mark their pixels with numbers from `mark` on, and the next free one is returned. */
@@ -1481,10 +1721,15 @@ export class Figure {
   }
 
   dispose(shared: Weave): void {
+    this.skinSeen.disposeWrapper();
     for (const group of [this.group, this.counted]) {
       group.traverse((object) => {
         if (!(object instanceof THREE.Mesh)) return;
-        if (object.geometry !== shared.fine && object.geometry !== shared.caster)
+        if (
+          object.geometry !== shared.fine &&
+          object.geometry !== shared.medium &&
+          object.geometry !== shared.caster
+        )
           object.geometry.dispose();
         (object.material as THREE.Material).dispose();
       });

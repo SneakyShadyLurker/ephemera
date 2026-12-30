@@ -3,8 +3,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { volume } from "../body/model.ts";
 import { atOnce } from "../body/work.ts";
 import { anchorOnSurface } from "../render/nipples.ts";
-import { applyLevel3 } from "../render/subdivide.ts";
-import { buildMeshTopology } from "../render/surface.ts";
+import { buildMeshTopology, refineTopology } from "../render/surface.ts";
 import { shippedModel, specOf } from "../testing.ts";
 import { coloredCageOf } from "./dynamic.ts";
 import { Engine, positions, type Shape } from "./engine.ts";
@@ -334,11 +333,7 @@ describe("a body", () => {
     const topo = atOnce(
       buildMeshTopology(engine.model.skinQuads, engine.model.skinCount, engine.model.template),
     );
-    const refineSkin = (skin4: Float32Array) => {
-      let p = applyLevel3(topo.one, positions(skin4));
-      for (const lvl of topo.extra) p = applyLevel3(lvl, p);
-      return p;
-    };
+    const refineSkin = (skin4: Float32Array) => refineTopology(topo, positions(skin4), 3);
     const settled = refineSkin(
       build({
         ...specOf({

@@ -17,6 +17,12 @@ export interface AdaptiveLevel extends Level {
   interiorChild: Uint8Array<ArrayBuffer>;
 }
 
+/** Ordered 1-ring of neighbour vertices around each vertex (bit 31 of the first entry flags an open fan). */
+export interface VertexRings {
+  readonly offset: Uint32Array<ArrayBuffer>;
+  readonly vert: Uint32Array<ArrayBuffer>;
+}
+
 /** How many mesh elements pass between two pauses. */
 const BATCH = 6000;
 
@@ -54,21 +60,28 @@ export function* composeLevels(parent: Level, last: Level): Work<Level> {
   const { count, quads } = last;
   const offset = new Uint32Array(count + 1);
   const seen = new Uint32Array(parent.count);
+  const pOff = parent.offset;
+  const pIdx = parent.index;
+  const pWt = parent.weight;
+  const lOff = last.offset;
+  const lIdx = last.index;
+  const lWt = last.weight;
   // Count each coarse neighbour only once, even when several paths
   // through the parent stencil lead to it.
   for (let v = 0; v < count; v++) {
     if (v % (4 * BATCH) === 0) yield;
-    const from = last.offset[v]!,
-      end = last.offset[v + 1]!;
+    const from = lOff[v]!,
+      end = lOff[v + 1]!;
     let size = 0;
     if (end === from + 1) {
-      const p = last.index[from]!;
-      size = parent.offset[p + 1]! - parent.offset[p]!;
+      const p = lIdx[from]!;
+      size = pOff[p + 1]! - pOff[p]!;
     } else {
       for (let i = from; i < end; i++) {
-        const p = last.index[i]!;
-        for (let j = parent.offset[p]!; j < parent.offset[p + 1]!; j++) {
-          const u = parent.index[j]!;
+        const p = lIdx[i]!;
+        const pe = pOff[p + 1]!;
+        for (let j = pOff[p]!; j < pe; j++) {
+          const u = pIdx[j]!;
           if (seen[u] === v + 1) continue;
           seen[u] = v + 1;
           size++;
@@ -83,17 +96,39 @@ export function* composeLevels(parent: Level, last: Level): Work<Level> {
   const slot = seen.fill(0);
   for (let v = 0; v < count; v++) {
     if (v % (4 * BATCH) === 0) yield;
+    const from = lOff[v]!;
+    const end = lOff[v + 1]!;
     const start = offset[v]!;
+    if (end === from + 1) {
+      const p = lIdx[from]!;
+      const lw = lWt[from]!;
+      const ps = pOff[p]!;
+      const pe = pOff[p + 1]!;
+      if (lw === 1) {
+        for (let j = ps, at = start; j < pe; j++, at++) {
+          index[at] = pIdx[j]!;
+          weight[at] = pWt[j]!;
+        }
+      } else {
+        for (let j = ps, at = start; j < pe; j++, at++) {
+          index[at] = pIdx[j]!;
+          weight[at] = lw * pWt[j]!;
+        }
+      }
+      continue;
+    }
     let at = start;
-    for (let i = last.offset[v]!; i < last.offset[v + 1]!; i++) {
-      const p = last.index[i]!;
-      for (let j = parent.offset[p]!; j < parent.offset[p + 1]!; j++) {
-        const u = parent.index[j]!;
+    for (let i = from; i < end; i++) {
+      const p = lIdx[i]!;
+      const lw = lWt[i]!;
+      const pe = pOff[p + 1]!;
+      for (let j = pOff[p]!; j < pe; j++) {
+        const u = pIdx[j]!;
         if (slot[u]! <= start) {
           index[at++] = u;
           slot[u] = at;
         }
-        weight[slot[u]! - 1]! += last.weight[i]! * parent.weight[j]!;
+        weight[slot[u]! - 1]! += lw * pWt[j]!;
       }
     }
   }
@@ -168,33 +203,61 @@ export function* subdivideRegion(
 
   // Closure: no unrefined quad may have >= 3 split edges.
   // If a blocked quad would acquire >= 3 split edges, unmark its offending neighbors instead;
-  // otherwise promote the unrefined quad into `mask`.
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (let q = 0; q < faces; q++) {
-      if (q % (2 * BATCH) === 0) yield;
-      if (mask[q] !== 0) continue;
-      let splits = 0;
-      const q4 = 4 * q;
+  // otherwise promote the unrefined quad into `mask`. Use a worklist over affected quads so
+  // large regions converge in O(changed) rather than rescanning every quad repeatedly.
+  const inQueue = new Uint8Array(faces);
+  const cap = faces + 1;
+  const queue = new Uint32Array(cap);
+  let qHead = 0;
+  let qTail = 0;
+  const enqueue = (q: number) => {
+    if (q >= 0 && mask[q] === 0 && inQueue[q] === 0) {
+      inQueue[q] = 1;
+      queue[qTail] = q;
+      qTail = qTail + 1 === cap ? 0 : qTail + 1;
+    }
+  };
+  for (let q = 0; q < faces; q++) {
+    if (q % (2 * BATCH) === 0) yield;
+    if (mask[q] !== 0) continue;
+    let splits = 0;
+    const q4 = 4 * q;
+    for (let i = 0; i < 4; i++) {
+      const e = side[q4 + i]!;
+      const other = left[e] === q ? right[e]! : left[e]!;
+      if (other >= 0 && mask[other] !== 0) splits++;
+    }
+    if (splits >= 3) enqueue(q);
+  }
+  let closureSteps = 0;
+  while (qHead !== qTail) {
+    if (++closureSteps % (2 * BATCH) === 0) yield;
+    const q = queue[qHead]!;
+    qHead = qHead + 1 === cap ? 0 : qHead + 1;
+    inQueue[q] = 0;
+    if (mask[q] !== 0) continue;
+    let splits = 0;
+    const q4 = 4 * q;
+    for (let i = 0; i < 4; i++) {
+      const e = side[q4 + i]!;
+      const other = left[e] === q ? right[e]! : left[e]!;
+      if (other >= 0 && mask[other] !== 0) splits++;
+    }
+    if (splits < 3) continue;
+    if (quadBlocked[q] === 0) {
+      mask[q] = 1;
       for (let i = 0; i < 4; i++) {
         const e = side[q4 + i]!;
         const other = left[e] === q ? right[e]! : left[e]!;
-        if (other >= 0 && mask[other] !== 0) splits++;
+        enqueue(other);
       }
-      if (splits >= 3) {
-        if (quadBlocked[q] === 0) {
-          mask[q] = 1;
-          changed = true;
-        } else {
-          for (let i = 0; i < 4; i++) {
-            const e = side[q4 + i]!;
-            const other = left[e] === q ? right[e]! : left[e]!;
-            if (other >= 0 && mask[other] !== 0) {
-              mask[other] = 0;
-              changed = true;
-            }
-          }
+    } else {
+      for (let i = 0; i < 4; i++) {
+        const e = side[q4 + i]!;
+        const other = left[e] === q ? right[e]! : left[e]!;
+        if (other >= 0 && mask[other] !== 0) {
+          mask[other] = 0;
+          enqueue(other);
         }
       }
     }
@@ -647,6 +710,107 @@ export function aroundTris(tris: Uint32Array, n: number) {
     face[at[tris[t3 + 2]!]!++] = t;
   }
   return { offset, face };
+}
+
+/**
+ * For each vertex, the CCW-ordered 1-ring of adjacent vertices around it.
+ * Closed manifold rings omit the repeated start vertex; open boundary fans set
+ * bit 31 on their first entry so the normal kernel skips the closing edge.
+ */
+export function* vertexRingsWork(tris: Uint32Array, n: number): Work<VertexRings> {
+  const headOff = new Uint32Array(n + 1);
+  for (let i = 0; i < tris.length; i++) {
+    if (i % (8 * BATCH) === 0) yield;
+    headOff[tris[i]! + 1]!++;
+  }
+  for (let v = 0; v < n; v++) {
+    if (v % (8 * BATCH) === 0) yield;
+    headOff[v + 1]! += headOff[v]!;
+  }
+  yield;
+  const cur = headOff.slice(0, n);
+  const nextV = new Uint32Array(tris.length);
+  const prevV = new Uint32Array(tris.length);
+  const triCount = tris.length / 3;
+  for (let t = 0; t < triCount; t++) {
+    if (t % (4 * BATCH) === 0) yield;
+    const t3 = 3 * t;
+    const a = tris[t3]!;
+    const b = tris[t3 + 1]!;
+    const c = tris[t3 + 2]!;
+    let k = cur[a]!++;
+    nextV[k] = b;
+    prevV[k] = c;
+    k = cur[b]!++;
+    nextV[k] = c;
+    prevV[k] = a;
+    k = cur[c]!++;
+    nextV[k] = a;
+    prevV[k] = b;
+  }
+  yield;
+  const offset = new Uint32Array(n + 1);
+  const vertTmp = new Uint32Array(tris.length + n);
+  let outPos = 0;
+  for (let v = 0; v < n; v++) {
+    if (v % (4 * BATCH) === 0) yield;
+    offset[v] = outPos;
+    const s = headOff[v]!;
+    const e = headOff[v + 1]!;
+    const d = e - s;
+    if (d === 0) continue;
+    let startIdx = s;
+    let isOpen = false;
+    // Closed manifold rings contain every adjacent vertex once in `nextV` and once in `prevV`,
+    // so an O(d) XOR+sum check skips the O(d^2) boundary search on 99.9% of vertices.
+    let xorDiff = 0;
+    let sumDiff = 0;
+    for (let i = s; i < e; i++) {
+      const nv = nextV[i]!;
+      const pv = prevV[i]!;
+      xorDiff ^= nv ^ pv;
+      sumDiff = (sumDiff + nv - pv) | 0;
+    }
+    if (xorDiff !== 0 || sumDiff !== 0) {
+      for (let i = s; i < e; i++) {
+        const u = nextV[i]!;
+        let hasPrev = false;
+        for (let j = s; j < e; j++) {
+          if (prevV[j] === u) {
+            hasPrev = true;
+            break;
+          }
+        }
+        if (!hasPrev) {
+          startIdx = i;
+          isOpen = true;
+          break;
+        }
+      }
+    }
+    const first = nextV[startIdx]!;
+    vertTmp[outPos++] = isOpen ? (first | 0x80000000) >>> 0 : first;
+    let curIdx = startIdx;
+    let steps = 1;
+    while (steps < d) {
+      const target = prevV[curIdx]!;
+      vertTmp[outPos++] = target;
+      let found = -1;
+      for (let j = s; j < e; j++) {
+        if (nextV[j] === target) {
+          found = j;
+          break;
+        }
+      }
+      if (found < 0) break;
+      curIdx = found;
+      steps++;
+    }
+    if (isOpen) vertTmp[outPos++] = prevV[curIdx]!;
+  }
+  offset[n] = outPos;
+  const vert = outPos === vertTmp.length ? vertTmp : vertTmp.slice(0, outPos);
+  return { offset, vert };
 }
 
 export function triangles(quads: Uint32Array): Uint32Array<ArrayBuffer> {

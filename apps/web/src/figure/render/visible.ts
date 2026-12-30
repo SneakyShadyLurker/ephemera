@@ -21,6 +21,7 @@ const {
   dFdy,
   float,
   Fn,
+  If,
   instanceIndex,
   ivec2,
   mix,
@@ -37,6 +38,7 @@ const {
   sin,
   smoothstep,
   storage,
+  uniform,
   varying,
   vec2,
   vec3,
@@ -591,6 +593,13 @@ export function insideOpening(at: N, templateX: N, opening: SkinOpening): N {
     .and(opening.clothed.lessThan(0.5));
 }
 
+export interface SkinSeen extends Seen {
+  /** Switches between full L6 (with optional per-band indirect offsets) and L2 medium mesh. */
+  setMesh(useMedium: boolean, bandOffsets: number[] | null): void;
+  /** Releases per-figure shallow geometry wrapper without touching shared `Weave` buffers. */
+  disposeWrapper(): void;
+}
+
 /** A person's skin in the material `dress` makes for it; shaded as it is drawn where `numbers` is null. */
 export function skinMeshes(
   weave: Weave,
@@ -598,11 +607,11 @@ export function skinMeshes(
   numbers: N | null,
   dress: (site: Site) => THREE.NodeMaterial,
   opening?: SkinOpening,
-): Seen {
+): SkinSeen {
   // One node each: a chip may read as few as eight buffers in one pass, and a second node counts twice.
   const positions = read(surface.position);
-  const place = positions.element(vertexIndex);
-  const previous = (v: N) => positions.element(v.add(tsl.uint(weave.count))).xyz;
+  const place = positions.element(vertexIndex.add(surface.currOffset));
+  const previous = (v: N) => positions.element(v.add(surface.prevOffset)).xyz;
   if (numbers === null) {
     const motion = varying(previous(vertexIndex).sub(place.xyz), "vMotion");
     const site = drawnSite(weave, surface, place, motion);
@@ -613,25 +622,83 @@ export function skinMeshes(
     const shown = new THREE.Mesh(weave.fine, material);
     shown.receiveShadow = true;
     shown.frustumCulled = false;
-    return { shown, counted: [] };
+    return { shown, counted: [], setMesh: () => undefined, disposeWrapper: () => undefined };
   }
-  const { site, context } = countedSite(weave, surface, numbers, positions, previous);
-  const material = countedMaterial(place.xyz, nodeObject(new PrimitiveIndex()).toVar());
-  if (opening) {
-    // This pass supplies fragmentNode directly, bypassing NodeMaterial's
-    // diffuse mask. Discard before writing a triangle ID, stencil or depth.
-    const nodes = material as unknown as Record<string, N>;
-    const number = nodes.fragmentNode!;
-    const tx = varying(read(weave.rest).element(vertexIndex).x, "vOpeningX");
-    const cut = insideOpening(place.xyz, tx, opening);
-    nodes.fragmentNode = Fn(() => {
-      cut.discard();
-      return number;
-    })();
+  const triIndexOffset = uniform(0, "uint");
+  const { site, context } = countedSite(
+    weave,
+    surface,
+    numbers,
+    positions,
+    previous,
+    triIndexOffset,
+  );
+  const makeCountedMat = (useTriBase: boolean) => {
+    const prim = nodeObject(new PrimitiveIndex());
+    const id = useTriBase
+      ? varying(instanceIndex, "vTriBase").setInterpolation("flat", "first").add(prim).toVar()
+      : prim.toVar();
+    const mat = countedMaterial(place.xyz, id);
+    if (opening) {
+      // This pass supplies fragmentNode directly, bypassing NodeMaterial's
+      // diffuse mask. Discard before writing a triangle ID, stencil or depth.
+      const nodes = mat as unknown as Record<string, N>;
+      const number = nodes.fragmentNode!;
+      const tx = varying(read(weave.rest).element(vertexIndex).x, "vOpeningX");
+      const cut = insideOpening(place.xyz, tx, opening);
+      nodes.fragmentNode = Fn(() => {
+        cut.discard();
+        return number;
+      })();
+    }
+    return mat;
+  };
+  let fineWrapper: THREE.BufferGeometry | null = null;
+  let fineGeom = weave.fine;
+  const useBandDraws = weave.canBandCull && weave.bandDraws !== null && weave.bands !== null;
+  if (useBandDraws) {
+    fineWrapper = new THREE.BufferGeometry();
+    fineWrapper.setAttribute("position", weave.rest);
+    fineWrapper.setIndex(weave.fine.index);
+    fineWrapper.boundingSphere = weave.fine.boundingSphere;
+    const allOffsets = weave.bands.map((_, b) => b * 20);
+    fineWrapper.setIndirect(weave.bandDraws, allOffsets);
+    fineGeom = fineWrapper;
   }
+  // Share one counted pipeline across fine (indirect firstInstance) and medium (non-instanced, instance_index == 0).
+  // Keep mediumMesh visible during initial Darkroom.prepare rehearsal; embody/publishDisplay selects one tier before drawing.
+  const countedMat = makeCountedMat(useBandDraws);
+  const fineMesh = new Counted(fineGeom, countedMat);
+  const mediumMesh = weave.medium ? new Counted(weave.medium, countedMat) : null;
+  const counted = mediumMesh ? [fineMesh, mediumMesh] : [fineMesh];
   return {
     shown: shadingMesh(dress(site), context),
-    counted: [new Counted(weave.fine, material)],
+    counted,
+    setMesh(useMedium: boolean, bandOffsets: number[] | null) {
+      if (useMedium && mediumMesh) {
+        fineMesh.visible = false;
+        mediumMesh.visible = true;
+        triIndexOffset.value = weave.mediumTrisOffset;
+      } else {
+        fineMesh.visible = true;
+        if (mediumMesh) mediumMesh.visible = false;
+        triIndexOffset.value = 0;
+        if (useBandDraws && fineWrapper && weave.bandDraws) {
+          if (bandOffsets && bandOffsets.length > 0) {
+            fineWrapper.setIndirect(weave.bandDraws, bandOffsets);
+          } else {
+            fineMesh.visible = false;
+          }
+        }
+      }
+    },
+    disposeWrapper() {
+      if (fineWrapper) {
+        fineWrapper.deleteAttribute("position");
+        fineWrapper.setIndex(null);
+        fineWrapper.dispose();
+      }
+    },
   };
 }
 
@@ -639,11 +706,22 @@ export function skinMeshes(
 const unpackTraitW = (packed: N): N => {
   const bits = packed.toUint().toVar();
   return vec4(
-    bits.mod(256).toFloat().div(255),
-    bits.div(256).mod(64).toFloat().div(63),
-    bits.div(16384).mod(64).toFloat().div(63),
     bits
-      .div(1048576)
+      .bitAnd(255)
+      .toFloat()
+      .mul(1 / 255),
+    bits
+      .shiftRight(8)
+      .bitAnd(63)
+      .toFloat()
+      .mul(1 / 63),
+    bits
+      .shiftRight(14)
+      .bitAnd(63)
+      .toFloat()
+      .mul(1 / 63),
+    bits
+      .shiftRight(20)
       .toFloat()
       .mul(Math.PI / 16),
   );
@@ -745,9 +823,10 @@ function countedSite(
   numbers: N,
   positions: N,
   previous: (v: N) => N,
+  triIndexOffset: N,
 ): { site: Site; context: N } {
   const triangle = numberAt(numbers);
-  const base = triangle.mul(3).toVar();
+  const base = triangle.mul(3).add(triIndexOffset).toVar();
   const trisBuf = storage(weave.tris, "uint").toReadOnly();
   const corners = [
     trisBuf.element(base).toVar(),
@@ -760,7 +839,7 @@ function countedSite(
   };
 
   const each = (values: [N, N, N], change: (value: N) => N) => values.map(change) as [N, N, N];
-  const places = each(corners, (v) => positions.element(v).toVar());
+  const places = each(corners, (v) => positions.element(v.add(surface.currOffset)).toVar());
   const facing = each(cornered(surface.normal), (n) => n.toVar());
   const [a, b, c] = each(places, (p) => modelViewMatrix.mul(vec4(p.xyz, 1)).xyz.toVar());
   const u = b.sub(a).toVar();
@@ -777,34 +856,43 @@ function countedSite(
     return vec3(s.add(t).oneMinus(), s, t).toVar();
   };
   const here = shares(vec2(0, 0));
+  const shareRight = shares(vec2(1, 0));
+  const shareDown = shares(vec2(0, 1));
   const blend = ([p, q, r]: [N, N, N], by: N = here) =>
     p.mul(by.x).add(q.mul(by.y)).add(r.mul(by.z));
 
   const template = each(cornered(weave.rest), (p) => p.toVar());
   const rest = blend(template).toVar();
-  const beside = (offset: N) => blend(template, shares(offset)).xyz.sub(rest.xyz).toVar();
   const seen = blend([a, b, c]).toVar();
   const fingers = read(weave.finger);
   const rawRestNormals = each(cornered(weave.restNormal), (n) => n.toVar());
   const flat = blend(rawRestNormals).xyz.toVar();
   const normal = normalize(blend(facing).xyz).toVar();
-  const fragBasis = tangentBasis(normalize(flat).toVar());
   const rawTraits = each(cornered(surface.traits), (t) => t.toVar());
   const traitUnpacked = each(rawTraits, (t) => unpackTraitW(t.w).toVar());
-  const cornerTensors = [0, 1, 2].map((k) =>
-    cornerNematicTensor(normalize(rawRestNormals[k]!.xyz).toVar(), traitUnpacked[k]!),
-  ) as [{ diag: N; off: N }, { diag: N; off: N }, { diag: N; off: N }];
   const blendedExtra = blend(traitUnpacked).toVar();
-  const blendedDiag = blend([
-    cornerTensors[0].diag,
-    cornerTensors[1].diag,
-    cornerTensors[2].diag,
-  ]).toVar();
-  const blendedOff = blend([
-    cornerTensors[0].off,
-    cornerTensors[1].off,
-    cornerTensors[2].off,
-  ]).toVar();
+  const stretchAngle = Fn(() => {
+    const out = float(0).toVar();
+    // Skin only reads stretchAngle when skinStretch > 0.0005; skip 4 tangentBasis + 6 trig + atan otherwise.
+    If(blendedExtra.y.greaterThan(0.0005), () => {
+      const fragBasis = tangentBasis(normalize(flat).toVar());
+      const cornerTensors = [0, 1, 2].map((k) =>
+        cornerNematicTensor(normalize(rawRestNormals[k]!.xyz).toVar(), traitUnpacked[k]!),
+      ) as [{ diag: N; off: N }, { diag: N; off: N }, { diag: N; off: N }];
+      const blendedDiag = blend([
+        cornerTensors[0].diag,
+        cornerTensors[1].diag,
+        cornerTensors[2].diag,
+      ]).toVar();
+      const blendedOff = blend([
+        cornerTensors[0].off,
+        cornerTensors[1].off,
+        cornerTensors[2].off,
+      ]).toVar();
+      out.assign(projectNematicTensor(blendedDiag, blendedOff, fragBasis.tU, fragBasis.tV));
+    });
+    return out;
+  })().toVar();
   return {
     site: {
       rest,
@@ -819,16 +907,15 @@ function countedSite(
       headChart: () => {
         const chart = corners.map((v) => fingers.element(v).toVar()) as [N, N, N];
         const at = blend(chart).toVar();
-        const delta = (offset: N) => blend(chart, shares(offset)).xy.sub(at.xy);
-        return { at, right: delta(vec2(1, 0)), below: delta(vec2(0, 1)) };
+        return {
+          at,
+          right: blend(chart, shareRight).xy.sub(at.xy),
+          below: blend(chart, shareDown).xy.sub(at.xy),
+        };
       },
       flat,
       traits: vec4(blend(each(rawTraits, skinTraits)), blendedExtra.x).toVar(),
-      strain: vec3(
-        blendedExtra.y,
-        blendedExtra.z,
-        projectNematicTensor(blendedDiag, blendedOff, fragBasis.tU, fragBasis.tV),
-      ).toVar(),
+      strain: vec3(blendedExtra.y, blendedExtra.z, stretchAngle).toVar(),
       normal,
       poseSlope: poseSlope(
         flat,
@@ -842,8 +929,8 @@ function countedSite(
         blend(each(places, (p) => unmottled(p.w))).toVar(),
         blend(each(facing, (n) => unspecked(n.w))).toVar(),
       ),
-      across: beside(vec2(1, 0)),
-      down: beside(vec2(0, 1)),
+      across: blend(template, shareRight).xyz.sub(rest.xyz).toVar(),
+      down: blend(template, shareDown).xyz.sub(rest.xyz).toVar(),
     },
     context: litAt(seen),
   };

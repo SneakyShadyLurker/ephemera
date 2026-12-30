@@ -10,6 +10,7 @@ const {
   Fn,
   If,
   instanceIndex,
+  localId,
   Loop,
   max,
   min,
@@ -18,6 +19,9 @@ const {
   uint,
   vec3,
   vec4,
+  workgroupArray,
+  workgroupBarrier,
+  workgroupId,
 } = tsl;
 
 /** Signed distance inside the template region used to gather neighbours.
@@ -101,37 +105,83 @@ export function foldVisibility(
       axes.element(instanceIndex).assign(vec4(sum.div(max(area, 1e-10)), 0));
     });
     return undefined;
-  })().compute(count) as unknown as THREE.ComputeNode;
+  })().compute(count, [128]) as unknown as THREE.ComputeNode;
 
   const discs = storage(centres, "vec4").toReadOnly();
   const axis = storage(normals, "vec4").toReadOnly();
+  const TILE = 128;
+  const chestWgs = Math.ceil(split / TILE);
+  const seatCount = count - split;
+  const seatWgs = Math.ceil(seatCount / TILE);
+  const tilePos = workgroupArray("vec4", TILE);
+  const tileAxis = workgroupArray("vec4", TILE);
   const gather = Fn(() => {
     If(clothed.equal(0), () => {
-      const row = table.element(instanceIndex).toVar();
-      const p = discs.element(instanceIndex).xyz.toVar();
-      const n = axis.element(instanceIndex).xyz.toVar();
+      const lane = localId.x;
+      const wg = workgroupId.x;
+      const isChest = wg.lessThan(uint(chestWgs));
+      const start = isChest.select(uint(0), uint(split)).toVar();
+      const end = isChest.select(uint(split), uint(count)).toVar();
+      const localWg = isChest.select(wg, wg.sub(uint(chestWgs)));
+      const idx = start
+        .add(localWg.mul(uint(TILE)))
+        .add(lane)
+        .toVar();
+      const active = idx.lessThan(end).toVar();
+      const safeIdx = min(idx, uint(count - 1)).toVar();
+      const p = discs.element(safeIdx).xyz.toVar();
+      const n = axis.element(safeIdx).xyz.toVar();
       const blocked = float(0).toVar();
-      const chest = instanceIndex.lessThan(uint(split));
-      const start = chest.select(uint(0), uint(split));
-      const end = chest.select(uint(split), uint(count));
-      Loop({ start, end, type: "uint", condition: "<" }, ({ i }: { i: N }) => {
-        const disc = discs.element(i).toVar();
-        const d = disc.xyz.sub(p).toVar();
-        const d2 = max(dot(d, d), 1e-10).toVar();
-        const facing = max(0, dot(n, d)).mul(max(0, dot(axis.element(i).xyz, d).negate()));
-        const range = float(1).sub(smoothstep(0.06 ** 2, 0.14 ** 2, d2));
-        blocked.addAssign(
-          facing
-            .mul(disc.w)
-            .mul(range)
-            .div(d2.mul(d2.add(disc.w))),
-        );
+      const span = end.sub(start);
+      const numTiles = span
+        .add(uint(TILE - 1))
+        .div(uint(TILE))
+        .toVar();
+      Loop(
+        { name: "t", start: uint(0), end: numTiles, type: "uint", condition: "<" },
+        ({ t }: { t: N }) => {
+          const base = start.add(t.mul(uint(TILE))).toVar();
+          const loadIdx = base.add(lane).toVar();
+          If(loadIdx.lessThan(end), () => {
+            tilePos.element(lane).assign(discs.element(loadIdx));
+            tileAxis.element(lane).assign(axis.element(loadIdx));
+          });
+          workgroupBarrier();
+          const tileLen = min(uint(TILE), end.sub(base)).toVar();
+          If(active, () => {
+            Loop(
+              { name: "k", start: uint(0), end: tileLen, type: "uint", condition: "<" },
+              ({ k }: { k: N }) => {
+                const disc = tilePos.element(k).toVar();
+                const d = disc.xyz.sub(p).toVar();
+                const d2 = dot(d, d).toVar();
+                If(d2.lessThan(0.14 ** 2), () => {
+                  const safeD2 = max(d2, 1e-10).toVar();
+                  const facing = max(0, dot(n, d)).mul(
+                    max(0, dot(tileAxis.element(k).xyz, d).negate()),
+                  );
+                  const range = float(1).sub(smoothstep(0.06 ** 2, 0.14 ** 2, safeD2));
+                  blocked.addAssign(
+                    facing
+                      .mul(disc.w)
+                      .mul(range)
+                      .div(safeD2.mul(safeD2.add(disc.w))),
+                  );
+                });
+              },
+            );
+          });
+          workgroupBarrier();
+        },
+      );
+      If(active, () => {
+        const row = table.element(safeIdx).toVar();
+        const t = direction.element(row.x).toVar();
+        const shade = min(0.85, blocked).mul(row.w.toFloat().div(255));
+        direction.element(row.x).assign(vec4(t.xyz, t.w.mul(shade.oneMinus())));
       });
-      const t = direction.element(row.x).toVar();
-      const shade = min(0.85, blocked).mul(row.w.toFloat().div(255));
-      direction.element(row.x).assign(vec4(t.xyz, t.w.mul(shade.oneMinus())));
     });
     return undefined;
-  })().compute(count) as unknown as THREE.ComputeNode;
+  })().compute([chestWgs + seatWgs, 1, 1], [TILE, 1, 1]) as unknown as THREE.ComputeNode;
   return [measure, gather];
 }

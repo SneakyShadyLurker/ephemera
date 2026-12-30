@@ -12,7 +12,7 @@ import {
   subdivideRegion,
   triangles,
 } from "./subdivide.ts";
-import { buildMeshTopology } from "./surface.ts";
+import { buildMeshTopology, refineTopology } from "./surface.ts";
 
 const CUBE = Uint32Array.from([
   0, 1, 2, 3, 7, 6, 5, 4, 0, 4, 5, 1, 1, 5, 6, 2, 2, 6, 7, 3, 3, 7, 4, 0,
@@ -193,8 +193,7 @@ describe("a refined mesh", () => {
   it("places the perianal detail mask squarely on the shipped refined inferior perineal floor without posterior cleft bleed", () => {
     const model = shippedModel();
     const topo = atOnce(buildMeshTopology(model.skinQuads, model.skinCount, model.template));
-    let tpl = applyLevel3(topo.one, model.template);
-    for (const lvl of topo.extra) tpl = applyLevel3(lvl, tpl);
+    const tpl = refineTopology(topo, model.template, 3);
     let hitCount = 0;
     let maxWeight = 0;
     let posteriorWallHits = 0;

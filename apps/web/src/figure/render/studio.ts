@@ -31,7 +31,12 @@ import { canCount } from "./visible.ts";
 const { uniform } = tsl;
 
 /** What the studio asks of a graphics device beyond the basics, where there is any. */
-const FEATURES = ["core-features-and-limits", "float32-filterable", "primitive-index"] as const;
+const FEATURES = [
+  "core-features-and-limits",
+  "float32-filterable",
+  "primitive-index",
+  "indirect-first-instance",
+] as const;
 /** CSS pixels at the foot of the canvas that the page's own bar covers. */
 const BAR = 56;
 /** Metres hair may stand off a body. */
@@ -321,7 +326,14 @@ export class Studio {
       this.guests.add(figure);
       if (isDensePortrait(portrait))
         this.fitted.set(figure, { portrait, words: JSON.stringify(spec) });
-      if (!first) return figure;
+      if (!first) {
+        // Compute pipelines are cached per ComputeNode instance; prepare both surface tiers async before display.
+        await wanted(
+          this.trackCompile(this.renderer.compileComputeAsync(figure.surfacePasses())),
+          alive,
+        );
+        return figure;
+      }
       this.admit(figure);
       await this.prepare(figure.rehearse());
       return figure;
@@ -764,7 +776,6 @@ export class Studio {
     const close = this.orbit.goal.distance < 1.65 || (this.pose === "face" && this.orbit.framed);
     const { clientHeight } = this.canvas;
     this.room.frame(this.camera);
-    if (advanced || this.samples === 0) this.room.light.shadow.needsUpdate = true;
     this.darkroom.focus.value = this.orbit.distance;
     const { width, height } = this.darkroom;
     const { camera } = this;
@@ -790,6 +801,20 @@ export class Studio {
     this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.viewProj, camera.coordinateSystem);
     const figures = this.shown.map((id) => this.figures.get(id)!);
+    for (const figure of figures) {
+      if (
+        figure.publishDisplay(
+          this.renderer,
+          camera,
+          this.frustum,
+          this.pixel.value,
+          this.samples === 0,
+        )
+      ) {
+        this.samples = 0;
+      }
+    }
+    if (advanced || this.samples === 0) this.room.light.shadow.needsUpdate = true;
     this.darkroom.expose(
       this.scene,
       camera,

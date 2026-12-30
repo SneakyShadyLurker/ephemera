@@ -219,38 +219,37 @@ export interface Fibre {
  */
 export class HairLighting extends StudioLighting {
   private readonly fibre: Fibre;
-  private readonly alongView: N;
-  private readonly viewAcross: N;
-  private readonly tilt: N;
-  private readonly wide: N;
 
   constructor(fibre: Fibre) {
     super(null, false);
     this.fibre = fibre;
-    const { tangent, seed, roughness } = fibre;
-    this.alongView = tangent.dot(positionViewDirection).clamp(-1, 1).toVar();
-    this.viewAcross = positionViewDirection.sub(tangent.mul(this.alongView)).normalize().toVar();
-    // Scales lift a little differently on every fibre, which breaks a highlight up into glints.
-    this.tilt = seed.sub(0.5).mul(0.17).toVar();
-    this.wide = roughness.mul(tsl.fract(seed.mul(7.31)).mul(0.5).add(0.72)).toVar();
   }
 
   /** The three single paths and the light that wandered, for light along `L` that `through` of is left. */
   private paths(L: N, through: N) {
-    const { tangent, colour } = this.fibre;
+    const { tangent, colour, seed, roughness } = this.fibre;
+    const alongView = tangent.dot(positionViewDirection).clamp(-1, 1).toVar();
+    const viewAcross = positionViewDirection.sub(tangent.mul(alongView)).normalize().toVar();
+    // Scales lift a little differently on every fibre, which breaks a highlight up into glints.
+    const tilt = seed.sub(0.5).mul(0.17).toVar();
+    const wide = roughness.mul(tsl.fract(seed.mul(7.31)).mul(0.5).add(0.72)).toVar();
     const alongLight = tangent.dot(L).clamp(-1, 1).toVar();
     const across = L.sub(tangent.mul(alongLight)).normalize().toVar();
-    const azimuth = across.dot(this.viewAcross).clamp(-1, 1).toVar();
+    const azimuth = across.dot(viewAcross).clamp(-1, 1).toVar();
     const half = sqrt(azimuth.mul(0.5).add(0.5)).toVar();
-    const difference = cos(asin(alongLight).sub(asin(this.alongView)).mul(0.5))
+    const difference = cos(asin(alongLight).sub(asin(alongView)).mul(0.5))
       .max(0.2)
       .toVar();
     const lobe = (shift: number, width: number) => {
-      const w = this.wide.mul(width).toVar();
-      const x = alongLight.add(this.alongView).sub(this.tilt).sub(shift).div(w);
+      const w = wide.mul(width).toVar();
+      const x = alongLight.add(alongView).sub(tilt).sub(shift).div(w);
       return exp(x.mul(x).mul(-0.5)).div(w.mul(2.50663));
     };
-    const fresnel = (c: N) => c.oneMinus().max(0).pow(5).mul(0.9535).add(0.0465);
+    const fresnel = (c: N) => {
+      const f1 = c.oneMinus().max(0).toVar();
+      const f2 = f1.mul(f1).toVar();
+      return f2.mul(f2).mul(f1).mul(0.9535).add(0.0465);
+    };
     const surface = lobe(-0.075, 0.13)
       .mul(half)
       .mul(0.25)
@@ -267,7 +266,7 @@ export class HairLighting extends StudioLighting {
       .mul(0.085);
     // Light that has wandered between fibres takes on their colour as it goes deeper.
     const luma = colour.dot(vec3(0.2126, 0.7152, 0.0722)).max(0.001);
-    const wander = this.viewAcross
+    const wander = viewAcross
       .dot(L)
       .add(1)
       .mul(0.25)
@@ -285,18 +284,25 @@ export class HairLighting extends StudioLighting {
     // Asks the shadow for how much hair the light passes, not for a yes or no.
     sun?.fibrous.assign(true);
     const received = lightColor.toVar();
-    const through = received
-      .dot(vec3(1 / 3))
-      .div(SUNLIGHT_MEAN)
-      .clamp(0, 1)
-      .toVar();
-    const { colour } = this.fibre;
-    const { glint, scattered } = this.paths(L, through);
-    reflectedLight.directSpecular.addAssign(received.mul(glint));
-    // Scattered light reaches further into the hair than a straight ray does.
-    reflectedLight.directDiffuse.addAssign(
-      received.mul(scattered).div(through.max(0.0004).pow(colour.sqrt().mul(0.3).add(0.38))),
-    );
+    const dd = vec3(0).toVar();
+    const ds = vec3(0).toVar();
+    If(received.x.add(received.y).add(received.z).greaterThan(0.0001), () => {
+      const through = received
+        .dot(vec3(1 / 3))
+        .div(SUNLIGHT_MEAN)
+        .clamp(0, 1)
+        .toVar();
+      const { colour } = this.fibre;
+      const { glint, scattered } = this.paths(L, through);
+      ds.assign(received.mul(glint));
+      // Scattered light reaches further into the hair than a straight ray does.
+      dd.assign(
+        received.mul(scattered).div(through.max(0.0004).pow(colour.sqrt().mul(0.3).add(0.38))),
+      );
+    });
+    // Keep accumulator addAssign at outer scope so TSL declares directDiffuse/Specular outside the branch.
+    reflectedLight.directDiffuse.addAssign(dd);
+    reflectedLight.directSpecular.addAssign(ds);
   }
 
   protected override readonly hidden = false;

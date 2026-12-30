@@ -1184,6 +1184,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         readOrder.push(`head:${id}`);
         return { x: 0, y: 1.5, z: 0 };
       },
+      publishDisplay: () => false,
       sievesFor: () => [],
       away: () => 2,
     });

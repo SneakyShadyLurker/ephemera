@@ -83,11 +83,13 @@ export class Transport {
     this.fill = floorLight / Math.PI;
   }
 
-  private world(depth: N, p: N): N {
-    const h = this.inverse
-      .mul(vec4(p.mul(vec2(2, -2)).add(vec2(-1, 1)), at(depth, p).x, 1))
-      .toVar();
+  private worldRaw(rawDepth: N, p: N): N {
+    const h = this.inverse.mul(vec4(p.mul(vec2(2, -2)).add(vec2(-1, 1)), rawDepth, 1)).toVar();
     return h.xyz.div(h.w).toVar();
+  }
+
+  private world(depth: N, p: N): N {
+    return this.worldRaw(at(depth, p).x, p);
   }
 
   /** Take the shorter difference at silhouettes, where a centred derivative crosses empty space. */
@@ -128,8 +130,7 @@ export class Transport {
       );
       const cosine = normal.dot(to).toVar();
       If(cosine.greaterThan(0), () => {
-        const shadow = this.scene.intersect(point, to, 8);
-        If(shadow.distance.greaterThanEqual(8), () => {
+        If(this.scene.occluded(point, to, 8).equal(false), () => {
           light.addAssign(
             weight
               .mul(vec3(...SUNLIGHT))
@@ -147,7 +148,7 @@ export class Transport {
   }
 
   /** Half-resolution light only. Never filter the pigment or sharp highlights along with it. */
-  gather(film: Film, pixel: N, viewDepth: (p: N) => N): N {
+  gather(film: Film, pixel: N, viewDepth: (p: N) => N, depthToViewZ: (d: N) => N): N {
     return Fn(() => {
       // Anchor every sample to the first full pixel in its 2x2 block,
       // including a partial block at the right or bottom edge.
@@ -156,12 +157,13 @@ export class Transport {
       const delta = vec4(0).toVar();
       If(diffuse(kind), () => {
         const room = kind.equal(MOTION.room);
-        const point = this.world(film.depth, p);
+        const rawD = at(film.depth, p).x.toVar();
+        const point = this.worldRaw(rawD, p);
         const n = vec3(0, 1, 0).toVar();
         If(kind.notEqual(MOTION.floor), () => {
           n.assign(this.normal(film.depth, point, p, pixel));
         });
-        const z = viewDepth(p).toVar();
+        const z = depthToViewZ(rawD).toVar();
         const noise = interleavedGradientNoise(screenCoordinate.xy);
         const offset = vec2(noise, noise.mul(43.27)).toVar();
         // On untextured surfaces the two correlated offsets leave visible
@@ -171,16 +173,19 @@ export class Transport {
         });
         const xi = fract(this.sample.add(offset)).toVar();
         const origin = point.add(n.mul(z.mul(0.00055).max(0.0008))).toVar();
+        const clipOrigin = this.clip.mul(vec4(origin, 1)).toVar();
         // Nonuniform steps resolve tight contacts first. A depth jump alone is not a hit.
+        // Clip space is affine along each ray: clip(origin + d*ray) = clipOrigin + d*clipRay.
         const march = (ray: N, steps: number, length: number) => {
           const result = vec3(0).toVar();
+          const clipRay = this.clip.mul(vec4(ray, 0)).toVar();
           Loop(steps, ({ i }: { i: N }) => {
             const s = float(i)
               .add(xi.x)
               .add(0.6)
               .div(steps + 0.6);
             const distance = s.mul(s).mul(length).toVar();
-            const clip = this.clip.mul(vec4(origin.add(ray.mul(distance)), 1)).toVar();
+            const clip = clipOrigin.add(clipRay.mul(distance)).toVar();
             const q = project(clip).toVar();
             If(inside(q).equal(false).or(clip.w.lessThanEqual(0)), () => {
               Break();
@@ -242,10 +247,12 @@ export class Transport {
     const grid = screenCoordinate.xy.sub(0.5).mul(0.5).toVar();
     const base = grid.floor().toVar();
     const f = grid.sub(base).toVar();
+    const fm = vec2(0.5).sub(f).toVar();
+    const fp = vec2(0.5).add(f).toVar();
     const weights = [
-      vec2(0.5).sub(f).pow(2).mul(0.5).toVar(),
+      fm.mul(fm).mul(0.5).toVar(),
       vec2(0.75).sub(f.mul(f)).toVar(),
-      vec2(0.5).add(f).pow(2).mul(0.5).toVar(),
+      fp.mul(fp).mul(0.5).toVar(),
     ];
     const last = screenSize.mul(0.5).ceil().sub(1).toVar();
     const sum = vec4(0).toVar();
@@ -262,7 +269,7 @@ export class Transport {
   }
 
   /** Reproject the same moving surface, reject disocclusions and bound old radiance by the current neighbourhood. */
-  resolve(film: Film, pixel: N, current: N, depth: N): N {
+  resolve(film: Film, pixel: N, current: N, depth: N, rawDepth?: N): N {
     const motion = at(film.motion, uv()).toVar();
     const colour = current.toVar();
     If(diffuse(motion.w), () => {
@@ -271,7 +278,9 @@ export class Transport {
     const hair = motion.w.equal(MOTION.hair);
     const sign = motion.w.equal(MOTION.historyOnly).or(hair).select(-1, 1);
     If(this.history.greaterThan(0).and(motion.w.greaterThan(0)), () => {
-      const point = this.world(film.depth, uv()).add(motion.xyz.mul(this.advanced));
+      const point = (rawDepth ? this.worldRaw(rawDepth, uv()) : this.world(film.depth, uv())).add(
+        motion.xyz.mul(this.advanced),
+      );
       const clip = this.previous.mul(vec4(point, 1)).toVar();
       // History is already on the display grid. Reapplying sample jitter each frame diffuses pore detail.
       const q = project(clip).sub(this.jitterDelta.mul(pixel)).toVar();
