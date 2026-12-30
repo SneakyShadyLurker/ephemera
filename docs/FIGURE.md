@@ -804,84 +804,85 @@ precedence. A parting or thinning hair on a card preserves the existing cut
 length. A breeze changes the resting drape and applies gusts during motion.
 Wet hair hangs in tighter, darker clumps.
 
-`body/groom.ts` plants roots on the fitted scalp. It blends combs within a
-section, gathers ties along scalp arcs and winds curls and braids around the
-resulting guides. A single compact plan serves all cuts. The strand budget
-is at most 85,000 fibres and 4.2 million points per head. Tighter curls get
-more points per turn. Distant heads draw a stable subset with wider fibres.
+### How hair grows
+
+Nothing of a hairstyle is modelled by hand. Every cut is grown on the
+finished head, so it fits whatever skull, ears, neck and shoulders the card
+gives it.
+
+1. **The scalp** (`body/scalp.ts`) has a hairline with temples, sideburns, an
+   arch over the ear and a nape, a whorl at the crown, and a part that bends
+   on its way back to it. Roots are planted by area. They thin out over the
+   last millimetres and stand closer around the whorl, where hair turns away
+   on all sides. The skin shader reads the same line to tint the scalp.
+2. **About 1,500 guides** grow from an even scatter of those roots
+   (`body/groom.ts`). Long hair leaves the skin the way it is combed, rides on
+   the hair already below it, and gives in to gravity where the skull turns
+   down. It meets the skin through a distance grid, slides off the shoulder to
+   the front or the back, and ends at the hem. Hair that is drawn back passes
+   over the ear, and the sideburn hangs down before it. Short hair holds the angle it
+   grows at and is brushed down onto the rest. Tails and braids fall from
+   their tie (`body/ties.ts`) and rest on the back.
+3. **A cut** (`body/cuts.ts`) is a handful of numbers: which way the hair is
+   combed, its angle at the root and the tip, how far it stands off the skull,
+   layers, a fringe, tips that turn in or out. Measurements on the card set
+   the lengths. A cut that is combed towards the face and has outgrown it is
+   swept aside.
+4. **Strands** follow up to three guides. Towards the tips they gather in
+   wisps around one of their own. Two guides on either side of a part, or that
+   go different ways at the shoulder, share no strand. A head has at most
+   110,000 strands and 4.2 million points. Distant heads draw a stable subset
+   with wider fibres.
+
+To change a cut, edit its entry in `body/cuts.ts`. Compare it from the front,
+the side, the back and above on several heads and in every clip.
+
+`body/beard.ts` grows facial hair in the same way, without guides: the cheek
+line from the sideburn to the mouth, the moustache with its groove, the patch
+under the lip and the neckline each have their own length and grain. Stubble
+is drawn by the skin shader along the same lines.
+
+### How hair moves
 
 `render/hair.ts` advances 24 points per guide on WebGPU using the studio
 pose clock, with steps of at most 1/120 s. Each guide has pinned roots and
 optional ties, XPBD length constraints and a preferred curvature. The roots
 follow the head. Loose lengths below the neck take part of their support
 from the shoulders, so a glance back does not drag the entire lock around
-the neck. Gathered styles keep their existing tie points. Each substep
+the neck, or a braid through the back. Tails swing more freely from their
+tie. Each substep
 interpolates the touched surface point between its last two displayed
 positions. Friction slows the hair relative to that moving point. A 48³
-grid holds nearby posed skin samples, average velocity and optical density. Locks
-rotate with their moving guides. The same interpolation supplies the strand
-positions and their previous-frame offsets. Light scatters through the
-volume, with separate surface and transmitted highlights. The visibility
-pass shades solid interiors and a smaller blended pass softens the edges.
+grid holds nearby posed skin samples, average velocity and density. Every
+node keeps the reach of its own lock from the skin, so a coil or a braid
+stays out as well as its centre line does, and even short hair gives way to a
+neck that bends into it. Locks rotate with their moving guides. The same
+interpolation supplies the strand positions and their previous-frame offsets.
 Contact is approximate. Fine flyaways can still cross the skin or each other.
 
-### Editing the combs
+### How hair takes the light
 
-From the repository root, open an editable copy of `body/combs.json` in
-Blender 5.3 with the shipped head and shoulders as a reference.
+`HairLighting` (`render/light.ts`) works out the three paths of
+[Marschner's fibre model](https://graphics.stanford.edu/papers/hair/) with
+the lobes of [Karis](https://blog.selfshadow.com/publications/s2016-shading-course/karis/s2016_pbs_epic_hair.pdf):
+a white highlight off the surface, a coloured one from inside the fibre, and
+light that shines through from behind. Each strand's scales lift a little
+differently, which breaks the bands up into glints.
 
-```sh
-blender -b --factory-startup -P scripts/figure/grooms.py -- open /tmp/combs.blend
-blender /tmp/combs.blend
-```
-
-Show one Hair Curves object at a time in the Outliner. Sculpt the right
-half of the template and keep the first point on the scalp. The runtime
-mirrors these combs. Keep the centre lines in `gather` ordered high, low,
-regular, twin and top knot, and those in `plait` ordered single, twin.
-The four `rows` run from the centre out, with point nine at the nape.
-Save the Blender file, then export the edited curves in millimetres.
-
-```sh
-blender -b /tmp/combs.blend -P scripts/figure/grooms.py -- save
-bun --no-install biome format --write apps/web/src/figure/body/combs.json
-```
-
-### MakeHuman hairstyles
-
-Seven choices use Tomáš Klecer’s [Hair editor templates](https://static.makehumancommunity.org/assets/assetpacks/haireditor.html).
-MakeHuman lists the pack under [CC0](https://static.makehumancommunity.org/assets/assetpacks/index.html#functional-asset-packs).
-Only the fitted guides ship with Ephemera. Choosing a style needs no download.
-
-| Hairstyle | Blender source object | Editable comb |
-| --- | --- | --- |
-| Soft crop | `basic_short_hair` | `mhSoftCrop` |
-| Brush cut | `hedgehog` | `mhBrush` |
-| Skater cut | `short_cap` | `mhSkater` |
-| Sleek lob | `straight_hair_to_shoulder` | `mhLob` |
-| Flipped layers | `hair_to_shoulder` | `mhFlipped` |
-| Sleek ponytail | `back_pigtail` | `mhSleekPony` |
-| Undercut pony | `short_ponnytail` | `mhUndercutPony` |
-
-`scripts/figure/makehuman.py` fits the source curves to the head, samples
-them at the existing scalp landmarks and trims the lob to the collarbone.
-Each ponytail keeps a single centre line from the band to the tip. The
-studio gathers the hair from the fitted scalp to the band. Colour, motion
-and weather work the same way as for the other cuts.
-
-To rebuild these seven combs from the original pack, run the following
-from the repository root. This replaces any hand edits to the seven
-combs. The importer checks the source Blender file before writing.
-
-```sh
-work=$(mktemp -d)
-curl -fL --max-time 120 https://files.makehumancommunity.org/functional/haireditor.zip -o "$work/hair.zip" &&
-echo "e47ade8e58e31c12c1331fe96801059cb1bf0178f064b9bd4a63f343bcecbe72  $work/hair.zip" | shasum -a 256 -c - &&
-unzip -p "$work/hair.zip" hair/haireditor/hair.blend > "$work/hair.blend" &&
-blender -b --factory-startup --offline-mode --disable-autoexec "$work/hair.blend" \
-  --python-exit-code 1 -P scripts/figure/grooms.py -- makehuman &&
-bun --no-install biome format --write apps/web/src/figure/body/combs.json
-```
+- **Sunlight** fades with the depth of hair between a point and the first
+  strand in the sun's shadow map (`render/sunlight.ts`). One lock shades the
+  next softly, and a hand or the head altogether.
+- **Light of the room** reaches a point through what the hair and skull leave
+  open. `render/shelter.ts` measures that once per head: it adds up the
+  strands' areas in a grid, looks out from every point in 18 directions and
+  keeps the mean and the way most light comes from, in four bytes. As in
+  [Indiana Jones and the Great Circle](https://advances.realtimerendering.com/s2025/content/Strand%20Hair%20in%20IJGC%20-%20Final%20Slides%20(Post-Conference).pdf),
+  the result still holds in motion because hair keeps its neighbours.
+- **Scattered light** takes on the hair's colour as it goes deeper. Pale hair
+  passes on most of what it meets, so its shade fills up again.
+- **Fine strands** are drawn a whole pixel wide or not at all, by a lot that
+  belongs to the strand. As many are drawn as together cover what all would.
+  A smaller blended pass softens the edges.
 
 ## The picture
 

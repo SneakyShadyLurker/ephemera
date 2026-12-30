@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
+import { growBeard } from "../body/beard.ts";
 import { fitBlink, type Lashes, lashes } from "../body/brows.ts";
-import { growBeard } from "../body/groom.ts";
 import type { BodyModel } from "../body/model.ts";
 import { atOnce } from "../body/work.ts";
 import { Engine } from "../sim/engine.ts";

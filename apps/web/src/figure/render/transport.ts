@@ -31,6 +31,8 @@ const {
 
 const diffuse = (role: N) =>
   role.equal(MOTION.skin).or(role.equal(MOTION.floor)).or(role.equal(MOTION.room));
+/** What may stand in the way of light from the room. Hair does, though it gathers none here itself. */
+const solid = (role: N) => diffuse(role).or(role.equal(MOTION.hair));
 const inside = (p: N) =>
   abs(p.x.sub(0.5))
     .max(abs(p.y.sub(0.5)))
@@ -175,7 +177,7 @@ export class Transport {
             const dz = clip.w.sub(viewDepth(q)).toVar();
             If(dz.greaterThan(0.0006).and(dz.lessThan(distance.mul(0.32).add(0.003))), () => {
               const role = at(film.motion, q).w;
-              If(diffuse(role), () => {
+              If(solid(role), () => {
                 result.assign(vec3(q, distance));
                 Break();
               });

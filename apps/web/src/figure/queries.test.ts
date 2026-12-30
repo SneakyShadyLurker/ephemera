@@ -9,7 +9,6 @@ import {
   resolveFigureSubject,
 } from "@ephemera/core";
 import { QueryClient } from "@tanstack/react-query";
-import type * as THREE from "three/webgpu";
 import { describe, expect, it, vi } from "vitest";
 import {
   diffToOverrides,
@@ -22,7 +21,7 @@ import { currentFigures, figurePeople } from "./people.ts";
 import { commitFigureProfile, FIGURE_PROFILE_KEY, mergeFigureProfileResponse } from "./queries.ts";
 import { clearZeros } from "./render/blank.ts";
 import { acquireHairOutput, releaseHairBufferPool, releaseHairOutput } from "./render/strands.ts";
-import { specOf } from "./testing.ts";
+import { fakeRenderer, specOf } from "./testing.ts";
 
 const CHAR_ID = "11111111-1111-4111-8111-111111111111";
 
@@ -593,12 +592,6 @@ describe("FigureEditor sparse dirty helpers", () => {
     );
   });
 });
-
-/** As much of a renderer as making a buffer asks for. */
-const fakeRenderer = () =>
-  ({
-    backend: { device: { createBuffer: () => ({}) }, get: () => ({}) },
-  }) as unknown as THREE.WebGPURenderer;
 
 describe("loose hair GPU output buffer pool and shared zero backing", () => {
   it("reuses pooled attributes within a renderer and shares zeroed CPU backing across renderer disposal", () => {

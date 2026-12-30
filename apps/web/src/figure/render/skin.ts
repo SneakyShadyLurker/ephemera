@@ -12,7 +12,8 @@ import irisUrl from "../assets/iris.avif";
 import poresUrl from "../assets/pores.avif";
 import socksUrl from "../assets/socks.avif";
 import tintUrl from "../assets/tint.avif";
-import { HAIRLINE } from "../body/groom.ts";
+import { CHEEK } from "../body/beard.ts";
+import { HAIRLINE, HAIRLINE_STEP, partAt, WHORL } from "../body/scalp.ts";
 import { foreheadY } from "./facial.ts";
 import { garment } from "./garment.ts";
 import { StudioLighting } from "./light.ts";
@@ -34,6 +35,7 @@ const {
   Fn,
   fract,
   If,
+  int,
   max,
   min,
   mix,
@@ -45,6 +47,7 @@ const {
   sqrt,
   texture,
   transformNormalToView,
+  uniformArray,
   vec2,
   vec3,
   vec4,
@@ -67,7 +70,7 @@ export interface Look extends Relief {
   hair: Uniform<THREE.Vector3>;
   /** 0 for no hair, otherwise the density at the sides and nape. */
   scalp: Uniform<number>;
-  hairline: Uniform<THREE.Vector3>;
+  hairline: Uniform<THREE.Vector4>;
   /** 0 clean-shaven, 1 dense stubble. */
   stubble: Uniform<number>;
   /** 0 shaved, 0.55 trimmed, 1 natural pubic hair density. */
@@ -550,26 +553,22 @@ function nailPlate(
   return mix(rim, plate, nail);
 }
 
-/** The hairline the roots are planted by, as a shader reads it. */
+/** The hairline the roots are planted by, as a shader reads it (`insideHair` in `body/scalp.ts`). */
+const hairline = uniformArray([...HAIRLINE], "float");
 function insideHair(r: N): N {
-  const angle = atan(abs(r.x), r.z.sub(0.03)).mul(180 / Math.PI);
-  let line = float(HAIRLINE[0]![1]);
-  for (const [i, [from, low]] of HAIRLINE.slice(0, -1).entries()) {
-    const [to, high] = HAIRLINE[i + 1]!;
-    line = mix(
-      line,
-      mix(
-        low,
-        high,
-        angle
-          .sub(from)
-          .div(to - from)
-          .clamp(),
-      ),
-      smoothstep(from - 0.01, from, angle),
-    );
-  }
-  return r.y.sub(line);
+  const side = abs(r.x);
+  const depth = r.z.sub(0.03);
+  const at = atan(side, depth)
+    .mul(180 / Math.PI / HAIRLINE_STEP)
+    .clamp(0, HAIRLINE.length - 1.001)
+    .toVar();
+  const i = int(at).toVar();
+  const low = hairline.element(i).toVar();
+  const high = hairline.element(i.add(1)).toVar();
+  const run = sqrt(sq(side).add(sq(depth)))
+    .max(0.03)
+    .mul((HAIRLINE_STEP * Math.PI) / 180);
+  return r.y.sub(mix(low, high, fract(at))).div(sqrt(sq(high.sub(low).div(run)).add(1)));
 }
 
 const BODY_PIGMENT = 0.96;
@@ -821,16 +820,21 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       .toVar();
     openness.assign(traits.w.mul(localOpen).clamp(0.02, 1));
     If(look.scalp.greaterThan(0).and(r.y.greaterThan(1.5)), () => {
-      const { x: part, y: recession, z: thinning } = look.hairline;
+      const { x: part, y: recession, z: thinning, w: twins } = look.hairline;
       const temples = smoothstep(0, 0.048, abs(r.x)).mul(smoothstep(0.087, 0.055, abs(r.x)));
       const peak = smoothstep(0.023, 0, abs(r.x)).mul(0.0025);
       const boundary = insideHair(r)
         .add(sin(r.x.mul(243).add(r.z.mul(155))).mul(0.0014))
         .add(peak.sub(recession.mul(temples.add(0.38))).mul(smoothstep(0.05, 0.11, r.z)));
-      const divide = part.add(sin(r.z.mul(52)).mul(0.0026)).add(sin(r.z.mul(198)).mul(0.0007));
+      // The line the roots leave open (`partAt` in `body/scalp.ts`), to the whorl or the nape.
+      const [wx, , wz] = WHORL;
+      const ahead = mix(wx, part, smoothstep(wz, 0.045, r.z))
+        .add(sin(r.z.mul(61)).mul(0.0014))
+        .add(sin(r.z.mul(198)).mul(0.0005));
+      const divide = r.z.lessThan(wz).select(smoothstep(-0.05, wz, r.z).mul(partAt(0, wz)), ahead);
       const gap = smoothstep(sin(r.z.mul(537)).mul(0.00045).add(0.0019), 0, abs(r.x.sub(divide)))
-        .mul(smoothstep(-0.025, 0.025, r.z))
-        .mul(smoothstep(1.63, 1.67, r.y))
+        .mul(max(smoothstep(wz, 0.02, r.z), twins))
+        .mul(max(smoothstep(1.63, 1.67, r.y), twins))
         .mul(0.78);
       rooted.assign(
         smoothstep(-0.0025, 0.012, boundary)
@@ -1289,7 +1293,11 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const hairDarkness = smoothstep(0.32, 0.03, hairLuma);
       const subDermalShadow = shaved.mul(look.stubble.mul(0.15).add(0.02)).mul(hairDarkness);
       const pubRoot = pubArea.mul(follicle.mul(0.55).add(0.18)).mul(0.11);
-      const scalp = rooted.mul(0.92).add(edge.mul(follicle).mul(0.65));
+      // Pale roots colour the skin far less than dark ones.
+      const scalp = rooted
+        .mul(0.92)
+        .add(edge.mul(follicle).mul(0.65))
+        .mul(mix(0.45, 1, smoothstep(0.32, 0.06, hairLuma)));
       // Fine shafts and their roots share a mask. They pick up the person's
       // hair colour and a soft grazing highlight, strongest on forearms and shins.
       const forearm = arms.mul(smoothstep(0.32, 0.4, abs(r.x)));
@@ -1931,18 +1939,25 @@ export function attachedSkinMaterial(
   return material;
 }
 
-/** Where a beard grows, from 0 to 1 (anatomically contoured cheek dip & soft fade matching groom.ts). */
+/** Where a beard grows, from 0 to 1, along the same lines as its strands (`body/beard.ts`). */
 function beardArea(r: N): N {
   const side = abs(r.x);
-  const mouthDip = exp(sq(side.sub(0.045).div(0.024)).negate()).mul(0.022);
-  const mustachePeak = exp(sq(side.div(0.022)).negate()).mul(0.009);
-  const cheekLine = float(1.552)
-    .add(mustachePeak)
-    .sub(mouthDip)
-    .add(side.sub(0.045).max(0).mul(0.24))
-    .add(float(0.05).sub(r.z).max(0).mul(0.48));
-  const jaw = r.y.sub(float(0.1).sub(r.z).max(0).mul(0.52)).sub(1.474);
-  return smoothstep(-0.006, 0.024, jaw)
-    .mul(smoothstep(cheekLine.add(0.008), cheekLine.sub(0.014), r.y))
-    .mul(smoothstep(0.02, 0.055, r.z));
+  let cheek = float(CHEEK[0]![1]);
+  for (const [i, [to, high]] of CHEEK.slice(1).entries()) {
+    const [from, low] = CHEEK[i]!;
+    cheek = cheek.add(
+      r.z
+        .sub(from)
+        .div(to - from)
+        .clamp()
+        .mul(high - low),
+    );
+  }
+  // The moustache reaches higher than the cheek, up to the nose.
+  const lip = float(1.559).sub(sq(side).mul(9));
+  const line = mix(cheek, lip, smoothstep(0.036, 0.028, side).mul(smoothstep(0.105, 0.12, r.z)));
+  const jaw = r.y.sub(float(0.1).sub(r.z).max(0).mul(0.5)).sub(1.47);
+  return smoothstep(-0.004, 0.02, jaw)
+    .mul(smoothstep(line.add(0.003), line.sub(0.009), r.y))
+    .mul(smoothstep(0.028, 0.056, r.z));
 }

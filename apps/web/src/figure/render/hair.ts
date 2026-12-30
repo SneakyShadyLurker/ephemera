@@ -1,6 +1,6 @@
 import type { FigureHair } from "@ephemera/core";
 import * as THREE from "three/webgpu";
-import { type GroomedHair, GUIDE_POINTS, isGathered, isWet } from "../body/groom.ts";
+import { type GroomedHair, GUIDE_POINTS, isGathered, isWet, MOBILE } from "../body/groom.ts";
 import { GRAVITY } from "../sim/tissue.ts";
 import { blank } from "./blank.ts";
 import { motionOutput, type N, tsl } from "./nodes.ts";
@@ -15,6 +15,8 @@ const {
   cos,
   exp,
   float,
+  floor,
+  fract,
   instanceIndex,
   int,
   ivec3,
@@ -47,7 +49,7 @@ const neighbour = (i: N, n: number) =>
   vec3(i.mod(n), i.div(n).mod(n), i.div(n * n)).sub((n - 1) / 2);
 const limit = (v: N, length: N) => v.mul(min(1, length.div(max(v.length(), 1e-7))));
 
-/** One shared volume for contact, inter-lock drag and optical thickness.
+/** One shared volume for contact and the drag and pressure between locks.
  * Coordinates are local to the moving head. Velocities are in the body frame. */
 export class HairVolume {
   readonly texture = new THREE.Storage3DTexture(SIDE, SIDE, SIDE);
@@ -72,16 +74,6 @@ export class HairVolume {
 
   sample(uv: N): N {
     return texture3D(this.texture, uv).level(0);
-  }
-
-  /** Optical depth from the shading point towards a light, in successively longer steps. */
-  depth(p: N, direction: N): N {
-    const start = this.uv(p).toVar();
-    const d = direction.mul(this.scale).toVar();
-    return this.sample(start.add(d.mul(0.009)))
-      .w.add(this.sample(start.add(d.mul(0.026))).w.mul(1.45))
-      .add(this.sample(start.add(d.mul(0.056))).w.mul(2.2))
-      .add(this.sample(start.add(d.mul(0.103))).w.mul(2.8));
   }
 }
 
@@ -129,13 +121,12 @@ export class HairDynamics {
     const nodes = spines.length / 4;
     this.offsetBase = uniform(locks.length / 4, "uint");
     this.wet = uniform(wet ? 1 : 0);
-    this.roughness = uniform((hair.locks ? 1.65 : 1 + 0.34 * hair.curl) * (wet ? 0.66 : 1));
-    this.taperAt = uniform(hair.locks ? 0.93 : 0.62);
-    const rootLength = hair.tie === "loose" ? 0.023 : 0.012;
-    this.rootFade = uniform(Math.min(0.39, rootLength / hair.length));
+    this.roughness = uniform((hair.locks ? 1.65 : 1 + 0.75 * hair.curl) * (wet ? 0.66 : 1));
+    this.taperAt = uniform(0.9);
+    this.rootFade = uniform(Math.min(0.39, 0.006 / hair.length));
     this.cropped = hair.length < 0.03;
     this.gathered = isGathered(hair);
-    this.pinned = spines.every((v, i) => i % 4 !== 3 || v === 0);
+    this.pinned = spines.every((v, i) => i % 4 !== 3 || v % 1 === 0);
     const volume = new HairVolume(bounds);
     this.volume = volume;
     const hold = (attr: THREE.StorageBufferAttribute) => {
@@ -229,17 +220,16 @@ export class HairDynamics {
       const i0 = id.sub(min(j, uint(1))).toVar();
       const i2 = id.add(min(uint(LAST).sub(j), uint(1))).toVar();
       const target = rest.element(id).toVar();
-      const mobility = target.w;
+      const mobility = fract(target.w).div(MOBILE).toVar();
+      const gap = floor(target.w).mul(1e-4).toVar();
       const tail = float(j).div(LAST).toVar();
       const last = rest.element(i0).toVar();
       const length = max(target.xyz.sub(last.xyz).length(), 0.00001).toVar();
-      // A loose lock can rest across the shoulder. If its whole target
-      // follows the head, looking back can pull it to the other side of
+      // A lock can rest across the shoulder, and a braid down the back. If
+      // its whole target follows the head, looking back can pull it through
       // the body. Blend the preferred drape, leaving inertia and contacts
       // to move the guides. Roots and ties have zero mobility.
-      const drape = this.gathered
-        ? float(0)
-        : smoothstep(0.05, 0.21, this.headHeight.sub(target.y)).mul(mobility).toVar();
+      const drape = smoothstep(0.05, 0.21, this.headHeight.sub(target.y)).mul(mobility).toVar();
       const carry = drape.mul(0.85).toVar();
       const carried = (p: N) => mix(turn(this.head, p), turn(this.shoulder, p), carry);
       const bend = carried(last.xyz.add(rest.element(i2).xyz).sub(target.xyz.mul(2))).toVar();
@@ -251,7 +241,7 @@ export class HairDynamics {
       const goal = mix(origin(target.xyz), transform(this.shoulder, target.xyz), carry).toVar();
       const pos = reset.select(goal, current.element(id).xyz).toVar();
       const speed = reset.select(vec3(0), velocity.element(id).xyz).toVar();
-      // The optical volume from the last display is already the drag field
+      // The volume from the last display is already the drag field
       // for this one. Query it in that frame's head space.
       const old = target.xyz.add(movement.element(id).xyz.mul(this.valid)).toVar();
       const uv = volume.uv(old).toVar();
@@ -278,12 +268,14 @@ export class HairDynamics {
         )
         .toVar();
       const stiffness = float(braid ? 17 : wet ? 19 : 26 + curliness ** 2 * 88)
-        // Shoulder support adds a 6 rad/s spring to the free length.
-        .add(drape.mul(36))
+        // Shoulder support adds a 6 rad/s spring to loose lengths. A tail hangs from its tie.
+        .add(drape.mul(this.gathered ? 6 : 36))
         .add(mobility.oneMinus().mul(470))
         .add(tail.oneMinus().pow(3).mul(150))
         .toVar();
       const alpha = smoothstep(0, 0.17, mobility);
+      // Even hair too short to swing gives way to a neck that bends into it.
+      const yields = smoothstep(0, 0.02, mobility);
       if (wind) {
         const gust = sin(this.gustPhase.x.add(old.y.mul(7)))
           .mul(0.65)
@@ -393,9 +385,7 @@ export class HairDynamics {
               .select(vec3(0), limit(sample.sub(prior), frameTime.mul(maxSpeed)))
               .toVar();
             const separation = corrected.sub(sample).add(travel.mul(fraction.oneMinus())).toVar();
-            const penetration = tail
-              .mul(0.004 + 0.006 * curliness)
-              .add(0.003)
+            const penetration = gap
               .sub(separation.dot(away))
               .clamp(0, first.select(float(0.075), float(0.018)));
             If(
@@ -404,7 +394,7 @@ export class HairDynamics {
                 .lessThan(first.select(float(0.0064), float(0.0016)))
                 .and(penetration.greaterThan(0)),
               () => {
-                corrected.addAssign(away.mul(penetration).mul(alpha));
+                corrected.addAssign(away.mul(penetration).mul(yields));
                 slip.assign(0.62);
                 contactVelocity.assign(travel.div(frameTime));
               },
@@ -482,10 +472,11 @@ export class HairDynamics {
   /** Previous world position from a small history of guide offsets. Motion
    * includes the head mount even on a pinned root. The studio rejects class 0. */
   motion(strand: N, along: N, point: N) {
-    const link = uint(strand).mul(3).toVar();
+    const link = uint(strand).mul(4).toVar();
     const ids = this.links.element(link).toVar();
     const weights = this.links.element(link.add(2)).toVar();
-    const delta = lockAt(this.locks, this.each, ids, weights, along, this.offsetBase).xyz;
+    const w = mix(weights.xy, weights.zw, gathered(along));
+    const delta = lockAt(this.locks, this.each, ids, w, along, this.offsetBase).xyz;
     const prior = transform(this.inverse, transform(this.previous, point.add(delta)));
     const difference = turn(tsl.modelWorldMatrix, prior.sub(point)).toVar();
     const valid = this.valid.greaterThan(0).and(difference.dot(difference).lessThan(0.0225));
@@ -532,6 +523,9 @@ export class HairDynamics {
   }
 }
 
+/** How far a strand has come together with its wisp. */
+const gathered = (t: N) => smoothstep(0.03, 0.85, t);
+
 /** The same weights and strand trim drive deformation and temporal reprojection. */
 function lockAt(locks: N, each: N, group: N, w: N, t: N, start: N | number = 0) {
   const at = t.mul(float(each.sub(1))).toVar();
@@ -563,28 +557,31 @@ function followers(
   return Fn(() => {
     const id = instanceIndex;
     const strand = id.div(each).toVar();
-    const r = strand.mul(3).toVar();
+    const r = strand.mul(4).toVar();
     const group = links.element(r).toVar();
     const root = links.element(r.add(1)).toVar();
-    const w = links.element(r.add(2)).toVar();
+    const weights = links.element(r.add(2)).toVar();
+    const places = links.element(r.add(3)).toVar();
     const index = float(id.mod(each));
     const u = index.div(float(each.sub(1))).toVar();
     const t = u.mul(group.w).toVar();
-    const p = lockAt(locks, each, group, w, t);
+    const wisp = gathered(t).toVar();
+    const p = lockAt(locks, each, group, mix(weights.xy, weights.zw, wisp), t);
+    const w = mix(places.xy, places.zw, wisp).toVar();
     const tone = tones.element(strand).toVar();
     const pull = smoothstep(0, release, t)
       .mul(smoothstep(0, 0.5, tone.y))
       .toVar();
     const phase = tone.x.mul(6.283185);
     const wild = t.mul(frequency).add(phase).toVar();
-    const up = w.w.mul(0.36);
-    let offset = vec3(w.z, up, w.w);
+    const up = w.y.mul(0.36);
+    let offset = vec3(w.x, up, w.y);
     if (twist) {
       // Wind individual fibres around the lock, retaining its full outline.
       const angle = t.mul(turns).toVar();
       const a = cos(angle).toVar();
       const b = sin(angle).toVar();
-      offset = vec3(w.z.mul(a).sub(w.w.mul(b)), up, w.z.mul(b).add(w.w.mul(a)));
+      offset = vec3(w.x.mul(a).sub(w.y.mul(b)), up, w.x.mul(b).add(w.y.mul(a)));
     } else if (plait) {
       // Three bundles pass alternately over and under. Vary pitch and roll
       // per braid so adjacent rows don't all catch the same highlight.

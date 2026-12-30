@@ -409,6 +409,7 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
   expect(
     woman && man && woman.covered > 0.05 && man.covered > 0.05 && man.top < woman.top - 10,
   ).toBe(true);
+  const together = ((woman?.covered ?? 0) + (man?.covered ?? 0)) / 2;
 
   // Drag the row left. Both bodies should move in the simulation. An orbit
   // around a stationary row would only show the tiny changes from Idle.
@@ -456,7 +457,7 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
   await page.getByRole("button", { name: "Face", exact: true }).click();
   await drawFrames(page, 2);
   // Her head fills far more of the window than two whole people did.
-  expect(await covered(page)).toBeGreaterThan(0.25);
+  expect(await covered(page)).toBeGreaterThan(1.5 * together);
   await page.getByRole("button", { name: "Turn left" }).click();
   await expect(page.getByRole("button", { name: "Face", exact: true })).toHaveAttribute(
     "aria-pressed",

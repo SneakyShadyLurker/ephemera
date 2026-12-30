@@ -1,16 +1,10 @@
 import type { FigureSpec, FigureState } from "@ephemera/core";
 import * as THREE from "three/webgpu";
+import { growBeard } from "../body/beard.ts";
 import { fitBlink, type Lashes } from "../body/brows.ts";
+import { Collider, type Grid } from "../body/collider.ts";
 import { random } from "../body/face.ts";
-import {
-  type GroomedHair,
-  growBeard,
-  growPubic,
-  prepareHair,
-  type SkinSurfaceData,
-  type Strands,
-  skinSurfaceData,
-} from "../body/groom.ts";
+import { type GroomedHair, prepareHair } from "../body/groom.ts";
 import { type BodyModel, clamp } from "../body/model.ts";
 import {
   BEND_SECONDS,
@@ -22,8 +16,10 @@ import {
   sampleMotion,
   windAt,
 } from "../body/motion.ts";
+import { type SkinSurfaceData, type Strands, skinSurfaceData } from "../body/plant.ts";
 import type { PortraitLandmarks } from "../body/portrait.ts";
 import { type EvaluatedPose, Poser } from "../body/pose.ts";
+import { growPubic } from "../body/pubic.ts";
 import { foldLevel } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
 import { invertRigidMat4 } from "../sim/dynamic.ts";
@@ -101,6 +97,8 @@ export interface Build {
   nippleAnchors: readonly [SurfaceAnchor, SurfaceAnchor];
   hair: GroomedHair | null;
   beard: Strands | null;
+  /** The skin hair was fitted to, where there is any on the head. */
+  skull: Grid | undefined;
   pubic: Strands | null;
 }
 
@@ -187,12 +185,17 @@ function* groomFigure(model: BodyModel, spec: FigureSpec, body: Work<Shape>): Wo
   const { vulva } = spec.intimate;
   let surface: SkinSurfaceData | undefined;
   const getSurface = () => (surface ??= skinSurfaceData(model, shape.skin));
+  const hair = yield* prepareHair(model, shape.skin, spec.hair, spec.seed, getSurface);
+  const beard = yield* growBeard(model, shape.skin, spec.beard, spec.seed, getSurface);
   return {
     spec,
     shape,
     nippleAnchors,
-    hair: yield* prepareHair(model, shape.skin, spec.hair, spec.seed, getSurface),
-    beard: yield* growBeard(model, shape.skin, spec.beard, spec.seed, getSurface),
+    hair,
+    beard,
+    skull:
+      hair?.skull ??
+      (beard ? yield* Collider.create(model, shape.skin, shape.height * 0.0082) : undefined),
     pubic: yield* growPubic(
       model,
       shape.skin,
@@ -517,7 +520,7 @@ export class Figure {
       tinted: uniform(spec.skin.tint === null ? 0 : 1),
       hair: root,
       scalp: uniform(0),
-      hairline: uniform(new THREE.Vector3()),
+      hairline: uniform(new THREE.Vector4()),
       stubble: uniform(spec.beard === "stubble" ? 1 : spec.beard === "none" ? 0.05 : 0.45),
       pubicDensity: uniform(spec.pubic === "none" ? 0 : spec.pubic === "trimmed" ? 0.55 : 1),
       nipplePigment: uniform(nipSpec.pigmentShift),
@@ -684,11 +687,12 @@ export class Figure {
       };
       if (beard) sample.facialMotion = new Float32Array(12 * CASTING);
       const hair = hairMeshes(
+        this.shared.renderer,
         sample,
         plain(this.look.hair.value),
         pixel,
         counting,
-        this.look.expression,
+        { expression: this.look.expression },
       );
       this.understudyStrands.push(hair);
       this.group.add(hair.shown);
@@ -696,12 +700,13 @@ export class Figure {
       this.cast(hair.caster);
       this.understudies.push(hair.caster, hair.shown, ...hair.counted);
       if (hair.sieve) passes.push(hair.sieve.pass);
+      passes.push(...hair.shelter.passes);
     }
     return passes;
   }
 
   /** The fitted scalp's draw pipelines and live compute passes can now be compiled together. */
-  embody({ shape, nippleAnchors, hair, beard, pubic }: Build) {
+  embody({ shape, nippleAnchors, hair, beard, skull, pubic }: Build) {
     const { spec, look, clothed, state } = this;
     const { renderer, model, dynamics, pixel, counting } = this.shared;
     const isMalePelvis = spec.intimate.anatomy === "male";
@@ -830,6 +835,7 @@ export class Figure {
       this.add(strands, mount);
       this.cast(strands.caster, mount);
       this.strands.push(strands);
+      livePasses.push(...strands.shelter.passes);
     };
 
     // Independent left & right high-poly 3D nipples tracked directly on GPU XPBD breast skin triangles (zero drift).
@@ -906,7 +912,7 @@ export class Figure {
 
     // Marschner strand-based pubic hair bound to `hips`.
     if (pubic !== null) {
-      const strands = hairMeshes(pubic, plain(pubicTint), pixel, counting);
+      const strands = hairMeshes(renderer, pubic, plain(pubicTint), pixel, counting);
       addHair(strands, this.hipsMount);
       this.bareHair.push(strands);
       strands.setEnabled(!clothed);
@@ -934,7 +940,10 @@ export class Figure {
     }
     if (beard !== null)
       addHair(
-        hairMeshes(beard, plain(root.value), pixel, counting, this.look.expression),
+        hairMeshes(renderer, beard, plain(root.value), pixel, counting, {
+          expression: this.look.expression,
+          skull,
+        }),
         this.headMount,
       );
     return { passes: livePasses, scalp };
@@ -943,6 +952,8 @@ export class Figure {
   /** Dispatches initial GPU mottle compute passes for live attached anatomy after async compilation. */
   syncAttached(renderer: THREE.WebGPURenderer): void {
     for (const seen of this.liveAttached) seen.dispatch(renderer);
+    // The stand-ins have had their shaders compiled, and never need what they would calculate in.
+    for (const { shelter } of this.understudyStrands) shelter.forget();
   }
 
   private syncOpening(): void {
@@ -1206,7 +1217,10 @@ export class Figure {
       display,
     );
 
-    if (display) this.liveJoints = pose.worldJoints;
+    if (display) {
+      this.liveJoints = pose.worldJoints;
+      for (const { shelter } of this.strands) shelter.settle(renderer);
+    }
     this.refreshLiveBounds(pose);
     this.group.updateMatrixWorld(true);
     this.counted.updateMatrixWorld(true);

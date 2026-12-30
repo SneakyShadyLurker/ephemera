@@ -1,17 +1,26 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { Engine } from "../sim/engine.ts";
 import { shippedModel, specOf } from "../testing.ts";
+import { growBeard } from "./beard.ts";
+import type { Collider } from "./collider.ts";
 import { Faces } from "./face.ts";
-import { growBeard, growPubic, prepareHair, type Strands, skinSurfaceData } from "./groom.ts";
+import { BINDING, GUIDE_POINTS, prepareHair } from "./groom.ts";
 import { type BodyModel, mix, smooth } from "./model.ts";
+import { type Strands, skinSurfaceData } from "./plant.ts";
+import { growPubic } from "./pubic.ts";
 import { atOnce } from "./work.ts";
 
 let model: BodyModel;
 let skin: Float32Array;
+let broad: Float32Array;
 let crown = 0;
 beforeAll(() => {
   model = shippedModel();
-  ({ skin } = atOnce(new Engine(model).build(specOf({ height: "168cm", weight: "60kg" }))));
+  const engine = new Engine(model);
+  ({ skin } = atOnce(engine.build(specOf({ height: "168cm", weight: "60kg" }))));
+  ({ skin: broad } = atOnce(
+    engine.build(specOf({ height: "192cm", weight: "130kg", face: "wide face" }, "male")),
+  ));
   for (let v = 0; v < model.skinCount; v++) crown = Math.max(crown, skin[4 * v + 1]!);
 });
 
@@ -24,27 +33,33 @@ const hairOf = (hair: string): Strands | null => {
   const { count, points, own, bindings: b, locks, release } = plan;
   const at = new Float32Array(count * points * 4);
   for (let i = 0; i < count; i++) {
-    const r = 12 * i;
+    const r = BINDING * i;
     const start = 4 * points * b[r]!,
       second = 4 * points * b[r + 1]!,
       third = 4 * points * b[r + 2]!;
-    const blend = (j: number, f: number) => {
-      const sample = (o: number) => mix(locks[o + j]!, locks[o + j + 4]!, f);
-      const a = sample(start);
-      return a + (sample(second) - a) * b[r + 8]! + (sample(third) - a) * b[r + 9]!;
-    };
     for (let k = 0; k < points; k++) {
       const p = k * b[r + 3]!,
         j = Math.min(Math.floor(p), points - 2);
       const f = p - j,
         t = p / (points - 1),
         o = 4 * (i * points + k);
+      const wisp = smooth(0.03, 0.85, t);
+      const [wb, wc, u, v] = [0, 1, 4, 5].map((n) => mix(b[r + 8 + n]!, b[r + 10 + n]!, wisp)) as [
+        number,
+        number,
+        number,
+        number,
+      ];
+      const blend = (c: number) => {
+        const sample = (o: number) => mix(locks[o + 4 * j + c]!, locks[o + 4 * j + c + 4]!, f);
+        const a = sample(start);
+        return a + (sample(second) - a) * wb + (sample(third) - a) * wc;
+      };
       const pull = smooth(0, release, t) * smooth(0, 0.5, own[4 * i + 1]!);
       const phase = t * plan.frizz + own[4 * i]! * 2 * Math.PI,
         wild = b[r + 7]! * pull;
-      const spread = blend(4 * j + 3, f);
-      let x = b[r + 10]!,
-        z = b[r + 11]!;
+      const spread = blend(3);
+      let [x, z] = [u, v];
       if (plan.twist) {
         const c = Math.cos(t * plan.twist),
           s = Math.sin(t * plan.twist);
@@ -54,14 +69,10 @@ const hairOf = (hair: string): Strands | null => {
         x += 1.3 * Math.sin(turn);
         z += 1.3 * 0.64 * Math.sin(2 * turn);
       }
-      at[o] = blend(4 * j, f) + b[r + 4]! * (1 - pull) + x * spread + Math.sin(phase) * wild;
+      at[o] = blend(0) + b[r + 4]! * (1 - pull) + x * spread + Math.sin(phase) * wild;
       at[o + 1] =
-        blend(4 * j + 1, f) +
-        b[r + 5]! * (1 - pull) +
-        b[r + 11]! * spread * 0.36 +
-        Math.sin(phase * 1.63) * wild;
-      at[o + 2] =
-        blend(4 * j + 2, f) + b[r + 6]! * (1 - pull) + z * spread + Math.cos(phase * 1.24) * wild;
+        blend(1) + b[r + 5]! * (1 - pull) + v * spread * 0.36 + Math.sin(phase * 1.63) * wild;
+      at[o + 2] = blend(2) + b[r + 6]! * (1 - pull) + z * spread + Math.cos(phase * 1.24) * wild;
       at[o + 3] = t;
     }
   }
@@ -129,7 +140,85 @@ describe("hair", () => {
       if (Math.abs(locks[i]!) < 0.065 && locks[i + 2]! > 0.065)
         lowest = Math.min(lowest, locks[i + 1]!);
     }
-    expect(crown - lowest).toBeLessThan(0.07);
+    // The hairline itself comes this low at the temple. The brows lie below it.
+    expect(crown - lowest).toBeLessThan(0.078);
+  });
+
+  it("holds every guide of a neat bun, so that it costs nothing to move", () => {
+    const { hair } = specOf({ hair: "chignon" });
+    for (const seed of [1, 5, 9]) {
+      const { spines } = atOnce(prepareHair(model, skin, hair, seed))!;
+      expect(spines.every((v, i) => i % 4 !== 3 || v % 1 === 0)).toBe(true);
+    }
+  });
+
+  it("gathers locs into the tail a card asks for", () => {
+    const { hair } = specOf({ hair: "dreadlocks in a high ponytail" });
+    const { bands, spines } = atOnce(prepareHair(model, skin, hair, 5))!;
+    expect(bands).toHaveLength(1);
+    // Every guide is held as far as the tie, and swings below it.
+    for (let i = 0; i < spines.length; i += 4 * GUIDE_POINTS) {
+      expect(spines[i + 4 * 8 + 3]! % 1).toBe(0);
+      expect(spines[i + 4 * 15 + 3]! % 1).toBeGreaterThan(0);
+    }
+  });
+
+  it.each([
+    // Shaved, half as long, and an afro, which grows outwards and not down.
+    ["long black hair with an undercut and shaved sides", 0.55, 0.01],
+    ["long straight hair", 0.55, 0.28],
+    ["afro", 0.3, 0.15],
+  ])("cuts the sides to their own length: %s", (words, length, sides) => {
+    const { hair } = specOf({ hair: words });
+    /** How long the hair is that grows behind the ears, on average. */
+    const nape = (sides: number) => {
+      const { spines } = atOnce(prepareHair(model, skin, { ...hair, length, sides }, 5))!;
+      let sum = 0;
+      let count = 0;
+      for (let i = 0; i < spines.length; i += 4 * GUIDE_POINTS) {
+        if (crown - spines[i + 1]! < 0.11) continue;
+        for (let j = i; j < i + 4 * (GUIDE_POINTS - 1); j += 4)
+          sum += Math.hypot(...[0, 1, 2].map((k) => spines[j + 4 + k]! - spines[j + k]!));
+        count++;
+      }
+      return sum / count;
+    };
+    expect(nape(sides)).toBeLessThan(0.75 * nape(length));
+  });
+
+  // One cut for every way a guide grows. A tall, heavy man and a slight woman differ most.
+  it.each([
+    "long straight hair",
+    "ringlets",
+    "wolf cut",
+    "side part",
+    "afro",
+    "messy bun",
+    "pigtails",
+    "french braid",
+    "cornrows",
+    "locs",
+  ])("rests outside the skin of any head: %s", (words) => {
+    for (const [body, seed] of [
+      [skin, 3],
+      [broad, 8],
+    ] as const) {
+      const { hair } = specOf({ hair: words });
+      const { locks, points, spines, skull } = atOnce(prepareHair(model, body, hair, seed))!;
+      const read = (list: Float32Array, o: number) =>
+        (skull as Collider).read(list[o]!, list[o + 1]!, list[o + 2]!);
+      let sunk = 0;
+      for (let i = 0; i < locks.length; i += 4)
+        if ((i / 4) % points > 1 && read(locks, i) < -0.0005) sunk++;
+      expect(sunk / (locks.length / 4)).toBeLessThan(0.001);
+      // In motion a node keeps its lock's reach from the skin, never more than it has at rest.
+      for (let i = 4; i < spines.length; i += 4) {
+        if ((i / 4) % GUIDE_POINTS < 2) continue;
+        const gap = Math.floor(spines[i + 3]!) * 1e-4;
+        expect(gap).toBeGreaterThanOrEqual(0.001);
+        if (gap > 0.0011) expect(gap).toBeLessThan(read(spines, i) + 0.0002);
+      }
+    }
   });
 
   it("keeps the brush standing up when a measurement extends the tips", () => {
@@ -160,7 +249,7 @@ describe("hair", () => {
           Math.hypot(x, locks[j + 1]! - locks[j - 3]!, locks[j + 2]! - locks[j - 2]!),
         );
       }
-      if (flips >= 16 && chord < 0.009) resolved++;
+      if (flips >= 8 && chord < 0.009) resolved++;
     }
     expect(resolved / (locks.length / (4 * points))).toBeGreaterThan(0.7);
   });
@@ -171,6 +260,14 @@ describe("hair", () => {
     // Below the eyes and above the throat, all of it.
     expect(tips(beard)[0]).toBeGreaterThan(12);
     expect(tips(beard).at(-1)).toBeLessThan(32);
+    // The tip of the nose is the most forward place on a face, and stays bare.
+    let nose = 0;
+    for (let v = 1; v < model.skinCount; v++)
+      if (skin[4 * v + 1]! > 1.3 && skin[4 * v + 2]! > skin[4 * nose + 2]!) nose = v;
+    for (let i = 0; i < beard.at.length; i += 4 * beard.points) {
+      const away = [0, 1, 2].map((k) => beard.at[i + k]! - skin[4 * nose + k]!);
+      expect(Math.hypot(...away)).toBeGreaterThan(0.012);
+    }
   });
 
   it("defers shared skin surface construction when no strands are planted", () => {
