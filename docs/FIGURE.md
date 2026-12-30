@@ -1006,13 +1006,17 @@ most of the work is in not shading what nobody sees:
   Both paths decode them before interpolation. Total displacement retains
   full precision in `traits.y`.
   The body shadow caster samples the moving, displaced skin at base
-  vertices and adds level-one samples around both pairs of folds. Shared
-  edge midpoints close each refinement boundary. Attached anatomy and
-  long hair strands use stride-2 decimation.
+  vertices. It halves the edge spacing at chest and seat folds and fine
+  facial features, and quarters it at the front of the hips and the navel.
+  Both sides of an edge use the same samples. This keeps the mesh closed
+  and lets light reach the bottom of narrow creases. Attached anatomy
+  and long hair strands use stride-2 decimation.
 - **Indirect light.** Short rays against the visible depth buffer add contact
   shadows, ambient occlusion and diffuse colour bounce (`render/transport.ts`).
-  They run at half width and height. A depth-aware filter reconstructs their
-  contribution before it reaches the full-resolution image.
+  They run at half width and height. The figure and furnishings sample four
+  directions in opposing pairs for occlusion and bounce, the flat floor one.
+  A depth-aware quadratic spline weights nearby samples for each
+  full-resolution pixel.
   In a fold, the opposite surface may be hidden from the camera.
   `render/folds.ts` estimates its share of blocked sky with
   [oriented surface discs](https://developer.nvidia.com/gpugems/gpugems2/part-ii-shading-lighting-and-shadows/chapter-14-dynamic-ambient-occlusion-and).

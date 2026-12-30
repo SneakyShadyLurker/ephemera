@@ -502,6 +502,34 @@ beforeAll(() => {
 });
 
 describe("high-poly intimate anatomy meshes", () => {
+  it("keeps the shadow mesh closed and follows the hip creases within half a millimetre", () => {
+    const { coarseIndex: index, finalCount } = topology;
+    const unmatched = new Set<number>();
+    // At full depth the crease runs from (24, 768) towards (118, 923)
+    // in template mm. A straight edge across it can block light that
+    // should reach the bottom, even if both endpoints lie on the skin.
+    const across = (p: number) =>
+      Math.abs(refinedTemplate[p]!) * 1000 -
+      24 -
+      ((refinedTemplate[p + 1]! * 1000 - 768) * 94) / 155;
+    const depth = (x: number) => 2.8 * Math.exp(-((x / 8.5) ** 2));
+    let worst = 0;
+    for (let k = 0; k < index.length; k++) {
+      const a = index[k]!;
+      const b = index[k % 3 === 2 ? k - 2 : k + 1]!;
+      if (!unmatched.delete(b * finalCount + a)) unmatched.add(a * finalCount + b);
+      const y = (refinedTemplate[3 * a + 1]! + refinedTemplate[3 * b + 1]!) / 2;
+      if (y < 0.79 || y > 0.88) continue;
+      if (Math.min(refinedTemplate[3 * a + 2]!, refinedTemplate[3 * b + 2]!) < 0.095) continue;
+      const left = across(3 * a);
+      const right = across(3 * b);
+      worst = Math.max(worst, depth((left + right) / 2) - (depth(left) + depth(right)) / 2);
+    }
+    expect(unmatched.size).toBe(0);
+    expect(worst).toBeGreaterThan(0);
+    expect(worst).toBeLessThan(0.5);
+  });
+
   it.each([
     ["lower folds", 90, 145, 32, 1600, "relaxed pendulous breasts", "square butt"],
     ["lower folds", 28, 168, 60, 10_000, "bell-shaped breasts", "round butt"],

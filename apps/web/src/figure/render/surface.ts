@@ -93,9 +93,9 @@ function refine(
   })().compute(by.count);
 }
 
-function mesh(count: number, indices: Uint32Array): THREE.BufferGeometry {
+function mesh(position: THREE.BufferAttribute, indices: Uint32Array): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * count), 3));
+  geometry.setAttribute("position", position);
   geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 3);
   return geometry;
@@ -187,7 +187,7 @@ export function* buildMeshTopology(
 
   if (template !== undefined) {
     const t1 = applyLevel3(one, template);
-    coarseIndex = shadowTriangles(one.quads, t1);
+    coarseIndex = shadowTriangles(one.quads, two.quads, t1);
     yield;
     const t2 = applyLevel3(two, t1);
     yield;
@@ -279,18 +279,41 @@ export function* buildMeshTopology(
   return { baseCount: count, one, extra, finalCount, near, fineIndex, coarseIndex };
 }
 
-/** Use the actual displaced silhouette for the light. Split a shared edge
- * by its midpoint alone, so the coarse mesh closes around each fine patch. */
-function shadowTriangles(children: Uint32Array, rest: Float32Array): Uint32Array<ArrayBuffer> {
+/** A chord across a narrow hollow can sit above the lit skin by more than
+ * the shadow bias. Sample the displaced surface at quarter edges there. */
+function shadowLevel(x: number, y: number, z: number): number {
+  const across = Math.abs(x);
+  if (z > 0.02 && y > 0.72 && y < 0.96 && across < 0.15) return 2;
+  if (z > 0.08 && Math.abs(y - 1.0165) < 0.043 && across < 0.04) return 2;
+  return foldPatch(x, y, z) || facialLevel(x, y, z) > 2 ? 1 : 0;
+}
+
+/** Both faces choose the same divisions from their shared edge midpoint.
+ * The vertex IDs survive all later refinement, embossing and motion. */
+function shadowTriangles(
+  children: Uint32Array,
+  grandchildren: Uint32Array,
+  rest: Float32Array,
+): Uint32Array<ArrayBuffer> {
   const tris: number[] = [];
-  const split = (mid: number) => {
-    const p = 3 * mid;
-    return foldPatch(rest[p]!, rest[p + 1]!, rest[p + 2]!);
-  };
   for (let q = 0; q < children.length; q += 16) {
     const centre = children[q + 2]!;
     let mask = 0;
-    for (let j = 0; j < 4; j++) if (split(children[q + 4 * j + 1]!)) mask |= 1 << j;
+    let quarters = 0;
+    for (let j = 0; j < 4; j++) {
+      const p = 3 * children[q + 4 * j + 1]!;
+      const level = shadowLevel(rest[p]!, rest[p + 1]!, rest[p + 2]!);
+      if (level > 0) mask |= 1 << j;
+      if (level === 2) quarters |= 1 << j;
+    }
+    if (quarters === 15) {
+      for (let k = 4 * q; k < 4 * q + 64; k += 4) {
+        const a = grandchildren[k]!,
+          c = grandchildren[k + 2]!;
+        tris.push(a, grandchildren[k + 1]!, c, a, c, grandchildren[k + 3]!);
+      }
+      continue;
+    }
     if (!mask) {
       tris.push(
         children[q]!,
@@ -306,7 +329,12 @@ function shadowTriangles(children: Uint32Array, rest: Float32Array): Uint32Array
       const a = children[q + 4 * j]!,
         b = children[q + 4 * ((j + 1) % 4)]!;
       const mid = children[q + 4 * j + 1]!;
-      if (mask & (1 << j)) tris.push(a, mid, centre, mid, b, centre);
+      if (quarters & (1 << j)) {
+        // The first grandchild at each end holds the midpoint of its half edge.
+        const first = grandchildren[4 * q + 16 * j + 1]!;
+        const last = grandchildren[4 * q + 16 * ((j + 1) % 4) + 3]!;
+        tris.push(a, first, centre, first, mid, centre, mid, last, centre, last, b, centre);
+      } else if (mask & (1 << j)) tris.push(a, mid, centre, mid, b, centre);
       else tris.push(a, b, centre);
     }
   }
@@ -342,8 +370,11 @@ export class Weave {
   private constructor(topology: WeaveTopology, renderer: THREE.WebGPURenderer) {
     const { one, extra, finalCount, near, fineIndex, coarseIndex } = topology;
     this.count = finalCount;
-    this.fine = mesh(finalCount, fineIndex);
-    this.caster = mesh(one.count, coarseIndex);
+    // Both draws fetch live positions by vertex ID. The template already
+    // spans every ID, so neither geometry needs a placeholder buffer.
+    this.rest = blank(renderer, finalCount);
+    this.fine = mesh(this.rest, fineIndex);
+    this.caster = mesh(this.rest, coarseIndex);
     this.levels = [one, ...extra].map(matrix);
     this.tris = new THREE.StorageBufferAttribute(fineIndex, 1);
     this.from = storage(new THREE.StorageBufferAttribute(near.offset, 1), "uint").toReadOnly();
@@ -353,7 +384,6 @@ export class Weave {
     this.scratch = blank(renderer, this.levels[this.levels.length - 2]!.count);
     this.smoothOrStrain = blank(renderer, finalCount);
     this.strainDir = blank(renderer, finalCount);
-    this.rest = blank(renderer, finalCount);
     this.restNormal = blank(renderer, finalCount);
     this.paint = blank(renderer, finalCount);
     this.finger = blank(renderer, finalCount);
