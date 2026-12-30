@@ -58,6 +58,13 @@ import {
   TAG_TRUNK_LATERAL,
   unskinStandingPoints,
 } from "../sim/dynamic.ts";
+import {
+  NIPPLE_MAX_BEND_RATIO,
+  NIPPLE_MAX_BULGE,
+  NIPPLE_MAX_COMPRESS,
+  NIPPLE_SUBSTEPS,
+  type NipplePhysicsParams,
+} from "../sim/nipple.ts";
 import { HAND_FLOATS, PALM_DAMPING, PALM_FLOATS, Palms } from "../sim/palm.ts";
 import { PelvicFrame, pelvicAnchors } from "../sim/pelvic.ts";
 import { COMPRESSION_START, GRAVITY, RECRUITMENT } from "../sim/tissue.ts";
@@ -158,13 +165,26 @@ const OFF_FIELD0 = 210;
 const OFF_FIELD1 = 211;
 const OFF_PALMS = 212;
 const OFF_PREV_CONTACT = OFF_PALMS + (2 * PALM_FLOATS) / 4;
-const FRAME_VEC4_COUNT = OFF_PREV_CONTACT + OFF_TIME - OFF_SPINE3_TO_STAND;
+const OFF_NIPPLE_PHYS = OFF_PREV_CONTACT + OFF_TIME - OFF_SPINE3_TO_STAND;
+const FRAME_VEC4_COUNT = OFF_NIPPLE_PHYS + 4;
 
-/** Both sides, then the same two matrices from the previous displayed pose, in one binding. */
+/**
+ * Packed per-side nipple transforms + viscoelastic deformation state in one binding
+ * (`32 vec4s`: left curr `0..7`, right curr `8..15`, left prev `16..23`, right prev `24..31`).
+ */
 export function identityNippleXform(): THREE.StorageBufferAttribute {
-  const arr = new Float32Array(4 * 16);
-  for (let base = 0; base < arr.length; base += 16) {
-    arr[base] = arr[base + 5] = arr[base + 10] = arr[base + 15] = 1;
+  const arr = new Float32Array(32 * 4);
+  for (let side = 0; side < 4; side++) {
+    const b = side * 32;
+    // Slots 0..3: identity affine cols + (bendU=0, bendV=0, compressN=0, bulgeR=1)
+    arr[b] = 1;
+    arr[b + 5] = 1;
+    arr[b + 10] = 1;
+    arr[b + 15] = 1;
+    // Slots 4..7: pRoot=(0,0,0), cushionN=0; uAxis=(1,0,0), invH=0; vAxis=(0,1,0); nAxis=(0,0,1)
+    arr[b + 20] = 1;
+    arr[b + 25] = 1;
+    arr[b + 30] = 1;
   }
   return new THREE.StorageBufferAttribute(arr, 4);
 }
@@ -680,7 +700,7 @@ const tslPushCapsule = (p: N, a: N, b: N, radius: N): N => {
  * frame's compute graph in one batched `renderer.compute([...])` call.
  */
 export class GpuDynamics {
-  /** Live GPU-computed 4×4 delta matrices (`vec4[8]`, 0..3 left, 4..7 right) anchoring 3D nipples flush on XPBD breast skin. */
+  /** Live GPU-computed 4×4 delta matrices + viscoelastic deformation state (`vec4[32]`, 0..7 left, 8..15 right, 16..31 prev). */
   readonly nippleXform: THREE.StorageBufferAttribute;
   private readonly rig: DynamicRigData;
   private readonly frameArr: Float32Array<ArrayBuffer>;
@@ -713,6 +733,7 @@ export class GpuDynamics {
   private readonly dispBAttr: THREE.StorageBufferAttribute;
   private readonly nippleStencilAttr: THREE.StorageBufferAttribute;
   private readonly nippleRefAttr: THREE.StorageBufferAttribute;
+  private readonly nippleStateAttr: THREE.StorageBufferAttribute;
   private readonly activeAttr: THREE.StorageBufferAttribute;
   private readonly held: readonly THREE.StorageBufferAttribute[];
 
@@ -746,6 +767,7 @@ export class GpuDynamics {
     drive: FacialDrive,
     closure: Float32Array,
     areolaLift: N,
+    nippleMuscleLifts: readonly [number, number] = [0, 0],
   ) {
     this.rig = rig;
     const { model, colored } = topology;
@@ -840,21 +862,29 @@ export class GpuDynamics {
       }
     }
 
-    // Each side carries its own sparse L2/L4 attachment, including the inverse
-    // of the frame evaluated from those same control weights at rest.
+    // Each side carries its own sparse L2/L4/L5 attachment, the inverse of the
+    // standing frame, and standing gravity projection for delta-gravity cantilever physics.
     const nippleStencil = new Float32Array(
       nippleAnchors[0].stencil.length + nippleAnchors[1].stencil.length,
     );
-    const nippleRefData = new Float32Array(40);
+    const nippleRefData = new Float32Array(48);
     let at = 0;
     for (let side = 0; side < 2; side++) {
       const { stencil } = nippleAnchors[side]!;
-      const base = 20 * side;
+      const standFrame = attachmentFrame(standBare4, stencil);
+      const base = 24 * side;
       nippleRefData[base] = at / 4;
       nippleStencil.set(stencil, at);
       at += stencil.length;
       nippleRefData[base + 1] = at / 4;
-      nippleRefData.set(invertRigidMat4(attachmentFrame(standBare4, stencil), 0), base + 4);
+      // Standing gravity (0, -GRAVITY, 0) projected onto standing (U, V, N) columns.
+      nippleRefData[base + 2] = -GRAVITY * standFrame[1]!;
+      nippleRefData[base + 3] = -GRAVITY * standFrame[5]!;
+      nippleRefData.set(invertRigidMat4(standFrame, 0), base + 4);
+      nippleRefData[base + 20] = -GRAVITY * standFrame[9]!;
+      nippleRefData[base + 21] = side === 0 ? 1 : -1;
+      nippleRefData[base + 22] = rig.trunkField?.sternumZ ?? 0;
+      nippleRefData[base + 23] = nippleMuscleLifts[side]!;
     }
 
     const pack3to4 = (src: Float32Array, count: number): Float32Array<ArrayBuffer> => {
@@ -987,6 +1017,7 @@ export class GpuDynamics {
     this.dispBAttr = new THREE.StorageBufferAttribute(new Float32Array(4 * skinCount), 4);
     this.nippleStencilAttr = new THREE.StorageBufferAttribute(nippleStencil, 4);
     this.nippleRefAttr = new THREE.StorageBufferAttribute(nippleRefData, 4);
+    this.nippleStateAttr = new THREE.StorageBufferAttribute(new Float32Array(14 * 4), 4);
     this.nippleXform = identityNippleXform();
 
     const anchors = hasPelvicTissue
@@ -1048,6 +1079,7 @@ export class GpuDynamics {
       this.dispBAttr,
       this.nippleStencilAttr,
       this.nippleRefAttr,
+      this.nippleStateAttr,
       this.nippleXform,
       this.activeAttr,
     ];
@@ -1122,6 +1154,7 @@ export class GpuDynamics {
     const targetSkinRO = storage(targetSkin, "vec4").toReadOnly();
     const targetStrainRW = storage(targetStrain, "vec4");
     const targetStrainDirRW = storage(targetStrainDir, "vec4");
+    const nippleStateRW = storage(this.nippleStateAttr, "vec4");
     const nippleXformRW = storage(this.nippleXform, "vec4");
 
     const baseU = uint(baseNodes);
@@ -3434,11 +3467,15 @@ export class GpuDynamics {
       return undefined;
     })().compute(skinCount, DYN_WG) as unknown as THREE.ComputeNode;
 
-    // 9. Derive exact live 4×4 delta matrix `T_live * T_stand⁻¹` for both 3D nipples from deformed breast skin (4 buffers).
+    // 9. Derive exact live 4×4 delta matrix + viscoelastic nipple-areola tissue physics (6 buffers <= 8 limit).
+    // Mirrors `sim/nipple.ts` 1:1: gravity/inertial cantilever bend, firmness-driven axial resistance,
+    // subareolar cushion compliance, Poisson radial bulge, and Coulomb sliding friction against palms,
+    // upper-arm/thigh capsules, opposing breast medial contact plane, and floor.
     const nippleFramePass = Fn(() => {
       const side = instanceIndex;
-      const refBase = side.mul(uint(5));
+      const refBase = side.mul(uint(6));
       const range = nippleRefRO.element(refBase).toVar();
+      const extra = nippleRefRO.element(refBase.add(uint(5))).toVar();
       const start = uint(range.x).toVar();
       const origin = targetSkinRO.element(uint(nippleStencilRO.element(start).x)).xyz.toVar();
       const P = vec3(0).toVar();
@@ -3456,44 +3493,553 @@ export class GpuDynamics {
       const Nv = normalize(cross(u1, u2).add(vec3(0, 0, 1e-16))).toVar();
       const e2 = cross(Nv, e1).toVar();
 
-      // The live vectors are images of *unit* reference tangents. Carry
-      // their stretch and shear into the attachment, limiting distortion
-      // at a crease. Preserve local volume by the reciprocal area change,
-      // pivoted at the centre of the displaced areola.
-      let U = e1,
-        V = e2,
-        W = Nv;
+      // Carry local skin stretch/shear into the attachment while preserving volume.
+      const U = e1.toVar();
+      const V = e2.toVar();
+      const W = Nv.toVar();
+      const liveSx = float(1).toVar();
+      const liveSy = float(1).toVar();
+      const liveShear = float(0).toVar();
+      const liveSz = float(1).toVar();
       if (rig.trunkField) {
         const sx = clamp(dot(u1, e1), 0.8, 1.25).toVar();
         const sy = clamp(dot(u2, e2), 0.8, 1.25).toVar();
         const shear = clamp(dot(u2, e1), -0.22, 0.22).toVar();
         const sz = float(1).div(sx.mul(sy)).toVar();
-        U = e1.mul(sx).toVar();
-        V = e2.mul(sy).add(e1.mul(shear)).toVar();
-        W = Nv.mul(sz).toVar();
+        liveSx.assign(sx);
+        liveSy.assign(sy);
+        liveShear.assign(shear);
+        liveSz.assign(sz);
+        U.assign(e1.mul(sx));
+        V.assign(e2.mul(sy).add(e1.mul(shear)));
+        W.assign(Nv.mul(sz));
         P.addAssign(Nv.mul(sz.oneMinus()).mul(areolaLift));
       }
-      const outBase = side.mul(uint(4));
-      for (let col = 0; col < 4; col++) {
-        const b = nippleRefRO.element(refBase.add(uint(1 + col)));
-        const outCol = U.mul(b.x).add(V.mul(b.y)).add(W.mul(b.z)).add(P.mul(b.w));
-        const i = outBase.add(uint(col));
-        nippleXformRW
-          .element(i.add(uint(this.nippleXform.count / 2)))
-          .assign(nippleXformRW.element(i));
-        nippleXformRW.element(i).assign(vec4(outCol, col === 3 ? 1 : 0));
+
+      // Live world position of the papilla root on the displaced areola surface.
+      const pRoot = P.add(W.mul(areolaLift.add(extra.w))).toVar();
+      const stBase = side.mul(uint(7));
+      const prevRoot4 = nippleStateRW.element(stBase).toVar();
+      const prevVel4 = nippleStateRW.element(stBase.add(uint(1))).toVar();
+      const def4 = nippleStateRW.element(stBase.add(uint(2))).toVar();
+      const defVel4 = nippleStateRW.element(stBase.add(uint(3))).toVar();
+      const prevE1_4 = nippleStateRW.element(stBase.add(uint(4))).toVar();
+      const prevNv_4 = nippleStateRW.element(stBase.add(uint(5))).toVar();
+      const prevStrain4 = nippleStateRW.element(stBase.add(uint(6))).toVar();
+
+      const pOff = uint(OFF_NIPPLE_PHYS).add(side.mul(uint(2)));
+      const pA = frameRO.element(pOff).toVar(); // (height, radius, omegaFlex, omegaAxial)
+      const pB = frameRO.element(pOff.add(uint(1))).toVar(); // (zeta, inertiaGain, cushionGain, effectiveFirmness)
+      const height = max(float(0.0005), pA.x.mul(liveSz)).toVar();
+      const radius = max(float(0.0022), pA.y).toVar();
+      const omegaFlex = max(float(12), pA.z).toVar();
+      const omegaAxial = max(float(16), pA.w).toVar();
+      const zeta = clamp(pB.x, 0.45, 0.92).toVar();
+      const inertiaGain = pB.y.toVar();
+      const cushionGain = pB.z.toVar();
+
+      const isRebase = frameRO
+        .element(OFF_SUBSTEP)
+        .y.lessThan(0.5)
+        .or(prevRoot4.w.lessThan(0.5))
+        .toVar();
+      const isLive = frameRO
+        .element(OFF_SUBSTEP)
+        .y.greaterThanEqual(0.5)
+        .and(prevRoot4.w.greaterThanEqual(0.5))
+        .toVar();
+      const writeXform = frameRO.element(OFF_SUBSTEP).z.greaterThan(0.5).or(isRebase).toVar();
+      const bendU = def4.x.toVar();
+      const bendV = def4.y.toVar();
+      const compressN = def4.z.toVar();
+      const cushionN = def4.w.toVar();
+      const velBendU = defVel4.x.toVar();
+      const velBendV = defVel4.y.toVar();
+      const velCompN = defVel4.z.toVar();
+      const velCushN = defVel4.w.toVar();
+
+      const prevRootPos = isRebase.select(pRoot, prevRoot4.xyz).toVar();
+      const prevE1 = isRebase.select(e1, prevE1_4.xyz).toVar();
+      const prevNv = isRebase.select(Nv, prevNv_4.xyz).toVar();
+      const prevE2 = cross(prevNv, prevE1).toVar();
+      const prevSx = isRebase.select(liveSx, prevStrain4.x).toVar();
+      const prevSy = isRebase.select(liveSy, prevStrain4.y).toVar();
+      const prevShear = isRebase.select(liveShear, prevStrain4.z).toVar();
+      const prevSz = isRebase.select(liveSz, prevStrain4.w).toVar();
+      const invDt = clamp(frameRO.element(OFF_TIME).w, 30, 240).toVar();
+      const dt = float(1).div(invDt).toVar();
+      const vRoot = vec3(0).toVar();
+      const aRoot = vec3(0).toVar();
+      const fU = float(0).toVar();
+      const fV = float(0).toVar();
+      const fN = float(0).toVar();
+
+      const medPlane = targetSkinRO.element(uint(skinCount)).toVar();
+      const currFwd0 = frameRO.element(OFF_STAND_TO_SPINE3 + 2).xyz;
+      const currSlope = rig.female ? dot(medPlane.xyz, currFwd0).negate().toVar() : float(0);
+      const prevSlope = isRebase.select(currSlope, prevE1_4.w).toVar();
+
+      If(isRebase, () => {
+        bendU.assign(0);
+        bendV.assign(0);
+        compressN.assign(0);
+        cushionN.assign(0);
+        velBendU.assign(0);
+        velBendV.assign(0);
+        velCompN.assign(0);
+        velCushN.assign(0);
+        nippleStateRW.element(stBase).assign(vec4(pRoot, 1));
+        nippleStateRW.element(stBase.add(uint(1))).assign(vec4(0));
+      }).Else(() => {
+        vRoot.assign(clamp(pRoot.sub(prevRootPos).mul(invDt), vec3(-4), vec3(4)));
+        aRoot.assign(clamp(vRoot.sub(prevVel4.xyz).mul(invDt), vec3(-45), vec3(45)));
+        nippleStateRW.element(stBase).assign(vec4(pRoot, 1));
+        nippleStateRW.element(stBase.add(uint(1))).assign(vec4(vRoot, 0));
+
+        // Delta gravity relative to standing equilibrium + live root inertial acceleration.
+        const dgU = float(-GRAVITY).mul(e1.y).sub(range.z);
+        const dgV = float(-GRAVITY).mul(e2.y).sub(range.w);
+        const dgN = float(-GRAVITY).mul(Nv.y).sub(extra.x);
+        fU.assign(dgU.sub(dot(aRoot, e1)).mul(inertiaGain));
+        fV.assign(dgV.sub(dot(aRoot, e2)).mul(inertiaGain));
+        fN.assign(dgN.sub(dot(aRoot, Nv)).mul(cushionGain));
+      });
+      nippleStateRW.element(stBase.add(uint(4))).assign(vec4(e1, currSlope));
+      nippleStateRW.element(stBase.add(uint(5))).assign(vec4(Nv, 0));
+      nippleStateRW.element(stBase.add(uint(6))).assign(vec4(liveSx, liveSy, liveShear, liveSz));
+
+      const subDt = dt.div(float(NIPPLE_SUBSTEPS)).toVar();
+      const kFlex = omegaFlex.mul(omegaFlex).toVar();
+      const cFlex = zeta.mul(omegaFlex).mul(2).toVar();
+      const kAxial = omegaAxial.mul(omegaAxial).toVar();
+      const denomAxial = float(1)
+        .add(min(float(0.95), zeta.add(0.08)).mul(omegaAxial).mul(subDt).mul(2))
+        .add(kAxial.mul(subDt).mul(subDt))
+        .toVar();
+      const omegaCush = max(float(16), omegaAxial.mul(0.62)).toVar();
+      const kCush = omegaCush.mul(omegaCush).toVar();
+      const denomCush = float(1)
+        .add(omegaCush.mul(subDt).mul(1.36))
+        .add(kCush.mul(subDt).mul(subDt))
+        .toVar();
+      const compliance = clamp(float(2600).div(kAxial.add(2600)), 0.12, 0.88).toVar();
+      const flexCompliance = clamp(float(2200).div(kFlex.add(2200)), 0.14, 0.88).toVar();
+      const sideSign = extra.y;
+
+      const applyContact = (
+        cNorm: N,
+        depth: N,
+        obsVel: N,
+        sU: N,
+        sV: N,
+        sN: N,
+        vTipFrame: N,
+        subH: N,
+      ) => {
+        If(depth.greaterThan(0), () => {
+          const clampedD = min(depth, float(0.012)).toVar();
+          const push = clampedD.mul(compliance).toVar();
+          const latPush = clampedD.mul(flexCompliance).toVar();
+          const cnU = dot(cNorm, sU);
+          const cnV = dot(cNorm, sV);
+          const cnN = dot(cNorm, sN).toVar();
+          If(cnN.lessThan(-0.05), () => {
+            const effH = max(float(0.0005), subH).toVar();
+            const axialPen = cnN.negate().mul(clampedD).toVar();
+            const cushResolved = float(0).toVar();
+            If(cushionGain.greaterThan(0.02), () => {
+              const cushFrac = clamp(cushionGain.mul(compliance).mul(0.32), 0, 0.34);
+              const estComp = min(
+                float(NIPPLE_MAX_COMPRESS),
+                compressN.add(axialPen.mul(float(1).sub(cushFrac)).div(effH)),
+              );
+              const sAxEst = max(float(0.45), float(1).sub(estComp));
+              const maxSink = sAxEst.mul(effH).mul(0.22);
+              const nextCush = clamp(
+                cushionN.sub(axialPen.mul(cushFrac)),
+                maxSink.negate(),
+                effH.mul(0.22),
+              ).toVar();
+              cushResolved.assign(max(float(0), cushionN.sub(nextCush)));
+              cushionN.assign(nextCush);
+            });
+            const remAxial = max(float(0), axialPen.sub(cushResolved)).toVar();
+            const prevComp = compressN.toVar();
+            const nextComp = clamp(
+              prevComp.add(remAxial.div(effH)),
+              0,
+              NIPPLE_MAX_COMPRESS,
+            ).toVar();
+            const compAbsorbed = max(float(0), nextComp.sub(prevComp)).mul(effH);
+            compressN.assign(nextComp);
+            If(cushionGain.greaterThan(0.02), () => {
+              const finalMaxSink = max(float(0.45), float(1).sub(compressN)).mul(effH).mul(0.22);
+              const leftoverAxial = max(float(0), remAxial.sub(compAbsorbed));
+              const clampedCush = clamp(
+                cushionN.sub(leftoverAxial),
+                finalMaxSink.negate(),
+                effH.mul(0.22),
+              ).toVar();
+              const giveback = max(float(0), clampedCush.sub(cushionN));
+              cushionN.assign(clampedCush);
+              compressN.assign(clamp(compressN.add(giveback.div(effH)), 0, NIPPLE_MAX_COMPRESS));
+            });
+            velCompN.assign(max(float(0), velCompN));
+            velCushN.assign(min(float(0), velCushN));
+          });
+          bendU.addAssign(cnU.mul(latPush));
+          bendV.addAssign(cnV.mul(latPush));
+          // Remove inward cantilever velocity into the contact surface (matching normal non-penetration).
+          const cnLat2 = cnU.mul(cnU).add(cnV.mul(cnV)).toVar();
+          If(cnLat2.greaterThan(1e-6), () => {
+            const vnBend = velBendU.mul(cnU).add(velBendV.mul(cnV)).toVar();
+            If(vnBend.lessThan(0), () => {
+              const s = vnBend.div(cnLat2);
+              velBendU.subAssign(cnU.mul(s));
+              velBendV.subAssign(cnV.mul(s));
+            });
+          });
+
+          // Coulomb tangential sliding friction (`SKIN_FRICTION = 0.42`); skipped on zero-velocity reset.
+          If(isLive, () => {
+            const tipVel = vTipFrame.add(sU.mul(velBendU)).add(sV.mul(velBendV));
+            const relV = obsVel.sub(tipVel).toVar();
+            const relVn = dot(relV, cNorm);
+            const tanD = relV.sub(cNorm.mul(relVn)).mul(subDt).toVar();
+            const tanLen = tanD.length().toVar();
+            If(tanLen.greaterThan(1e-7), () => {
+              const maxDrag = push.mul(SKIN_FRICTION).mul(float(0.65).add(compliance.mul(0.55)));
+              const dSlide = tanD.mul(min(float(1), maxDrag.div(tanLen))).toVar();
+              const dU = dot(dSlide, sU).toVar();
+              const dV = dot(dSlide, sV).toVar();
+              bendU.addAssign(dU);
+              bendV.addAssign(dV);
+              velBendU.assign(mix(velBendU, dU.div(subDt), 0.35));
+              velBendV.assign(mix(velBendV, dV.div(subDt), 0.35));
+            });
+          });
+        });
+      };
+
+      const prevCapOff = OFF_PREV_CONTACT + (OFF_CAPSULES - OFF_SPINE3_TO_STAND);
+      const prevStandToSpine3Off = OFF_PREV_CONTACT + (OFF_STAND_TO_SPINE3 - OFF_SPINE3_TO_STAND);
+
+      const runSubstep = (sub: number) => {
+        const alpha =
+          sub === 0
+            ? isRebase.select(float(1), float(1 / NIPPLE_SUBSTEPS)).toVar()
+            : float((sub + 1) / NIPPLE_SUBSTEPS);
+        const sxA = mix(prevSx, liveSx, alpha).toVar();
+        const syA = mix(prevSy, liveSy, alpha).toVar();
+        const shearA = mix(prevShear, liveShear, alpha).toVar();
+        const szA = mix(prevSz, liveSz, alpha).toVar();
+        const subH = max(float(0.0005), pA.x.mul(szA)).toVar();
+        const subMaxBend = subH.mul(NIPPLE_MAX_BEND_RATIO).toVar();
+
+        If(isLive, () => {
+          // 1. Implicit Kelvin-Voigt viscoelastic step with progressive hyperelastic stiffening
+          // (time-integrated so steady equilibrium velocity is strictly 0 across all frame rates).
+          const bendMag0 = sqrt(bendU.mul(bendU).add(bendV.mul(bendV)));
+          const strainR = subMaxBend
+            .greaterThan(1e-6)
+            .select(bendMag0.div(subMaxBend), float(0))
+            .toVar();
+          const kEff = kFlex.mul(float(1).add(strainR.mul(strainR).mul(2.5))).toVar();
+          const denomFlex = float(1).add(cFlex.mul(subDt)).add(kEff.mul(subDt).mul(subDt)).toVar();
+          velBendU.assign(
+            clamp(velBendU.add(fU.sub(kEff.mul(bendU)).mul(subDt)).div(denomFlex), -1.2, 1.2),
+          );
+          velBendV.assign(
+            clamp(velBendV.add(fV.sub(kEff.mul(bendV)).mul(subDt)).div(denomFlex), -1.2, 1.2),
+          );
+          bendU.addAssign(velBendU.mul(subDt));
+          bendV.addAssign(velBendV.mul(subDt));
+
+          velCompN.assign(
+            clamp(velCompN.sub(kAxial.mul(compressN).mul(subDt)).div(denomAxial), -24, 24),
+          );
+          compressN.assign(clamp(compressN.add(velCompN.mul(subDt)), 0, NIPPLE_MAX_COMPRESS));
+
+          const sAxLim = max(float(0.45), float(1).sub(compressN));
+          const maxCushDown = sAxLim.mul(subH).mul(0.22);
+          velCushN.assign(
+            clamp(velCushN.add(fN.sub(kCush.mul(cushionN)).mul(subDt)).div(denomCush), -0.8, 0.8),
+          );
+          cushionN.assign(
+            clamp(cushionN.add(velCushN.mul(subDt)), maxCushDown.negate(), subH.mul(0.22)),
+          );
+        });
+
+        // 2. Inset axisymmetric ellipsoidal probe at exact substep `alpha` synced with moving colliders:
+        // axial reach `probeOffN + rAx` ends strictly at rendered apex `tipApexH`, while transverse
+        // `rLat = radius * 0.65 * bulgeLive` preserves lateral collision support for short shapes.
+        const subRoot = mix(prevRootPos, pRoot, alpha).toVar();
+        const subNv = normalize(mix(prevNv, Nv, alpha).add(vec3(0, 0, 1e-12))).toVar();
+        const rawSubE1 = mix(prevE1, e1, alpha);
+        const subE1 = normalize(
+          rawSubE1.sub(subNv.mul(dot(rawSubE1, subNv))).add(vec3(1e-12, 0, 0)),
+        ).toVar();
+        const subE2 = cross(subNv, subE1).toVar();
+
+        const sAx = max(float(0.45), float(1).sub(compressN)).toVar();
+        const bulgeLive = clamp(
+          float(1).div(sqrt(max(float(0.42), float(1).sub(compressN)))),
+          1,
+          NIPPLE_MAX_BULGE,
+        ).toVar();
+        const cShift = clamp(cushionN, sAx.mul(subH).mul(-0.22), subH.mul(0.22)).toVar();
+        const bend2 = bendU.mul(bendU).add(bendV.mul(bendV));
+        const foreshort = bend2.div(subH).mul(-0.22);
+        const tipApexH = max(float(0.0002), subH.mul(sAx).add(cShift).add(foreshort)).toVar();
+        const rLat = radius.mul(0.65).mul(bulgeLive).toVar();
+        const rAx = min(rLat, tipApexH).toVar();
+        const probeOffN = max(float(0), tipApexH.sub(rAx)).toVar();
+        const tip = subRoot
+          .add(subNv.mul(probeOffN))
+          .add(subE1.mul(bendU))
+          .add(subE2.mul(bendV))
+          .toVar();
+
+        // Rigid attachment-frame angular sweep velocity at the offset probe (zero slip under rigid torso rotation).
+        const vTipFrame = vRoot
+          .add(
+            e1
+              .sub(prevE1)
+              .mul(bendU)
+              .add(e2.sub(prevE2).mul(bendV))
+              .add(Nv.sub(prevNv).mul(probeOffN))
+              .mul(invDt),
+          )
+          .toVar();
+        // Directional ellipsoidal support matching interpolated attachment stretch/shear `(sxA, syA, shearA)`.
+        const rLatMax = rLat.mul(max(sxA, syA).add(abs(shearA))).toVar();
+        const maxSupp = max(rAx, rLatMax).toVar();
+        const subUStr = subE1.mul(sxA).toVar();
+        const subVStr = subE2.mul(syA).add(subE1.mul(shearA)).toVar();
+        const supportR = (cNorm: N) => {
+          const cU = dot(cNorm, subUStr);
+          const cV = dot(cNorm, subVStr);
+          const cN = dot(cNorm, subNv);
+          return sqrt(
+            rAx
+              .mul(rAx)
+              .mul(cN.mul(cN))
+              .add(rLat.mul(rLat).mul(cU.mul(cU).add(cV.mul(cV)))),
+          );
+        };
+
+        // A. Both moving palms (exact rounded pad support & moving palm surface velocity).
+        for (let hand = 0; hand < 2; hand++) {
+          const o = uint(OFF_PALMS + (hand * HAND_FLOATS) / 4);
+          const k = o.add(uint(PALM_FLOATS / 4));
+          const beforeC = frameRO.element(o).toVar();
+          const currC = frameRO.element(k).toVar();
+          const delta = tip.sub(mix(beforeC.xyz, currC.xyz, alpha)).toVar();
+          If(dot(delta, delta).lessThanEqual(0.14 ** 2), () => {
+            const oldN = frameRO.element(o.add(uint(2))).xyz.toVar();
+            const currN = frameRO.element(k.add(uint(2))).toVar();
+            const pNorm = normalize(mix(oldN, currN.xyz, alpha).add(vec3(0, 0, 1e-12))).toVar();
+            const rSupp = supportR(pNorm).toVar();
+            const gap = dot(pNorm, delta).toVar();
+            If(
+              gap
+                .greaterThanEqual(currC.w.negate())
+                .and(gap.lessThanEqual(currN.w.mul(1.4).add(rSupp))),
+              () => {
+                const oldU = frameRO.element(o.add(uint(1))).xyz.toVar();
+                const currU = frameRO.element(k.add(uint(1))).toVar();
+                const along = dot(mix(oldU, currU.xyz, alpha), delta).toVar();
+                const u = along.div(max(float(1e-4), currU.w)).toVar();
+                const oldV = frameRO.element(o.add(uint(3))).xyz.toVar();
+                const currV = frameRO.element(k.add(uint(3))).toVar();
+                const across = dot(mix(oldV, currV.xyz, alpha), delta).toVar();
+                const v = across.div(max(float(1e-4), currC.w)).toVar();
+                const u2 = u.mul(u);
+                const v2 = v.mul(v);
+                const sup = sqrt(max(float(0), float(1).sub(u2.mul(u2)).sub(v2.mul(v2)))).toVar();
+                If(sup.greaterThan(0), () => {
+                  const depth = currN.w
+                    .mul(float(1).sub(u.mul(PALM.taper)))
+                    .mul(sup)
+                    .add(rSupp)
+                    .sub(gap)
+                    .toVar();
+                  If(depth.greaterThan(0), () => {
+                    const obsV = currC.xyz
+                      .sub(beforeC.xyz)
+                      .add(currU.xyz.sub(oldU).mul(along))
+                      .add(currN.xyz.sub(oldN).mul(gap))
+                      .add(currV.xyz.sub(oldV).mul(across))
+                      .mul(invDt);
+                    applyContact(pNorm, depth, obsV, subE1, subE2, subNv, vTipFrame, subH);
+                  });
+                });
+              },
+            );
+          });
+        }
+
+        // B. Upper-arm & thigh limb capsules with live capsule velocity for brushing friction.
+        const armBase = frameRO.element(OFF_RADII).x;
+        const thighBase = frameRO.element(OFF_RADII).y;
+        const capPairs: readonly (readonly [number, number, N])[] = [
+          [0, 1, armBase],
+          [2, 3, armBase],
+          [4, 5, thighBase],
+          [7, 8, thighBase],
+        ];
+        for (const [ia, ib, capBase] of capPairs) {
+          const pA0 = frameRO.element(uint(prevCapOff + ia)).xyz.toVar();
+          const cA0 = frameRO.element(uint(OFF_CAPSULES + ia)).xyz.toVar();
+          const pB0 = frameRO.element(uint(prevCapOff + ib)).xyz.toVar();
+          const cB0 = frameRO.element(uint(OFF_CAPSULES + ib)).xyz.toVar();
+          const aPt = mix(pA0, cA0, alpha).toVar();
+          const bPt = mix(pB0, cB0, alpha).toVar();
+          const ab = bPt.sub(aPt).toVar();
+          const t = clamp(dot(tip.sub(aPt), ab).div(max(float(1e-8), dot(ab, ab))), 0, 1).toVar();
+          const closest = aPt.add(ab.mul(t));
+          const diff = tip.sub(closest).toVar();
+          const d2 = dot(diff, diff).toVar();
+          const maxRad = capBase.add(maxSupp);
+          If(d2.lessThan(maxRad.mul(maxRad)).and(d2.greaterThan(1e-12)), () => {
+            const dist = sqrt(d2);
+            const cNorm = diff.div(dist).toVar();
+            const depth = capBase.add(supportR(cNorm)).sub(dist).toVar();
+            If(depth.greaterThan(0), () => {
+              const obsV = mix(cA0.sub(pA0), cB0.sub(pB0), t).mul(invDt);
+              applyContact(cNorm, depth, obsV, subE1, subE2, subNv, vTipFrame, subH);
+            });
+          });
+        }
+
+        // C. Opposing breast medial cleavage contact plane evaluated via endpoint torso-local coordinates
+        // and interpolated cleavage slope at `alpha` (zero slip under arbitrary off-axis rigid rotation).
+        if (rig.female) {
+          const medActive = medPlane.xyz.length().greaterThan(0.5);
+          const prevTipPt = prevRootPos
+            .add(prevNv.mul(probeOffN))
+            .add(prevE1.mul(bendU))
+            .add(prevE2.mul(bendV));
+          const currTipPt = pRoot.add(Nv.mul(probeOffN)).add(e1.mul(bendU)).add(e2.mul(bendV));
+          const localTipPrev = tslMulMat4Point(frameRO, OFF_PREV_CONTACT, prevTipPt);
+          const localTipCurr = tslMulMat4Point(frameRO, OFF_SPINE3_TO_STAND, currTipPt);
+          const localTipA = mix(localTipPrev, localTipCurr, alpha).toVar();
+          If(localTipA.z.greaterThan(extra.z).and(medActive), () => {
+            const currAxis = frameRO.element(OFF_STAND_TO_SPINE3).xyz;
+            const currFwd = frameRO.element(OFF_STAND_TO_SPINE3 + 2).xyz;
+            const prevAxis = frameRO.element(prevStandToSpine3Off).xyz;
+            const prevFwd = frameRO.element(prevStandToSpine3Off + 2).xyz;
+            const slopeA = mix(prevSlope, currSlope, alpha).toVar();
+            const planeLenA = sqrt(float(1).add(slopeA.mul(slopeA)));
+            const signed = localTipA.x.sub(slopeA.mul(localTipA.z.sub(extra.z))).div(planeLenA);
+            const cNorm = normalize(
+              mix(prevAxis, currAxis, alpha)
+                .sub(mix(prevFwd, currFwd, alpha).mul(slopeA))
+                .add(vec3(1e-12, 0, 0)),
+            )
+              .mul(sideSign)
+              .toVar();
+            const depth = supportR(cNorm).sub(signed.mul(sideSign)).toVar();
+            If(depth.greaterThan(0), () => {
+              const currPlanePt = tslMulMat4Point(frameRO, OFF_STAND_TO_SPINE3, localTipA);
+              const prevPlanePt = tslMulMat4Point(frameRO, prevStandToSpine3Off, localTipA);
+              const planeVel = currPlanePt.sub(prevPlanePt).mul(invDt);
+              applyContact(cNorm, depth, planeVel, subE1, subE2, subNv, vTipFrame, subH);
+            });
+          });
+        }
+
+        // D. Floor plane (`y = 0`).
+        const floorNorm = vec3(0, 1, 0);
+        const floorDepth = supportR(floorNorm).sub(tip.y).toVar();
+        If(floorDepth.greaterThan(0), () => {
+          applyContact(floorNorm, floorDepth, vec3(0), subE1, subE2, subNv, vTipFrame, subH);
+        });
+
+        // Hard safety boundary clamp ONLY when deflection actually exceeds `subMaxBend`.
+        const bendMag = sqrt(bendU.mul(bendU).add(bendV.mul(bendV))).toVar();
+        If(subMaxBend.lessThanEqual(1e-6), () => {
+          bendU.assign(0);
+          bendV.assign(0);
+          velBendU.assign(0);
+          velBendV.assign(0);
+        }).Else(() => {
+          If(bendMag.greaterThan(subMaxBend), () => {
+            const rx = bendU.div(bendMag).toVar();
+            const ry = bendV.div(bendMag).toVar();
+            bendU.assign(rx.mul(subMaxBend));
+            bendV.assign(ry.mul(subMaxBend));
+            const outVel = velBendU.mul(rx).add(velBendV.mul(ry)).toVar();
+            If(outVel.greaterThan(0), () => {
+              velBendU.subAssign(rx.mul(outVel));
+              velBendV.subAssign(ry.mul(outVel));
+            });
+          });
+        });
+      };
+
+      runSubstep(0);
+      for (let sub = 1; sub < NIPPLE_SUBSTEPS; sub++) {
+        If(isLive, () => {
+          runSubstep(sub);
+        });
       }
+
+      nippleStateRW.element(stBase.add(uint(2))).assign(vec4(bendU, bendV, compressN, cushionN));
+      nippleStateRW
+        .element(stBase.add(uint(3)))
+        .assign(vec4(velBendU, velBendV, velCompN, velCushN));
+
+      // Update displayed `nippleXform` + TAA history only on displayed frames or rebase (preserving TAA history across solve batches).
+      If(writeXform, () => {
+        const bulgeR = clamp(
+          float(1).div(sqrt(max(float(0.42), float(1).sub(compressN)))),
+          1,
+          NIPPLE_MAX_BULGE,
+        ).toVar();
+        const invH = pA.x.greaterThan(0.0005).select(float(1).div(height), float(0)).toVar();
+
+        // Pack 8 vec4s per side into the single `nippleXform` buffer (copying curr -> prev half first).
+        const outBase = side.mul(uint(8));
+        const halfCount = uint(this.nippleXform.count / 2);
+        const writeSlot = (slot: number, val: N) => {
+          const idx = outBase.add(uint(slot));
+          const prevIdx = idx.add(halfCount);
+          If(isRebase, () => {
+            nippleXformRW.element(prevIdx).assign(val);
+          }).Else(() => {
+            nippleXformRW.element(prevIdx).assign(nippleXformRW.element(idx));
+          });
+          nippleXformRW.element(idx).assign(val);
+        };
+
+        const wSlots = [bendU, bendV, compressN, bulgeR];
+        for (let col = 0; col < 4; col++) {
+          const b = nippleRefRO.element(refBase.add(uint(1 + col)));
+          const outCol = U.mul(b.x).add(V.mul(b.y)).add(W.mul(b.z)).add(P.mul(b.w));
+          writeSlot(col, vec4(outCol, wSlots[col]!));
+        }
+        writeSlot(4, vec4(pRoot, cushionN));
+        writeSlot(5, vec4(e1, invH));
+        writeSlot(6, vec4(e2, 0));
+        writeSlot(7, vec4(Nv, 0));
+      });
       return undefined;
     })().compute(2) as unknown as THREE.ComputeNode;
 
     // Cached batched compute sequences (1 WebGPU command buffer submit per frame instead of ~205).
-    const tail = [
+    // Keep coarse skin composition + `nippleFramePass` in every solve/rebase batch so nipple state,
+    // contacts and rebases stay locked to exact batch `dt` while TAA history advances only on display.
+    const skinPrep = [
       spreadPass,
       smooth1Pass,
       smooth2Pass,
       smooth1Pass,
       composeSkinPass,
       ...skinContact,
+      nippleFramePass,
+    ];
+    const displayOnly = [
       strainPass,
       ...foldVisibility(
         topology.folds,
@@ -3503,12 +4049,11 @@ export class GpuDynamics {
         this.dispAAttr,
         this.dispBAttr,
       ),
-      nippleFramePass,
     ];
-    // Intermediate physics batches need only the cage. Advance surface history
-    // once, at the same cadence as the fine skin and the camera.
-    const schedule = (count: number, solve: THREE.ComputeNode[]) =>
-      this.sequences.set(count, { solve, display: [...solve, ...tail] });
+    const schedule = (count: number, solve: THREE.ComputeNode[]) => {
+      const stepped = [...solve, ...skinPrep];
+      this.sequences.set(count, { solve: stepped, display: [...stepped, ...displayOnly] });
+    };
     for (let count = 1; count <= MAX_SUBSTEPS; count++) {
       schedule(count, [
         copyPrevPass,
@@ -3539,11 +4084,16 @@ export class GpuDynamics {
     ]);
     this.allPasses = [...unique];
 
-    this.packFrameUniforms(standEval, 1 / 60, true);
+    this.packFrameUniforms(standEval, 1 / 60, true, true);
   }
 
   /** Upload bone transforms, corrective drivers and contact geometry together. */
-  private packFrameUniforms(pose: EvaluatedPose, dtFrame: number, rebase: boolean): number {
+  private packFrameUniforms(
+    pose: EvaluatedPose,
+    dtFrame: number,
+    rebase: boolean,
+    display = true,
+  ): number {
     this.pelvicFrame?.update(pose);
     const arr = this.frameArr;
     arr.set(pose.dualQuats, 0);
@@ -3595,7 +4145,7 @@ export class GpuDynamics {
     const oS = 4 * OFF_SUBSTEP;
     arr[oS] = rebase ? 0 : 1 / substeps;
     arr[oS + 1] = rebase ? 0 : substeps;
-    arr[oS + 2] = 0;
+    arr[oS + 2] = display || rebase ? 1 : 0;
     arr[oS + 3] = 0;
 
     const { radii, trunkField } = this.rig;
@@ -3629,6 +4179,25 @@ export class GpuDynamics {
     return substeps;
   }
 
+  /** Updates live per-side nipple-areola firmness, dimensions and cushion compliance without rebuilding the rig. */
+  setNipplePhysics(left: NipplePhysicsParams, right: NipplePhysicsParams): void {
+    const arr = this.frameArr;
+    const write = (side: number, p: NipplePhysicsParams) => {
+      const o = 4 * (OFF_NIPPLE_PHYS + 2 * side);
+      arr[o] = p.height;
+      arr[o + 1] = p.radius;
+      arr[o + 2] = p.omegaFlex;
+      arr[o + 3] = p.omegaAxial;
+      arr[o + 4] = p.zeta;
+      arr[o + 5] = p.inertiaGain;
+      arr[o + 6] = p.cushionGain;
+      arr[o + 7] = p.effectiveFirmness;
+    };
+    write(0, left);
+    write(1, right);
+    this.frameAttr.needsUpdate = true;
+  }
+
   /** Submit one batch, with the visible surface only on the last batch of a frame. */
   step(
     renderer: THREE.WebGPURenderer,
@@ -3637,7 +4206,7 @@ export class GpuDynamics {
     rebase: boolean,
     display: boolean,
   ): void {
-    const count = this.packFrameUniforms(pose, dtFrame, rebase);
+    const count = this.packFrameUniforms(pose, dtFrame, rebase, display);
     const sequence = this.sequences.get(rebase ? 0 : count)!;
     void renderer.compute((display ? sequence.display : sequence.solve) as never);
   }

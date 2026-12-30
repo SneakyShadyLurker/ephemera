@@ -388,54 +388,111 @@ interface PapillaSection {
   radius: number;
   rest: number;
   contracted: number;
+  /** Basal collar sculpting (-1 deep pinched sulcus on broad/prominent, +1 flared cone skirt on conical/puffy). */
+  collar: number;
+  /** Crown cobblestone lobulation & ductal fissure amplitude multiplier. */
+  lobule: number;
+  /** Resting mechanical bending/axial stiffness baseline multiplier (physics). */
+  stiffness: number;
   /** Fractions along the meridian, from the buried root to the crown. */
   radial: readonly [number, number, number, number, number, number, number, number, number];
   axial: readonly [0, 0, number, number, number, number, number, number, 1];
 }
 
 /**
- * The four close-ups constrain relative papilla / areola breadth and the
- * transition from cushion to tip. Depth and the inverted variant are model
- * estimates. Keep areolar relief separate from papilla projection.
+ * Distinct meridian & areolar dome sections for the 10 human female nipple/areola
+ * phenotypes. Keeps areolar relief separate from papilla projection while encoding
+ * basal collar sculpting, crown lobulation, and mechanical firmness baselines.
  */
 export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
   classic: {
     scale: 1,
     aspect: 1.055,
-    dome: 1.1,
-    radius: 6.35,
+    dome: 1.15,
+    radius: 6.15,
     rest: 5.2,
-    contracted: 8.8,
-    radial: [1.32, 1.055, 0.948, 0.91, 0.877, 0.791, 0.633, 0.359, 0.055],
+    contracted: 8.9,
+    collar: 0,
+    lobule: 0.9,
+    stiffness: 1.0,
+    radial: [1.32, 1.055, 0.948, 0.91, 0.877, 0.791, 0.633, 0.359, 0.045],
     axial: [0, 0, 0.145, 0.383, 0.615, 0.806, 0.918, 0.98, 1],
+  },
+  petite: {
+    scale: 0.74,
+    aspect: 1.03,
+    dome: 0.72,
+    radius: 4.35,
+    rest: 3.1,
+    contracted: 6.15,
+    collar: -0.15,
+    lobule: 0.62,
+    stiffness: 1.24,
+    radial: [1.28, 1.02, 0.91, 0.875, 0.84, 0.75, 0.585, 0.325, 0.042],
+    axial: [0, 0, 0.16, 0.41, 0.65, 0.83, 0.935, 0.985, 1],
   },
   puffy: {
     scale: 1.18,
     aspect: 1.105,
-    dome: 4.65,
-    radius: 5.9,
-    rest: 2.45,
-    contracted: 7.55,
-    radial: [1.38, 1.105, 0.962, 0.839, 0.734, 0.614, 0.463, 0.263, 0.045],
-    axial: [0, 0, 0.162, 0.372, 0.571, 0.763, 0.901, 0.974, 1],
+    dome: 4.75,
+    radius: 6.0,
+    rest: 2.5,
+    contracted: 7.75,
+    collar: 0.45,
+    lobule: 0.75,
+    stiffness: 0.68,
+    radial: [1.44, 1.16, 0.98, 0.85, 0.73, 0.6, 0.45, 0.255, 0.04],
+    axial: [0, 0, 0.145, 0.355, 0.565, 0.76, 0.902, 0.976, 1],
   },
   prominent: {
-    scale: 1.07,
+    scale: 1.06,
     aspect: 1.075,
     dome: 1.35,
-    radius: 7.15,
+    radius: 6.8,
     rest: 9.65,
-    contracted: 12.35,
-    radial: [1.26, 1.03, 0.932, 0.896, 0.919, 0.92, 0.789, 0.47, 0.07],
+    contracted: 13.1,
+    collar: -0.55,
+    lobule: 1.15,
+    stiffness: 0.96,
+    radial: [1.26, 1.02, 0.915, 0.875, 0.905, 0.918, 0.79, 0.468, 0.052],
     axial: [0, 0, 0.14, 0.37, 0.625, 0.817, 0.927, 0.986, 1],
   },
+  broad: {
+    scale: 1.14,
+    aspect: 1.06,
+    dome: 1.65,
+    radius: 8.35,
+    rest: 6.1,
+    contracted: 9.4,
+    collar: -0.78,
+    lobule: 1.32,
+    stiffness: 0.92,
+    radial: [1.22, 0.99, 0.91, 0.935, 0.965, 0.935, 0.795, 0.485, 0.055],
+    axial: [0, 0, 0.135, 0.365, 0.61, 0.815, 0.935, 0.988, 1],
+  },
+  conical: {
+    scale: 1.0,
+    aspect: 1.045,
+    dome: 2.3,
+    radius: 7.5,
+    rest: 6.45,
+    contracted: 10.35,
+    collar: 0.85,
+    lobule: 0.82,
+    stiffness: 1.12,
+    radial: [1.38, 1.12, 0.94, 0.77, 0.62, 0.475, 0.335, 0.185, 0.032],
+    axial: [0, 0, 0.13, 0.32, 0.525, 0.72, 0.875, 0.968, 1],
+  },
   flat: {
-    scale: 0.935,
+    scale: 0.94,
     aspect: 1.035,
-    dome: 0.38,
-    radius: 4.65,
+    dome: 0.35,
+    radius: 4.75,
     rest: 0.72,
-    contracted: 4.65,
+    contracted: 5.05,
+    collar: 0.12,
+    lobule: 0.52,
+    stiffness: 0.88,
     radial: [1.27, 1.035, 0.896, 0.775, 0.644, 0.49, 0.332, 0.186, 0.034],
     axial: [0, 0, 0.095, 0.284, 0.506, 0.718, 0.88, 0.968, 1],
   },
@@ -445,8 +502,37 @@ export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
     dome: 1.28,
     radius: 5.55,
     rest: 0.25,
-    contracted: 6.65,
-    radial: [1.35, 1.06, 0.928, 0.804, 0.682, 0.554, 0.418, 0.24, 0.056],
+    contracted: 6.85,
+    collar: -0.35,
+    lobule: 0.78,
+    stiffness: 0.84,
+    radial: [1.35, 1.06, 0.928, 0.804, 0.682, 0.554, 0.418, 0.24, 0.044],
     axial: [0, 0, 0.147, 0.379, 0.616, 0.786, 0.907, 0.977, 1],
+  },
+  bumpy: {
+    scale: 1.12,
+    aspect: 1.07,
+    dome: 1.45,
+    radius: 6.3,
+    rest: 5.35,
+    contracted: 9.1,
+    collar: -0.1,
+    lobule: 1.38,
+    stiffness: 1.02,
+    radial: [1.33, 1.06, 0.945, 0.905, 0.87, 0.785, 0.625, 0.355, 0.046],
+    axial: [0, 0, 0.145, 0.382, 0.615, 0.806, 0.918, 0.98, 1],
+  },
+  saucer: {
+    scale: 1.48,
+    aspect: 1.06,
+    dome: 0.92,
+    radius: 5.45,
+    rest: 4.3,
+    contracted: 7.95,
+    collar: 0.1,
+    lobule: 0.86,
+    stiffness: 0.88,
+    radial: [1.34, 1.065, 0.945, 0.895, 0.85, 0.76, 0.6, 0.34, 0.044],
+    axial: [0, 0, 0.142, 0.375, 0.605, 0.798, 0.915, 0.978, 1],
   },
 };

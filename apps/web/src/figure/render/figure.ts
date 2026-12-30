@@ -25,6 +25,7 @@ import { foldLevel } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
 import { invertRigidMat4 } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
+import { nipplePhysicsParams } from "../sim/nipple.ts";
 import { createFemalePelvis, createMalePelvis, type PelvisRig } from "./anatomy.ts";
 import { CLAY, clayMaterial, finishClay } from "./clay.ts";
 
@@ -37,6 +38,7 @@ import type { HairDynamics } from "./hair.ts";
 import {
   anchorOnSurfaceWork,
   areolaMetric,
+  chestMuscleOffset,
   createNipples,
   type NippleRig,
   nippleStateMetrics,
@@ -390,7 +392,7 @@ export class Figure {
   private readonly leftToePivotZ: Uniform<number> = uniform(0.088);
   private readonly rightToePivotZ: Uniform<number> = uniform(0.088);
   private readonly leftNippleOffset: Uniform<number> = uniform(0);
-  private readonly rightNippleOffset: Uniform<number> = uniform(4);
+  private readonly rightNippleOffset: Uniform<number> = uniform(8);
   private readonly nippleXformStub = identityNippleXform();
   private readonly headMount: RigMount;
   private readonly leftEyeMount: RigMount;
@@ -589,6 +591,14 @@ export class Figure {
       nipplePigment: uniform(nipSpec.pigmentShift),
       nippleRose: uniform(nipSpec.roseShift),
       montgomery: uniform(nipSpec.montgomery),
+      nippleProps: uniform(
+        new THREE.Vector4(
+          nipSpec.borderSoftness,
+          nipSpec.texture,
+          nipSpec.puffiness,
+          nipSpec.firmness,
+        ),
+      ),
       pelvisPigment: uniform(isMalePelvis ? penSpec.pigmentShift : vulvSpec.pigmentShift),
       nippleAngle: uniform(nippleAngle),
       seed,
@@ -983,6 +993,10 @@ export class Figure {
         standEval.worldJoints[3 * headIdx + 2]!,
       );
     }
+    const nippleMuscleLifts: readonly [number, number] = [
+      chestMuscleOffset(nippleAnchors[0].tpl, 1 - spec.male, nippleAnchors[0].muscle),
+      chestMuscleOffset(nippleAnchors[1].tpl, 1 - spec.male, nippleAnchors[1].muscle),
+    ];
     this.gpuDynamics = new GpuDynamics(
       dynamics,
       shape.rig,
@@ -999,6 +1013,11 @@ export class Figure {
       this.drive,
       closure,
       this.look.areolaDome.sub(this.look.nippleInvert),
+      nippleMuscleLifts,
+    );
+    this.gpuDynamics.setNipplePhysics(
+      nipplePhysicsParams(spec, shape.bust, state, 1, shape.areolaRadius),
+      nipplePhysicsParams(spec, shape.bust, state, -1, shape.areolaRadius),
     );
     livePasses.push(...this.gpuDynamics.allPasses);
 
@@ -1038,8 +1057,25 @@ export class Figure {
     };
 
     // Independent left & right high-poly 3D nipples tracked directly on GPU XPBD breast skin triangles (zero drift).
-    this.leftNipple = createNipples(nippleAnchors, shape, spec, state, PLACEHOLDER_MATERIAL, 1);
-    this.rightNipple = createNipples(nippleAnchors, shape, spec, state, PLACEHOLDER_MATERIAL, -1);
+    const atlasAngle = this.look.nippleAngle.value;
+    this.leftNipple = createNipples(
+      nippleAnchors,
+      shape,
+      spec,
+      state,
+      PLACEHOLDER_MATERIAL,
+      1,
+      atlasAngle,
+    );
+    this.rightNipple = createNipples(
+      nippleAnchors,
+      shape,
+      spec,
+      state,
+      PLACEHOLDER_MATERIAL,
+      -1,
+      atlasAngle,
+    );
     this.leftNippleSeen = addAttached(
       this.leftNipple.shown.geometry,
       this.leftNipple.caster,
@@ -1689,6 +1725,10 @@ export class Figure {
     this.look.areolaContract.value = metrics.areolaContract;
     this.look.cold.value = metrics.cold;
     this.look.arousal.value = metrics.arousal;
+    this.gpuDynamics?.setNipplePhysics(
+      nipplePhysicsParams(this.spec, this.shape.bust, state, 1, this.shape.areolaRadius),
+      nipplePhysicsParams(this.spec, this.shape.bust, state, -1, this.shape.areolaRadius),
+    );
   }
 
   /** Appends all ray intervals `[tMin, tMax]` along `(ox,oy,oz)+t*(dx,dy,dz)` intersecting this figure expanded by `margin`. */

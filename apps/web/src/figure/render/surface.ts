@@ -4,6 +4,7 @@ import { retractBareFeet } from "../body/feet.ts";
 import type { BodyModel } from "../body/model.ts";
 import { CLEFT } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
+import { areolaPucker3D, isBreastAreolaL5, montgomeryField } from "./areola.ts";
 import { blank } from "./blank.ts";
 import { expressionHeight, facialHeight, facialLevel } from "./facial.ts";
 import { foldPatch } from "./folds.ts";
@@ -547,7 +548,7 @@ export function* buildMeshTopology(
     const t4 = applyLevel3(four, t3);
     yield;
 
-    // L4 -> L5 (64x L2 = 1024x L0): sub-half-mm precision in intergluteal cleft, perianal, vulva/labia majora & sternum/IMF.
+    // L4 -> L5 (64x L2 = 1024x L0): sub-half-mm precision in intergluteal cleft, perianal, vulva/labia majora, breast areolae & sternum/IMF.
     const mask5 = yield* maskQuads(four.quads, t4, t3, 0.000018, (x, y, z) => {
       const ax = Math.abs(x);
       const buttCleft = z < -0.015 && y > 0.715 && y < 0.96 && ax < 0.036;
@@ -558,12 +559,14 @@ export function* buildMeshTopology(
         z < -0.035 && ax < 0.132 && Math.abs(y - 0.75 - 2.3 * (ax - 0.052) ** 2) < 0.024;
       const breastFold =
         z > 0.06 && ax < 0.166 && Math.abs(y - 1.157 - 3.5 * (ax - 0.098) ** 2) < 0.023;
+      const areolaCore = isBreastAreolaL5(x, y, z);
       return (
         buttCleft ||
         groinCore ||
         sternumCore ||
         gluteFold ||
         breastFold ||
+        areolaCore ||
         facialLevel(x, y, z) >= 5
       );
     });
@@ -1220,8 +1223,10 @@ export interface Relief {
   buttA: Uniform<THREE.Vector4>;
   /** Buttock sculpting parameters B: (width, hipDip, fold height, dimples). */
   buttB: Uniform<THREE.Vector4>;
-  /** Prominence of Montgomery's tubercles (0.15 to 1.0). */
+  /** Prominence of Montgomery's tubercles (0.10 to 1.0). */
   montgomery: Uniform<number>;
+  /** Nipple-areola surface controls: (borderSoftness, texture, puffiness, firmness). */
+  nippleProps: Uniform<THREE.Vector4>;
   /** Areola dome centre lift in metres (synced with nipples.ts across phenotypes & states). */
   areolaDome: Uniform<number>;
   /** Central inversion dimple depth in metres on relaxed inverted nipples (0 when everted). */
@@ -1493,9 +1498,12 @@ export class Surface {
       buttA,
       buttB,
       montgomery,
+      nippleProps,
       areolaDome,
       nippleInvert,
       areolaContract,
+      cold,
+      arousal,
       vulvaOuter,
       seed,
     } = relief;
@@ -1584,20 +1592,43 @@ export class Surface {
           const areolaW2 = max(sq(effAreolaR.mul(0.76)), float(0.00008));
           const areolaLift = exp(nipR2.div(areolaW2).negate()).mul(areolaDome);
           const invertIndent = exp(nipR2.div(sq(float(0.0052))).negate()).mul(nippleInvert);
-          // Delicate 3D Montgomery's tubercles strictly on the mid-areola ring (0 at center so nipples.ts stays flush).
-          const nipRad = sqrt(nipR2).div(effAreolaR).toVar();
-          const montRing = smoothstep(0.32, 0.48, nipRad)
-            .mul(smoothstep(0.96, 0.78, nipRad))
-            .toVar();
-          const montBump = float(0).toVar();
-          If(montRing.greaterThan(0).and(montgomery.greaterThan(0.05)), () => {
-            const mp = r.add(seed.mul(0.09)).mul(360);
-            const g = mx_noise_float(mp)
-              .mul(0.65)
-              .add(mx_noise_float(mp.mul(1.85).add(3.7)).mul(0.35));
-            montBump.assign(smoothstep(0.38, 0.78, g).mul(montRing).mul(montgomery).mul(0.00038));
-          });
-          h.addAssign(areolaLift.add(montBump).sub(invertIndent).mul(nipFront).mul(bareChest));
+          // Subtle raised peri-umbilical rolled lip around a recessed inverted nipple pit (synced 1:1 with nipples.ts).
+          const invertLip = nippleInvert.greaterThan(0.0001).select(
+            exp(sq(sqrt(nipR2).sub(0.0064).div(0.003)).negate())
+              .mul(nippleInvert)
+              .mul(0.22),
+            float(0),
+          );
+          // Deterministic 3D Montgomery's tubercles (1:1 synced with skin.ts) & smooth-muscle Cold/Aroused puckering on L5.
+          const mont = montgomeryField(
+            uv.x,
+            uv.y,
+            effAreolaR,
+            seed,
+            montgomery,
+            cold,
+            arousal,
+            isLeft,
+          );
+          const pucker = areolaPucker3D(
+            uv.x,
+            uv.y,
+            effAreolaR,
+            seed,
+            cold,
+            arousal,
+            nippleProps.y,
+            isLeft,
+          );
+          h.addAssign(
+            areolaLift
+              .add(invertLip)
+              .add(mont.height)
+              .add(pucker)
+              .sub(invertIndent)
+              .mul(nipFront)
+              .mul(bareChest),
+          );
         },
       );
 

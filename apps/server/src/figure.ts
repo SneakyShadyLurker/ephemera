@@ -410,6 +410,24 @@ export function createFigureApi(deps: ModelRouteDeps) {
           if (fresh.face) extracted.face = fresh.face;
           if (fresh.beard !== undefined) extracted.beard = fresh.beard;
         }
+        if (saved?.nipplesPending) {
+          delete extracted.nipplesPending;
+          if (fresh.intimate?.nipples) {
+            const freshNip = fresh.intimate.nipples;
+            const mergedNipples = { ...saved.intimate?.nipples, ...freshNip };
+            if (freshNip.shape !== undefined) {
+              if (freshNip.shape !== "inverted" && freshNip.inversion === undefined) {
+                delete mergedNipples.inversion;
+              }
+            } else if (
+              freshNip.inversion !== undefined &&
+              freshNip.inversion <= 0.05 === (mergedNipples.shape === "inverted")
+            ) {
+              delete mergedNipples.shape;
+            }
+            extracted.intimate = { ...extracted.intimate, nipples: mergedNipples };
+          }
+        }
         if (fresh.age !== undefined && (!saved || nowAppearance.pending.has(entry.id))) {
           extracted.name = fresh.name;
           extracted.age = fresh.age;

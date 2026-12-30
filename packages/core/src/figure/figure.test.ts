@@ -1680,6 +1680,709 @@ describe("the looks", () => {
       drawn({ genitals: "vulva, pubic hair is shaved and pink ruffled labia" }).intimate.vulva
         .pigmentShift,
     ).toBeCloseTo(-0.48, 2);
+
+    // All 10 nipple phenotypes, anatomical properties (puffiness, border softness, firmness,
+    // asymmetry, texture, inversion grade), and shape negations.
+    const shapePhrases = [
+      ["classic", "EU 75C, classic average nipples"],
+      ["petite", "EU 75B, petite button nipples with tiny areolas"],
+      ["puffy", "EU 75D, puffy dome areolas"],
+      ["prominent", "EU 75D, long prominent projecting nipples"],
+      ["broad", "EU 75E, broad thick wide-base nipples"],
+      ["conical", "EU 75C, conical pointed cone nipples"],
+      ["flat", "EU 75C, flat flush nipples"],
+      ["inverted", "EU 75C, inverted dimpled nipples"],
+      ["bumpy", "EU 75D, bumpy nipples with prominent Montgomery glands"],
+      ["saucer", "EU 80E, huge saucer plate areolas"],
+    ] as const;
+    for (const [expectedShape, phrase] of shapePhrases) {
+      expect(drawn({ breasts: phrase }).intimate.nipples.shape, phrase).toBe(expectedShape);
+    }
+    const bumpyNip = drawn({ breasts: "bumpy pebbled nipples with prominent Montgomery tubercles" })
+      .intimate.nipples;
+    expect(bumpyNip.montgomery).toBeGreaterThan(0.8);
+    expect(bumpyNip.texture).toBeGreaterThan(0.65);
+    const saucerNip = drawn({ breasts: "wide feathered saucer areolas" }).intimate.nipples;
+    expect(saucerNip.areolaScale).toBeGreaterThan(1.3);
+    expect(saucerNip.borderSoftness).toBeGreaterThan(0.55);
+    const petiteSharp = drawn({ breasts: "tiny button nipples with crisp sharp areola borders" })
+      .intimate.nipples;
+    expect(petiteSharp.areolaScale).toBeLessThan(0.85);
+    expect(petiteSharp.borderSoftness).toBeLessThan(0.25);
+    expect(drawn({ breasts: "firm stiff taut nipples" }).intimate.nipples.firmness).toBeGreaterThan(
+      0.75,
+    );
+    expect(
+      drawn({ breasts: "soft supple pillowy nipples" }).intimate.nipples.firmness,
+    ).toBeLessThan(0.35);
+    expect(
+      drawn({ breasts: "deeply permanently inverted nipples" }).intimate.nipples.inversion,
+    ).toBeGreaterThan(0.85);
+    expect(
+      drawn({ breasts: "mildly slightly inverted nipples" }).intimate.nipples.inversion,
+    ).toBeLessThan(0.55);
+    expect(
+      Math.abs(drawn({ breasts: "uneven asymmetric nipples" }).intimate.nipples.asymmetry),
+    ).toBeGreaterThan(0.15);
+    expect(
+      drawn({ breasts: "not inverted, not bumpy, not conical, not saucer nipples" }).intimate
+        .nipples.shape,
+    ).not.toMatch(/^(?:inverted|bumpy|conical|saucer)$/);
+    // Seed 1 draws rShape = 0.97887 (which picks inverted unless all 4 coordinated exclusions survive in either field).
+    expect(
+      readFigure(person({ breasts: "not inverted, not bumpy, not conical, not saucer nipples" }), 1)
+        .intimate.nipples.shape,
+    ).not.toMatch(/^(?:inverted|bumpy|conical|saucer)$/);
+    expect(
+      readFigure(person({ skin: "not inverted, not bumpy, not conical, not saucer nipples" }), 1)
+        .intimate.nipples.shape,
+    ).not.toMatch(/^(?:inverted|bumpy|conical|saucer)$/);
+    // A preceding nounless negation in `breasts` must never advance regex state and drop `skin` exclusions.
+    expect(
+      readFigure(person({ breasts: "not large", skin: "not inverted, not saucer nipples" }), 1)
+        .intimate.nipples.shape,
+    ).not.toMatch(/^(?:inverted|saucer)$/);
+    // Explicit papilla shape stays independent from wide/large areola descriptors and standalone gland clauses.
+    const flatWide = drawn({ breasts: "flat nipples with wide areolas" }).intimate.nipples;
+    expect(flatWide.shape).toBe("flat");
+    expect(flatWide.areolaScale).toBeGreaterThan(1.25);
+    const petiteLarge = drawn({ breasts: "petite button nipples with large areolas" }).intimate
+      .nipples;
+    expect(petiteLarge.shape).toBe("petite");
+    expect(petiteLarge.areolaScale).toBeGreaterThan(1.25);
+    const classicGlands = drawn({
+      breasts: "Classic nipples with prominent Montgomery glands",
+    }).intimate.nipples;
+    expect(classicGlands.shape).toBe("classic");
+    expect(classicGlands.montgomery).toBeGreaterThan(0.8);
+    for (const phrase of [
+      "no prominent Montgomery glands",
+      "no very prominent Montgomery glands",
+      "without any really prominent Montgomery glands",
+      "no very prominent areolar glands",
+      "no prominent or visible areolar glands",
+      "areolar glands are not prominent",
+    ]) {
+      const noGlands = readFigure(person({ breasts: phrase }), 1).intimate.nipples;
+      expect(noGlands.shape, phrase).not.toBe("bumpy");
+      expect(noGlands.montgomery, phrase).toBeLessThan(0.35);
+    }
+    // Seed 15 draws rShape = 0.79444 (inside the bumpy band unless standalone areolar gland negation survives).
+    const noAreolarSeed15 = readFigure(person({ breasts: "no very prominent areolar glands" }), 15)
+      .intimate.nipples;
+    expect(noAreolarSeed15.shape).not.toBe("bumpy");
+    expect(noAreolarSeed15.montgomery).toBeLessThan(0.35);
+    // Surrounding body-skin colour in a gland-only skin clause must not override explicit nipple colour.
+    const brownBase = readFigure(
+      person({ breasts: "classic brown nipples", skin: "pale pink skin" }),
+      1,
+    ).intimate.nipples;
+    const brownWithGlandNeg = readFigure(
+      person({
+        breasts: "classic brown nipples",
+        skin: "pale pink skin without visible areolar glands",
+      }),
+      1,
+    ).intimate.nipples;
+    expect(brownWithGlandNeg.pigmentShift).toBeCloseTo(brownBase.pigmentShift, 5);
+    expect(brownWithGlandNeg.roseShift).toBeCloseTo(brownBase.roseShift, 5);
+    expect(brownWithGlandNeg.montgomery).toBeLessThan(0.35);
+
+    // Common character-card synonyms select the right phenotype instead of rolling random fallbacks
+    // (seed 1 rolls rShape = 0.97887, which would otherwise produce inverted).
+    const synonymPhrases = [
+      ["petite", "EU 75B, tiny pink nipples"],
+      ["petite", "EU 75B, small delicate nipples and dime-sized areolas"],
+      ["petite", "EU 75B, dime-sized areolas"],
+      ["broad", "EU 75D, wide fat brown nipples"],
+      ["broad", "EU 75D, stout chunky nipples"],
+      ["conical", "EU 75C, cone-shaped pointy nipples"],
+      ["puffy", "EU 75D, plump raised areolas"],
+      ["puffy", "EU 75D, mounded poofy nipples"],
+      ["inverted", "EU 75C, innie sunken nipples"],
+      ["flat", "EU 75C, low-profile barely raised nipples"],
+      ["prominent", "EU 75D, elongated projecting nipples"],
+      ["saucer", "EU 80E, oversized dinner-plate areolas"],
+    ] as const;
+    for (const [expectedShape, phrase] of synonymPhrases) {
+      expect(readFigure(person({ breasts: phrase }), 1).intimate.nipples.shape, phrase).toBe(
+        expectedShape,
+      );
+    }
+    // Large/big areolas without an explicit papilla shape never roll petite in fallback.
+    for (let seed = 1; seed <= 40; seed++) {
+      expect(
+        readFigure(person({ breasts: "EU 75D, large dark areolas" }), seed).intimate.nipples.shape,
+      ).not.toBe("petite");
+    }
+    // Negated synonyms also exclude their phenotype.
+    expect(
+      readFigure(person({ breasts: "not tiny, not pointy, not innie, not saucer nipples" }), 1)
+        .intimate.nipples.shape,
+    ).not.toMatch(/^(?:petite|conical|inverted|saucer)$/);
+
+    // Direct <appearance> block cues recover omitted nipple/areola/gland descriptions into both
+    // repaired cast anchors and readFigure (including maxed-out breast fields), without leaking
+    // negations, piercings, or areola size into breast volume.
+    const appearanceCard =
+      "Full teardrop breasts with pale pink puffy nipples, wide feathered areolas, and prominent Montgomery's glands.";
+    const repairedSheet = readAppearance(
+      person({ breasts: "EU 75C, teardrop breasts" }).anchor,
+      appearanceCard,
+    ).anchor;
+    expect(repairedSheet.breasts).toContain("pale pink puffy nipples");
+    expect(repairedSheet.breasts).toContain("wide feathered areolas");
+    expect(repairedSheet.breasts).toContain("prominent montgomery glands");
+    expect(readAppearance(repairedSheet, appearanceCard).anchor).toEqual(repairedSheet);
+    const fromAppearance = readFigure(
+      person({ breasts: "EU 75C, teardrop breasts" }),
+      1,
+      undefined,
+      appearanceCard,
+    );
+    expect(fromAppearance.intimate.nipples.shape).toBe("puffy");
+    expect(fromAppearance.intimate.nipples.areolaScale).toBeGreaterThan(1.25);
+    expect(fromAppearance.intimate.nipples.montgomery).toBeGreaterThan(0.8);
+    expect(fromAppearance.intimate.nipples.roseShift).toBeGreaterThan(0.5);
+    // Overflow nipple cues still reach readIntimate even when anchor.breasts is already at its 480-char limit.
+    const fullField = `EU 75C, ${"soft rounded ".repeat(36)}breasts`;
+    const overflowRead = readFigure(
+      person({ breasts: fullField.slice(0, 478) }),
+      1,
+      undefined,
+      "Her nipples are deeply inverted.",
+    );
+    expect(overflowRead.intimate.nipples.shape).toBe("inverted");
+    expect(overflowRead.intimate.nipples.inversion).toBeGreaterThan(0.85);
+    // Negations and piercings in <appearance> must not inject positive nipple/gland cues,
+    // and large areolas must not inflate breast volume.
+    const deniedAppearance = readAppearance(
+      person({ breasts: "EU 75B" }).anchor,
+      "Small breasts, silver nipple rings, no prominent Montgomery glands, not inverted nipples.",
+    ).anchor;
+    expect(deniedAppearance.breasts).not.toMatch(/montgomery|inverted|rings/i);
+    const smallWithLargeAr = readFigure(
+      person({ height: "168cm", weight: "60kg", breasts: "small breasts" }),
+      1,
+      undefined,
+      "Small breasts with huge saucer areolas.",
+    );
+    expect(smallWithLargeAr.breast).toBe(smallRef.breast);
+    expect(smallWithLargeAr.intimate.nipples.shape).toBe("saucer");
+
+    // Unspecified-gender subject with nipple colour alone (including comma-separated) keeps neutral
+    // male = 0.5 and zero breast volume, while an explicit adjacent cup size still infers female.
+    const neutralPinkNip = readFigure(person({}, "other"), 1, undefined, "Pink nipples.");
+    expect(neutralPinkNip.male).toBe(0.5);
+    expect(neutralPinkNip.breast).toBe(0);
+    expect(neutralPinkNip.intimate.nipples.roseShift).toBeGreaterThan(0.5);
+    const neutralCommaNip = readFigure(person({ breasts: "Pale, pink nipples" }, "other"), 15);
+    expect(neutralCommaNip.male).toBe(0.5);
+    expect(neutralCommaNip.breast).toBe(0);
+    const cupWithNip = readFigure(person({ breasts: "EU 75C pink nipples" }, "other"), 15);
+    expect(cupWithNip.male).toBe(0);
+    expect(cupWithNip.breast).toBe(readFigure(person({ breasts: "EU 75C" }, "other"), 15).breast);
+
+    // Areolar gland descriptors (including coordinated adjectives) must not alter breast shape or firmness.
+    const breastBase = readFigure(person({ breasts: "EU 75C" }), 15).intimate.breasts;
+    expect(
+      readFigure(person({ breasts: "EU 75C" }), 15, undefined, "Asymmetric areolar glands.")
+        .intimate.breasts.shape,
+    ).toBe(breastBase.shape);
+    expect(
+      readFigure(person({ breasts: "EU 75C, asymmetric and prominent areolar glands" }), 15)
+        .intimate.breasts.shape,
+    ).toBe(breastBase.shape);
+    expect(
+      readFigure(person({ breasts: "EU 75C" }), 15, undefined, "Firm areolar glands.").intimate
+        .breasts.firmness,
+    ).toBeCloseTo(breastBase.firmness, 5);
+    expect(
+      readFigure(person({ breasts: "EU 75C, firm and prominent areolar glands" }), 15).intimate
+        .breasts.firmness,
+    ).toBeCloseTo(breastBase.firmness, 5);
+
+    // Negative <appearance> evidence (including trailing denials after comma/conjunction) excludes
+    // fallback shapes even when anchor.breasts is full, while past/depicted negations stay ignored.
+    expect(
+      readFigure(person({ breasts: "EU 75C" }), 1, undefined, "Not inverted nipples.").intimate
+        .nipples.shape,
+    ).not.toBe("inverted");
+    expect(
+      readFigure(person({ breasts: "EU 75C" }), 1, undefined, "Her nipples are pink, not inverted.")
+        .intimate.nipples.shape,
+    ).not.toBe("inverted");
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        1,
+        undefined,
+        "Her nipples are pink and not inverted.",
+      ).intimate.nipples.shape,
+    ).not.toBe("inverted");
+    expect(
+      readFigure(
+        person({ breasts: fullField.slice(0, 478) }),
+        1,
+        undefined,
+        "Not inverted nipples.",
+      ).intimate.nipples.shape,
+    ).not.toBe("inverted");
+    const negGlandApp = readFigure(
+      person({ breasts: "EU 75C" }),
+      15,
+      undefined,
+      "No prominent Montgomery glands.",
+    ).intimate.nipples;
+    expect(negGlandApp.shape).not.toBe("bumpy");
+    expect(negGlandApp.montgomery).toBeLessThan(0.35);
+    const pastNegGland = readFigure(
+      person({ breasts: "EU 75C" }),
+      15,
+      undefined,
+      "She used to have breasts with no prominent Montgomery glands.",
+    ).intimate.nipples;
+    expect(pastNegGland.shape).toBe(
+      readFigure(person({ breasts: "EU 75C" }), 15).intimate.nipples.shape,
+    );
+
+    // Negated inversion grades (I/II/III) and border traits must not fire as positive traits.
+    const notDeepInv = readFigure(person({ breasts: "EU 75C, not deeply inverted nipples" }), 15)
+      .intimate.nipples;
+    expect(notDeepInv.inversion).toBe(0);
+    expect(
+      readFigure(person({ breasts: "EU 75C, not grade II inverted nipples" }), 15).intimate.nipples
+        .inversion,
+    ).toBe(0);
+    expect(
+      readFigure(person({ breasts: "EU 75C, not grade 2 inverted nipples" }), 15).intimate.nipples
+        .inversion,
+    ).toBe(0);
+    const invNotDeep = readFigure(
+      person({ breasts: "EU 75C, inverted nipples, not deeply inverted" }),
+      15,
+    ).intimate.nipples;
+    expect(invNotDeep.shape).toBe("inverted");
+    expect(invNotDeep.inversion).toBeLessThan(0.85);
+    const baseBorder = readFigure(person({ breasts: "EU 75C" }), 15).intimate.nipples
+      .borderSoftness;
+    expect(
+      readFigure(person({ breasts: "EU 75C, areolas are not feathered" }), 15).intimate.nipples
+        .borderSoftness,
+    ).toBeCloseTo(baseBorder, 4);
+
+    // Papilla shape takes precedence over areola/gland modifiers (including within one clause)
+    // while keeping areola traits independent.
+    const tinyWide = readFigure(person({ breasts: "EU 75C, tiny nipples with wide areolas" }), 15)
+      .intimate.nipples;
+    expect(tinyWide.shape).toBe("petite");
+    expect(tinyWide.areolaScale).toBeGreaterThan(1.25);
+    const promPuffy = readFigure(
+      person({ breasts: "EU 75C, prominent nipples with puffy areolas" }),
+      15,
+    ).intimate.nipples;
+    expect(promPuffy.shape).toBe("prominent");
+    expect(promPuffy.puffiness).toBeGreaterThan(0.8);
+    const mixedPuffyClause = readFigure(
+      person({ breasts: "EU 75C, prominent nipples on areolas that are puffy" }),
+      15,
+    ).intimate.nipples;
+    expect(mixedPuffyClause.shape).toBe("prominent");
+    expect(mixedPuffyClause.puffiness).toBeGreaterThan(0.8);
+    const tinyGlandsClause = readFigure(
+      person({ breasts: "EU 75C, tiny nipples surrounded by prominent Montgomery glands" }),
+      15,
+    ).intimate.nipples;
+    expect(tinyGlandsClause.shape).toBe("petite");
+    expect(tinyGlandsClause.montgomery).toBeGreaterThan(0.8);
+
+    // Distinct inversion grades survive <appearance> extraction (prefix, post-predicate, and comma+following text).
+    const appGrade1 = readFigure(
+      person({ breasts: "EU 75C" }),
+      15,
+      undefined,
+      "Grade I inverted nipples.",
+    ).intimate.nipples;
+    const appGrade3 = readFigure(
+      person({ breasts: "EU 75C" }),
+      15,
+      undefined,
+      "Grade III inverted nipples.",
+    ).intimate.nipples;
+    const appParenGrade3 = readFigure(
+      person({ breasts: "EU 75C" }),
+      15,
+      undefined,
+      "Inverted nipples (grade 3).",
+    ).intimate.nipples;
+    const appPredGrade1 = readFigure(
+      person({ breasts: "EU 75C" }),
+      15,
+      undefined,
+      "Her nipples are inverted (grade I).",
+    ).intimate.nipples;
+    const appPredGrade3 = readFigure(
+      person({ breasts: "EU 75C" }),
+      15,
+      undefined,
+      "Her nipples are inverted (grade III).",
+    ).intimate.nipples;
+    const appCommaGrade3 = readFigure(
+      person({ breasts: "EU 75C" }),
+      15,
+      undefined,
+      "Inverted nipples, grade III with wide areolas.",
+    ).intimate.nipples;
+    expect(appGrade1.shape).toBe("inverted");
+    expect(appGrade1.inversion).toBeLessThan(0.55);
+    expect(appGrade3.inversion).toBeGreaterThan(0.85);
+    expect(appParenGrade3.inversion).toBeGreaterThan(0.85);
+    expect(appPredGrade1.inversion).toBeLessThan(0.55);
+    expect(appPredGrade3.inversion).toBeGreaterThan(0.85);
+    expect(appCommaGrade3.inversion).toBeGreaterThan(0.85);
+    expect(appCommaGrade3.areolaScale).toBeGreaterThan(1.25);
+
+    // Copula unilateral asymmetry preserves sign (size overrides positional higher; jewellery ignored).
+    expect(
+      readFigure(person({ breasts: "EU 75C, her right nipple is larger" }), 15).intimate.nipples
+        .asymmetry,
+    ).toBeLessThan(-0.18);
+    expect(
+      readFigure(person({ breasts: "EU 75C" }), 15, undefined, "Her right nipple is larger.")
+        .intimate.nipples.asymmetry,
+    ).toBeLessThan(-0.18);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        15,
+        undefined,
+        "Her right nipple is larger but her left nipple sits higher.",
+      ).intimate.nipples.asymmetry,
+    ).toBeLessThan(-0.18);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        15,
+        undefined,
+        "Her left areola sits slightly higher.",
+      ).intimate.nipples.asymmetry,
+    ).toBeGreaterThan(0.18);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        15,
+        undefined,
+        "Her larger right nipple ring is gold.",
+      ).intimate.nipples.asymmetry,
+    ).toBeCloseTo(readFigure(person({ breasts: "EU 75C" }), 15).intimate.nipples.asymmetry, 5);
+
+    // All recognised soft shade names (including compound shades) and border idioms must not soften tissue.
+    const pinkFirm = readFigure(person({ breasts: "EU 75C, pink nipples" }), 15).intimate.nipples
+      .firmness;
+    expect(
+      readFigure(person({ breasts: "EU 75C, soft pink nipples" }), 15).intimate.nipples.firmness,
+    ).toBeCloseTo(pinkFirm, 5);
+    expect(
+      readFigure(person({ breasts: "EU 75C, soft-edged areolas" }), 15).intimate.nipples.firmness,
+    ).toBeCloseTo(pinkFirm, 5);
+    expect(
+      readFigure(person({ breasts: "EU 75C" }), 15, undefined, "Her nipples are a soft plum color.")
+        .intimate.nipples.firmness,
+    ).toBeCloseTo(pinkFirm, 5);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        15,
+        undefined,
+        "Her nipples are a soft dusty rose color.",
+      ).intimate.nipples.firmness,
+    ).toBeCloseTo(pinkFirm, 5);
+
+    // Additional parser edge cases: intensified comma colour prefixes, explicit skin predicates,
+    // visible gland comma lists, breast predicates before glands, trailing denials before a skin clause,
+    // without grade II, multiword areola/gland predicates, direct-field jewellery guard, and present resets.
+    expect(readFigure(person({ breasts: "Pale, very pink nipples" }, "other"), 15)).toMatchObject({
+      male: 0.5,
+      breast: 0,
+    });
+    expect(readFigure(person({ breasts: "Pink, erect nipples" }, "other"), 15)).toMatchObject({
+      male: 0.5,
+      breast: 0,
+    });
+    expect(
+      readFigure(person({ skin: "Her skin is dark, pink nipples" }), 15).skin.tone,
+    ).toBeCloseTo(readFigure(person({ skin: "Her skin is dark" }), 15).skin.tone, 5);
+    expect(
+      readFigure(person({ breasts: "EU 75C, breasts with firm, visible areolar glands" }), 15)
+        .intimate.breasts.firmness,
+    ).toBeCloseTo(
+      readFigure(person({ breasts: "EU 75C, breasts with visible areolar glands" }), 15).intimate
+        .breasts.firmness,
+      5,
+    );
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C, breasts are asymmetric, prominent Montgomery glands" }),
+        15,
+      ).intimate.breasts.shape,
+    ).toBe("asymmetric");
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        1,
+        undefined,
+        "Her nipples are pink, not inverted, and her skin is pale.",
+      ).intimate.nipples.shape,
+    ).not.toBe("inverted");
+    expect(
+      readFigure(person({ breasts: "EU 75C, without grade II inverted nipples" }), 15).intimate
+        .nipples.inversion,
+    ).toBe(0);
+    expect(
+      readFigure(person({ breasts: "EU 75C, tiny nipples on areolas that are very puffy" }), 15)
+        .intimate.nipples.shape,
+    ).toBe("petite");
+    expect(
+      readFigure(
+        person({
+          breasts: "EU 75C, tiny nipples surrounded by Montgomery glands that are very prominent",
+        }),
+        15,
+      ).intimate.nipples.shape,
+    ).toBe("petite");
+    expect(
+      readFigure(
+        person({
+          breasts: "EU 75C, her left nipple sits higher, and her larger right nipple ring is gold",
+        }),
+        15,
+      ).intimate.nipples.asymmetry,
+    ).toBeGreaterThan(0.18);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        1,
+        undefined,
+        "She used to have large breasts, but now her nipples are not inverted.",
+      ).intimate.nipples.shape,
+    ).not.toBe("inverted");
+
+    // Additional parser edge cases: bright/hyphenated shade prefixes, standalone and subject-introduced gland lists,
+    // inline time adverbs, coordinated grade negations, degree adverbs in areola predicates, soft edges/borders,
+    // depicted/historical contrast scope, NBSP/multi-space jewellery guards, sentence-boundary skin tone,
+    // parenthetical nipple traits, and scar/location denial ownership.
+    expect(
+      readFigure(person({ breasts: "Bright pink, erect nipples" }, "other"), 15),
+    ).toMatchObject({
+      male: 0.5,
+      breast: 0,
+    });
+    expect(
+      readFigure(person({ breasts: "EU 75C. Firm, visible areolar glands." }), 15).intimate.breasts
+        .firmness,
+    ).toBeCloseTo(breastBase.firmness, 5);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        1,
+        undefined,
+        "Her nipples are currently not inverted.",
+      ).intimate.nipples.shape,
+    ).not.toBe("inverted");
+    expect(
+      readFigure(person({ breasts: "EU 75C, without a grade II inverted nipple" }), 15).intimate
+        .nipples.inversion,
+    ).toBe(0);
+    expect(
+      readFigure(person({ breasts: "EU 75C, without grade II or grade III inverted nipples" }), 15)
+        .intimate.nipples.inversion,
+    ).toBe(0);
+    expect(
+      readFigure(person({ breasts: "EU 75C, flat nipples on areolas that are somewhat puffy" }), 15)
+        .intimate.nipples.shape,
+    ).toBe("flat");
+    expect(
+      readFigure(person({ breasts: "EU 75C, classic nipples, areolas have soft edges" }), 15)
+        .intimate.nipples.firmness,
+    ).toBeCloseTo(pinkFirm, 5);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        15,
+        undefined,
+        "A portrait of her sister now shows breasts with no prominent Montgomery glands.",
+      ).intimate.nipples.shape,
+    ).toBe(readFigure(person({ breasts: "EU 75C" }), 15).intimate.nipples.shape);
+    expect(
+      readFigure(
+        person({
+          breasts: "EU 75C, her left nipple sits higher, and her larger right nipple  ring is gold",
+        }),
+        15,
+      ).intimate.nipples.asymmetry,
+    ).toBeGreaterThan(0.18);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        15,
+        undefined,
+        "Her left nipple sits higher, and her larger right nipple  ring is gold.",
+      ).intimate.nipples.asymmetry,
+    ).toBeGreaterThan(0.18);
+    expect(readFigure(person({ skin: "Dark. Pink nipples." }), 15).skin.tone).toBeCloseTo(
+      readFigure(person({ skin: "Dark" }), 15).skin.tone,
+      5,
+    );
+    expect(readFigure(person({ skin: "Dark with pink nipples" }), 15).skin.tone).toBeCloseTo(
+      readFigure(person({ skin: "Dark" }), 15).skin.tone,
+      5,
+    );
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        1,
+        undefined,
+        "She used to have large breasts, but her nipples are not inverted.",
+      ).intimate.nipples.shape,
+    ).not.toBe("inverted");
+    const scarDenial = readFigure(
+      person({ breasts: "EU 75C" }),
+      15,
+      undefined,
+      "pink nipples and no bumpy, raised scars on her skin",
+    ).intimate.nipples;
+    expect(scarDenial.shape).toBe(
+      readFigure(person({ breasts: "EU 75C" }), 15).intimate.nipples.shape,
+    );
+    expect(scarDenial.montgomery).toBeGreaterThan(0.8);
+
+    // Hyphenated colour prefixes, subject-introduced gland lists, participial continuations,
+    // coordinated negative grade lists, -ly degree adverbs, hyphenated shades & soft-at-edges,
+    // historical contrast objects vs independent present transitions, NBSP jewellery guards,
+    // separate nipple predicates after skin tone, breast predicates before gland denials,
+    // scar locations mentioning nipples, and parenthetical nipple modifiers.
+    expect(
+      readFigure(person({ breasts: "Bright-pink, erect nipples" }, "other"), 15),
+    ).toMatchObject({ male: 0.5, breast: 0 });
+    expect(readFigure(person({ breasts: "Nipples (small but firm)" }, "other"), 15)).toMatchObject({
+      male: 0.5,
+      breast: 0,
+    });
+    expect(
+      readFigure(person({ breasts: "EU 75C. Nipples (small but firm)." }), 15).intimate.breasts
+        .firmness,
+    ).toBeCloseTo(breastBase.firmness, 5);
+    expect(
+      readFigure(person({ breasts: "EU 75C. She has firm, visible areolar glands." }), 15).intimate
+        .breasts.firmness,
+    ).toBeCloseTo(breastBase.firmness, 5);
+    const roundFirmNoGlands = readFigure(
+      person({ breasts: "EU 75C. Round and firm, no visible Montgomery glands." }),
+      15,
+    ).intimate.breasts;
+    expect(roundFirmNoGlands.shape).toBe("round");
+    expect(roundFirmNoGlands.firmness).toBeGreaterThan(0.75);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        1,
+        undefined,
+        "Her nipples are pink, not inverted, and surrounded by smooth skin.",
+      ).intimate.nipples.shape,
+    ).not.toBe("inverted");
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C, without grade I, grade II or grade III inverted nipples" }),
+        15,
+      ).intimate.nipples.inversion,
+    ).toBe(0);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C, without grade I, grade II or grade III inverted nipples" }),
+        1,
+      ).intimate.nipples.shape,
+    ).not.toBe("inverted");
+    expect(
+      readFigure(person({ breasts: "EU 75C, without grade II and grade III inverted nipples" }), 15)
+        .intimate.nipples.inversion,
+    ).toBe(0);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C, flat nipples on areolas that are noticeably puffy" }),
+        15,
+      ).intimate.nipples.shape,
+    ).toBe("flat");
+    expect(
+      readFigure(person({ breasts: "EU 75C, soft-pink nipples" }), 15).intimate.nipples.firmness,
+    ).toBeCloseTo(pinkFirm, 5);
+    const softAtEdges = readFigure(
+      person({ breasts: "EU 75C" }),
+      15,
+      undefined,
+      "Her areolas are soft at the edges.",
+    ).intimate.nipples;
+    expect(softAtEdges.firmness).toBeCloseTo(pinkFirm, 5);
+    expect(softAtEdges.borderSoftness).toBeGreaterThan(0.75);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        15,
+        undefined,
+        "She used to have large breasts but no prominent Montgomery glands.",
+      ).intimate.nipples.shape,
+    ).toBe(readFigure(person({ breasts: "EU 75C" }), 15).intimate.nipples.shape);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        15,
+        undefined,
+        "A portrait of her sister shows breasts but no prominent Montgomery glands.",
+      ).intimate.nipples.shape,
+    ).toBe(readFigure(person({ breasts: "EU 75C" }), 15).intimate.nipples.shape);
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        1,
+        undefined,
+        "She used to have large breasts, and now her nipples are not inverted.",
+      ).intimate.nipples.shape,
+    ).not.toBe("inverted");
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        1,
+        undefined,
+        "She used to have large breasts, however, her nipples are not inverted.",
+      ).intimate.nipples.shape,
+    ).not.toBe("inverted");
+    expect(
+      readFigure(
+        person({ breasts: "EU 75C" }),
+        15,
+        undefined,
+        "Her left nipple sits higher, and her larger right nipple\u00a0ring is gold.",
+      ).intimate.nipples.asymmetry,
+    ).toBeGreaterThan(0.18);
+    expect(
+      readFigure(person({ skin: "Warm brown, her nipples are pink" }), 15).skin.tone,
+    ).toBeCloseTo(readFigure(person({ skin: "Warm brown" }), 15).skin.tone, 5);
+    const scarAroundNipples = readFigure(
+      person({ breasts: "EU 75C" }),
+      15,
+      undefined,
+      "Her nipples are pink and no bumpy, raised scars surround her nipples.",
+    ).intimate.nipples;
+    expect(scarAroundNipples.shape).toBe(
+      readFigure(person({ breasts: "EU 75C" }), 15).intimate.nipples.shape,
+    );
+    expect(scarAroundNipples.montgomery).toBeGreaterThan(0.8);
+
+    // Unstated male fallback stays within the original 5 baseline shapes.
+    for (let seed = 1; seed <= 60; seed++) {
+      expect(["classic", "flat", "prominent", "puffy", "inverted"]).toContain(
+        readFigure(person({}, "male"), seed).intimate.nipples.shape,
+      );
+    }
   });
 
   it("settles what no word says the same way every time, and apart for each person", () => {

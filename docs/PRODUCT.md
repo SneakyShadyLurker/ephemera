@@ -316,7 +316,10 @@ Ending a condition removes its effect without a new model call.
 The [face data upgrade](STORAGE.md#startup-verification-and-upgrades) clears
 old portrait matches. Your card, portrait, measurements and edits stay
 intact. For a previously analysed character, your configured figure model
-refreshes facial details once on the next eligible visit.
+refreshes facial details once on the next eligible visit. The ten-shape nipple
+upgrade likewise runs a one-time nipple and areola pass on previously analysed
+characters while keeping saved body measurements, facial fits, portraits and
+edits intact.
 
 On a card with a portrait, choose **Reconstruct face**. Check the crop.
 For a group, select a person above the crops. Even a full-body portrait can
@@ -369,8 +372,9 @@ pubic hair and shows a more detailed vulva. Tilt lower to see beneath
 folds or keep zooming at the closest distance for up to 3× magnification.
 Switching back restores the usual skin and grooming.
 
-In **Adjust anatomy**, **Vulva shape** offers eight profiles for figures
-with a vulva. **Apply** saves the shape. Clay only changes the current view.
+In **Adjust anatomy**, **Nipple shape** offers ten profiles and **Vulva shape**
+offers eight profiles for figures with a vulva. **Apply** saves the shape. Clay
+only changes the current view.
 You can also change the [hairstyle and hair condition](FIGURE.md#hair).
 Choose **From card** to restore either hair setting independently.
 

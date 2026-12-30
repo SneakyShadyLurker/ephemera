@@ -7,9 +7,11 @@ import {
   figureAppearanceHash,
   figureAppearanceHashV1,
   figureAppearanceHashV2,
+  figureAppearanceInput,
   figureExtractAnswerSchema,
   figureProfileWriteSchema,
   figureSubjectProfileSchema,
+  hasFigureExtraction,
   matchExtractedSubjects,
   matchesFigureAppearanceHash,
   matchPriorSubject,
@@ -23,10 +25,12 @@ import {
   sha256Hex,
 } from "./profile.ts";
 import {
+  figureExtractInstructions,
   figureExtractInstructionsBeforeAgeCheck,
   figureExtractInstructionsBeforeLargeVolumes,
+  figureExtractInstructionsV4,
 } from "./prompt.ts";
-import { BREAST_SHAPES, BUTT_SHAPES, FIGURE_PROFILE_VERSION } from "./spec.ts";
+import { BREAST_SHAPES, BUTT_SHAPES, FIGURE_PROFILE_VERSION, NIPPLE_SHAPES } from "./spec.ts";
 
 const makeEntry = (
   id: string,
@@ -1069,6 +1073,284 @@ describe("figure profile helpers", () => {
         figureProfileWriteSchema.parse({ appearanceHash: hashV2, subjects: [viaExtracted] }),
       ).not.toThrow();
     }
+
+    for (const nippleShape of NIPPLE_SHAPES) {
+      const viaOverride = resolveFigureSubject({
+        entry,
+        prior: baseline,
+        overrides: mergeUserOverrides(undefined, { intimate: { nippleShape } }),
+      });
+      expect(viaOverride.spec.intimate.nipples.shape).toBe(nippleShape);
+      expect(() =>
+        figureProfileWriteSchema.parse({ appearanceHash: hashV2, subjects: [viaOverride] }),
+      ).not.toThrow();
+
+      const viaExtracted = resolveFigureSubject({
+        entry,
+        prior: baseline,
+        extracted: figureExtractAnswerSchema.parse({
+          subjects: [{ name: "Nora", intimate: { nipples: { shape: nippleShape } } }],
+        }).subjects[0],
+      });
+      expect(viaExtracted.spec.intimate.nipples.shape).toBe(nippleShape);
+      expect(() =>
+        figureProfileWriteSchema.parse({ appearanceHash: hashV2, subjects: [viaExtracted] }),
+      ).not.toThrow();
+    }
+
+    // Overriding only nippleShape preserves explicit extracted dimensions across direct resolve and rebind,
+    // while clearing inversion when switching away from inverted.
+    const dimsExtracted = figureExtractAnswerSchema.parse({
+      subjects: [
+        {
+          name: "Nora",
+          intimate: {
+            nipples: {
+              shape: "saucer",
+              areolaScale: 1.6,
+              papillaScale: 1.45,
+              papillaWidth: 1.25,
+              montgomery: 0.82,
+              firmness: 0.32,
+            },
+          },
+        },
+      ],
+    }).subjects[0];
+    expect(dimsExtracted).toBeDefined();
+    const shapeOnlyOverride = resolveFigureSubject({
+      entry,
+      prior: baseline,
+      extracted: dimsExtracted,
+      overrides: { intimate: { nippleShape: "petite" } },
+    });
+    expect(shapeOnlyOverride.spec.intimate.nipples).toMatchObject({
+      shape: "petite",
+      areolaScale: 1.6,
+      papillaScale: 1.45,
+      papillaWidth: 1.25,
+      montgomery: 0.82,
+      firmness: 0.32,
+    });
+    const reboundDims = rebindProfileToSheet(
+      {
+        characterId: entry.id,
+        appearanceHash: hashV2,
+        subjects: [{ ...shapeOnlyOverride, version: 4 }],
+        revision: 1,
+        updatedAt: 1,
+      },
+      [entry],
+      hashV2,
+    );
+    expect(reboundDims.profile.subjects[0]?.spec.intimate.nipples).toMatchObject({
+      shape: "petite",
+      areolaScale: 1.6,
+      papillaScale: 1.45,
+      papillaWidth: 1.25,
+    });
+    const invExtracted = figureExtractAnswerSchema.parse({
+      subjects: [
+        {
+          name: "Nora",
+          intimate: { nipples: { shape: "inverted", inversion: 0.9, areolaScale: 1.5 } },
+        },
+      ],
+    }).subjects[0];
+    expect(invExtracted).toBeDefined();
+    const clearedInv = resolveFigureSubject({
+      entry,
+      prior: baseline,
+      extracted: invExtracted,
+      overrides: { intimate: { nippleShape: "classic" } },
+    });
+    expect(clearedInv.spec.intimate.nipples.shape).toBe("classic");
+    expect(clearedInv.spec.intimate.nipples.inversion).toBe(0);
+    expect(clearedInv.spec.intimate.nipples.areolaScale).toBe(1.5);
+
+    // Local-only card dimensions (without LLM extraction, or with partial extraction) also survive shape-only edits & rebind.
+    const wideCardEntry = makeEntry("cccccccc-cccc-4ccc-8ccc-ccccccccccc4", "Lina", "female", {
+      height: "167cm",
+      weight: "58kg",
+      breasts: "EU 75C, flat nipples with wide areolas",
+    });
+    const wideCardHash = figureAppearanceHash([wideCardEntry], ["Subject"]);
+    const localShapeEdit = resolveFigureSubject({
+      entry: wideCardEntry,
+      overrides: { intimate: { nippleShape: "petite" } },
+      newSeed: () => 4242,
+    });
+    expect(localShapeEdit.spec.intimate.nipples.shape).toBe("petite");
+    expect(localShapeEdit.spec.intimate.nipples.areolaScale).toBeGreaterThan(1.25);
+    const localRebound = rebindProfileToSheet(
+      {
+        characterId: wideCardEntry.id,
+        appearanceHash: wideCardHash,
+        subjects: [{ ...localShapeEdit, version: 4 }],
+        revision: 1,
+        updatedAt: 1,
+      },
+      [wideCardEntry],
+      wideCardHash,
+    );
+    expect(localRebound.profile.subjects[0]?.spec.intimate.nipples.shape).toBe("petite");
+    expect(localRebound.profile.subjects[0]?.spec.intimate.nipples.areolaScale).toBeGreaterThan(
+      1.25,
+    );
+    const partialExtracted = figureExtractAnswerSchema.parse({
+      subjects: [{ name: "Lina", intimate: { nipples: { shape: "saucer", papillaScale: 1.45 } } }],
+    }).subjects[0];
+    expect(partialExtracted).toBeDefined();
+    const partialShapeEdit = resolveFigureSubject({
+      entry: wideCardEntry,
+      extracted: partialExtracted,
+      overrides: { intimate: { nippleShape: "petite" } },
+      newSeed: () => 4242,
+    });
+    expect(partialShapeEdit.spec.intimate.nipples.shape).toBe("petite");
+    expect(partialShapeEdit.spec.intimate.nipples.areolaScale).toBeGreaterThan(1.25);
+    expect(partialShapeEdit.spec.intimate.nipples.papillaScale).toBe(1.45);
+
+    // Partial extraction omitting inversion grade retains the locally parsed Grade III grade across resolve & rebind.
+    const deepInvEntry = makeEntry("cccccccc-cccc-4ccc-8ccc-ccccccccccc5", "Vera", "female", {
+      height: "168cm",
+      weight: "59kg",
+      breasts: "EU 75C, deeply inverted nipples",
+    });
+    const deepInvHash = figureAppearanceHash([deepInvEntry], ["Subject"]);
+    const invShapeOnly = figureExtractAnswerSchema.parse({
+      subjects: [{ name: "Vera", intimate: { nipples: { shape: "inverted" } } }],
+    }).subjects[0];
+    expect(invShapeOnly).toBeDefined();
+    const resolvedDeepInv = resolveFigureSubject({
+      entry: deepInvEntry,
+      extracted: invShapeOnly,
+      newSeed: () => 5151,
+    });
+    expect(resolvedDeepInv.spec.intimate.nipples.shape).toBe("inverted");
+    expect(resolvedDeepInv.spec.intimate.nipples.inversion).toBeGreaterThan(0.85);
+    const reboundDeepInv = rebindProfileToSheet(
+      {
+        characterId: deepInvEntry.id,
+        appearanceHash: deepInvHash,
+        subjects: [{ ...resolvedDeepInv, version: 4 }],
+        revision: 1,
+        updatedAt: 1,
+      },
+      [deepInvEntry],
+      deepInvHash,
+    );
+    expect(reboundDeepInv.profile.subjects[0]?.spec.intimate.nipples.inversion).toBeGreaterThan(
+      0.85,
+    );
+
+    // Partial LLM extraction supplying inversion without repeating shape promotes shape to inverted,
+    // while explicit non-inverted shape or user lock clears inversion to 0.
+    const plainEntry = makeEntry("cccccccc-cccc-4ccc-8ccc-ccccccccccc6", "Tessa", "female", {
+      height: "168cm",
+      weight: "59kg",
+      breasts: "EU 75C",
+    });
+    const invOnlyExtract = figureExtractAnswerSchema.parse({
+      subjects: [{ name: "Tessa", intimate: { nipples: { inversion: 0.85 } } }],
+    }).subjects[0];
+    if (!invOnlyExtract) throw new Error("Missing parsed inversion extraction");
+    const promotedInv = resolveFigureSubject({
+      entry: plainEntry,
+      extracted: invOnlyExtract,
+      newSeed: () => 5152,
+    });
+    expect(promotedInv.spec.intimate.nipples.shape).toBe("inverted");
+    expect(promotedInv.spec.intimate.nipples.inversion).toBeCloseTo(0.85, 5);
+    const lockedOverInvOnly = resolveFigureSubject({
+      entry: plainEntry,
+      extracted: invOnlyExtract,
+      overrides: { intimate: { nippleShape: "classic" } },
+      newSeed: () => 5152,
+    });
+    expect(lockedOverInvOnly.spec.intimate.nipples.shape).toBe("classic");
+    expect(lockedOverInvOnly.spec.intimate.nipples.inversion).toBe(0);
+
+    // Explicit inversion: 0 without shape rules out inverted fallback (even on seed 1 which rolls 0.97887).
+    const zeroInvExtract = figureExtractAnswerSchema.parse({
+      subjects: [{ name: "Tessa", intimate: { nipples: { inversion: 0 } } }],
+    }).subjects[0];
+    const resolvedZeroInv = resolveFigureSubject({
+      entry: plainEntry,
+      extracted: zeroInvExtract,
+      newSeed: () => 1,
+    });
+    expect(resolvedZeroInv.spec.intimate.nipples.shape).not.toBe("inverted");
+    expect(resolvedZeroInv.spec.intimate.nipples.inversion).toBe(0);
+
+    // nipplesPending marks pre-v5 extracted readings incomplete and cannot be supplied by the model.
+    expect(
+      hasFigureExtraction({
+        ...promotedInv,
+        extracted: { ...invOnlyExtract, nipplesPending: true },
+      }),
+    ).toBe(false);
+    const strippedPending = figureExtractAnswerSchema.parse(
+      clampFigureExtractAnswer({
+        subjects: [
+          { name: "Tessa", nipplesPending: true, intimate: { nipples: { shape: "puffy" } } },
+        ],
+      }),
+    );
+    expect(strippedPending.subjects[0]?.nipplesPending).toBeUndefined();
+
+    // Current extraction prompt defines all 10 nipple shapes and relative scale anchors while v4 stays intact.
+    const currentPrompt = figureExtractInstructions();
+    for (const token of [
+      '"petite" (tiny/button)',
+      '"broad" (thick/wide/bulbous papilla)',
+      '"conical" (tapered/pointed cone)',
+      '"bumpy" (prominent Montgomery glands/pebbled)',
+      '"saucer" (very wide silver-dollar areola)',
+      '"areolaScale" (0.55..1.75, relative diameter, 1=typical)',
+      '"papillaScale" (0.55..1.75, relative height, 1=typical)',
+      '"papillaWidth" (0.65..1.55, relative width, 1=typical)',
+      '"inversion" (0 none, 0.4 mild/grade I, 0.7 moderate/grade II, 0.95 deep/grade III)',
+    ]) {
+      expect(currentPrompt).toContain(token);
+    }
+    expect(currentPrompt).not.toContain("1=38mm");
+    expect(figureExtractInstructionsV4()).not.toContain('"saucer"');
+
+    // Legacy v4 profiles missing the 6 new nipple fields parse safely and migrate cleanly without re-running the LLM.
+    const v4Hash = sha256Hex(
+      figureAppearanceInput([entry], ["Subject"], "", figureExtractInstructionsV4()),
+    );
+    expect(matchesFigureAppearanceHash(v4Hash, [entry], ["Subject"])).toBe(true);
+    const {
+      puffiness: _p,
+      borderSoftness: _b,
+      firmness: _f,
+      asymmetry: _a,
+      texture: _t,
+      inversion: _i,
+      ...v4Nipples
+    } = baseline.spec.intimate.nipples;
+    const parsedV4 = figureSubjectProfileSchema.parse({
+      ...baseline,
+      version: 4,
+      spec: { ...baseline.spec, intimate: { ...baseline.spec.intimate, nipples: v4Nipples } },
+    });
+    expect(parsedV4.spec.intimate.nipples.firmness).toBe(0.54);
+    expect(parsedV4.spec.intimate.nipples.borderSoftness).toBe(0.42);
+    const upgradedV4 = rebindProfileToSheet(
+      {
+        characterId: entry.id,
+        appearanceHash: v4Hash,
+        subjects: [parsedV4],
+        revision: 1,
+        updatedAt: 1,
+      },
+      [entry],
+      hashV2,
+    );
+    expect(upgradedV4.changed).toBe(true);
+    expect(upgradedV4.profile.subjects[0]?.version).toBe(FIGURE_PROFILE_VERSION);
 
     // A mild shape descriptor must not erase a saved model estimate
     // supported by explicit size evidence in the cast.

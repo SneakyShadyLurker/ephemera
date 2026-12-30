@@ -140,10 +140,10 @@ album image encoding, then flushes and closes all instances.
 
 Before listening, `persistence/verification.ts` decrypts every existing user
 database in memory, applies SQL migrations and synchronous native-data
-upgrades (`PRAGMA user_version`, currently native version 6), runs foreign-key
+upgrades (`PRAGMA user_version`, currently native version 7), runs foreign-key
 and SQLite integrity checks, and atomically writes back each changed snapshot
 inside the per-user loop. Each database upgrades sequentially from version 0
-to 6 inside its own transaction, rolling back that database on error. Startup
+to 7 inside its own transaction, rolling back that database on error. Startup
 aborts if any user database fails verification or fails to write; earlier user
 databases already written remain upgraded, so rolling back after a partial
 upgrade requires restoring the pre-deploy snapshot. Portrait files are checked
@@ -172,6 +172,10 @@ Upgrade steps:
   manual edits stay intact. Each changed profile gains one revision here.
   The [next eligible visit](FIGURE.md#from-words-to-numbers) saves the
   new fit separately. Reconstruct from the portrait to match it again.
+- 6 to 7 marks extracted subjects below fit version 5 (`nipplesPending`) so
+  their next eligible visit runs a one-time 10-shape nipple and areola pass
+  while keeping saved body measurements, facial fits, portraits, seeds and
+  manual edits intact. Each changed profile gains one revision here.
 
 ### HTTP caching
 

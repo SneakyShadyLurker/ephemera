@@ -31,6 +31,9 @@ export { HAIR_CONDITIONS, HAIR_STYLES, type HairCondition, type HairStyle } from
 export {
   buttShapePreset,
   DEFAULT_BUTT,
+  DEFAULT_NIPPLE_EXTRAS,
+  type NipplePreset,
+  nippleShapePreset,
 } from "./intimate.ts";
 export {
   applyUserOverrides,
@@ -124,6 +127,7 @@ export {
   type HairParting,
   type HairTie,
   type LabiaMinoraKind,
+  NIPPLE_SHAPES,
   type NippleShape,
   type Rgb,
   VULVA_SHAPES,

@@ -16,14 +16,17 @@ const {
   attribute,
   cameraProjectionMatrix,
   cameraWorldMatrix,
+  clamp,
   cos,
   dFdx,
   dFdy,
+  dot,
   float,
   Fn,
   If,
   instanceIndex,
   ivec2,
+  max,
   mix,
   modelViewMatrix,
   mx_fractal_noise_float,
@@ -240,29 +243,139 @@ function prepareAttachedTransform(
   if (xform.kind === "matrix") {
     const mBuf = read(xform.buf);
     const baseOff = xform.offset.toUint().toVar();
-    const columns = (base: N) =>
-      [0, 1, 2, 3].map((i) => mBuf.element(base.add(i)).xyz.toVar()) as [N, N, N, N];
-    const current = columns(baseOff);
-    const previous = columns(baseOff.add(xform.buf.count / 2));
-    const [c0, c1, c2] = current;
-    const transform = ([x, y, z]: [N, N, N, N], p: N) => x.mul(p.x).add(y.mul(p.y)).add(z.mul(p.z));
-    return (pos, norm, tan = null) => ({
-      pos: transform(current, pos).add(current[3]),
-      before: transform(previous, pos).add(previous[3]),
-      // Normals transform by inverse transpose. The positive determinant
-      // cancels on normalization, so only the three cofactors are needed.
-      norm:
-        norm === null
-          ? null
-          : normalize(
-              tsl
-                .cross(c1, c2)
-                .mul(norm.x)
-                .add(tsl.cross(c2, c0).mul(norm.y))
-                .add(tsl.cross(c0, c1).mul(norm.z)),
-            ),
-      tan: tan === null ? null : vec4(normalize(transform(current, tan.xyz)), tan.w),
-    });
+    // Each side occupies 8 vec4s in one single binding (curr at baseOff, prev at baseOff + half):
+    // 0..3: skin-tracked affine delta matrix cols + (bendU, bendV, compressN, bulgeR) in .w
+    // 4: (pRoot.xyz, cushionN), 5: (uAxis.xyz, invH), 6: (vAxis.xyz, 0), 7: (nAxis.xyz, 0)
+    const loadFrame = (base: N) => {
+      const s0 = mBuf.element(base).toVar();
+      const s1 = mBuf.element(base.add(1)).toVar();
+      const s2 = mBuf.element(base.add(2)).toVar();
+      const s3 = mBuf.element(base.add(3)).toVar();
+      const s4 = mBuf.element(base.add(4)).toVar();
+      const s5 = mBuf.element(base.add(5)).toVar();
+      const s6 = mBuf.element(base.add(6)).toVar();
+      const s7 = mBuf.element(base.add(7)).toVar();
+      return { s0, s1, s2, s3, s4, s5, s6, s7 };
+    };
+    const curr = loadFrame(baseOff);
+    const prev = loadFrame(baseOff.add(xform.buf.count / 2));
+
+    const deformPos = (f: ReturnType<typeof loadFrame>, p: N) => {
+      const pBase = f.s0.xyz
+        .mul(p.x)
+        .add(f.s1.xyz.mul(p.y))
+        .add(f.s2.xyz.mul(p.z))
+        .add(f.s3.xyz)
+        .toVar();
+      const rel = pBase.sub(f.s4.xyz).toVar();
+      const uAx = f.s5.xyz;
+      const vAx = f.s6.xyz;
+      const nAx = f.s7.xyz;
+      const du = dot(rel, uAx).toVar();
+      const dv = dot(rel, vAx).toVar();
+      const dn = dot(rel, nAx).toVar();
+      const invH = f.s5.w;
+      const enabled = invH.greaterThan(1e-5).toVar();
+      const h = clamp(dn.mul(invH), 0, 1).toVar();
+      const h2 = h.mul(h).toVar();
+      const active = enabled
+        .and(dn.greaterThan(0))
+        .and(dn.mul(invH).lessThan(1))
+        .select(float(1), float(0))
+        .toVar();
+      const dhDdn = active.mul(invH).toVar();
+
+      // C1 radial Poisson bulge over h in [0, 0.35] with exact analytic derivative.
+      const sr = clamp(h.div(0.35), 0, 1).toVar();
+      const rEnv = sr.mul(sr).mul(float(3).sub(sr.mul(2)));
+      const drEnvDh = sr
+        .greaterThan(0)
+        .and(sr.lessThan(1))
+        .select(sr.mul(float(1).sub(sr)).mul(6 / 0.35), float(0));
+      const bulgeM1 = f.s3.w.sub(1).toVar();
+      const rScale = float(1).add(bulgeM1.mul(rEnv)).toVar();
+      const drDdn = bulgeM1.mul(drEnvDh).mul(dhDdn).toVar();
+
+      // Strictly monotone C1 axial mapping (jn >= 0.21 > 0 for every valid bend/compress/cushion).
+      const sAx = max(float(0.45), float(1).sub(f.s2.w)).toVar();
+      const H = invH.greaterThan(1e-5).select(float(1).div(invH), float(0)).toVar();
+      const cShift = clamp(f.s4.w, sAx.mul(H).mul(-0.22), H.mul(0.22)).toVar();
+      const uCush = h2.mul(float(3).sub(h.mul(2)));
+      const duCushDh = h.mul(float(1).sub(h)).mul(6);
+      const bendU = f.s0.w;
+      const bendV = f.s1.w;
+      const bend2 = bendU.mul(bendU).add(bendV.mul(bendV)).toVar();
+      const foreshort = bend2.mul(invH).mul(h2).mul(h).mul(-0.22);
+      const dForeshortDdn = bend2.mul(invH).mul(invH).mul(h2).mul(active).mul(-0.66);
+      const dnAct = clamp(dn, float(0), H);
+
+      const dU = du.mul(rScale.sub(1)).add(bendU.mul(h2));
+      const dV = dv.mul(rScale.sub(1)).add(bendV.mul(h2));
+      const dN = dnAct.mul(sAx.sub(1)).add(cShift.mul(uCush)).add(foreshort);
+      const posOut = pBase.add(uAx.mul(dU)).add(vAx.mul(dV)).add(nAx.mul(dN));
+
+      // Exact upper-triangular Jacobian columns in (uAx, vAx, nAx): diag(rScale, rScale, jn) + (ju, jv) in col 3.
+      const ju = du.mul(drDdn).add(bendU.mul(h).mul(dhDdn).mul(2));
+      const jv = dv.mul(drDdn).add(bendV.mul(h).mul(dhDdn).mul(2));
+      const jn = max(
+        float(0.15),
+        float(1)
+          .add(active.mul(sAx.sub(1)))
+          .add(cShift.mul(duCushDh).mul(dhDdn))
+          .add(dForeshortDdn),
+      );
+      return { posOut, rScale, ju, jv, jn };
+    };
+
+    const [c0, c1, c2] = [curr.s0.xyz, curr.s1.xyz, curr.s2.xyz];
+    const linear = (v: N) => c0.mul(v.x).add(c1.mul(v.y)).add(c2.mul(v.z));
+    return (pos, norm, tan = null) => {
+      const { posOut, rScale, ju, jv, jn } = deformPos(curr, pos);
+      const { posOut: beforeOut } = deformPos(prev, pos);
+      let normOut: N | null = null;
+      let tanOut: N | null = null;
+      if (norm !== null || tan !== null) {
+        const uAx = curr.s5.xyz;
+        const vAx = curr.s6.xyz;
+        const nAx = curr.s7.xyz;
+        if (norm !== null) {
+          // Base affine inverse-transpose via cofactors, then exact J^-T of the full nonlinear deformPos.
+          const nBase = normalize(
+            tsl
+              .cross(c1, c2)
+              .mul(norm.x)
+              .add(tsl.cross(c2, c0).mul(norm.y))
+              .add(tsl.cross(c0, c1).mul(norm.z)),
+          ).toVar();
+          const nu = dot(nBase, uAx);
+          const nv = dot(nBase, vAx);
+          const nn = dot(nBase, nAx);
+          const invR = float(1)
+            .div(max(float(0.25), rScale))
+            .toVar();
+          const nuN = nu.mul(invR);
+          const nvN = nv.mul(invR);
+          const nnN = nn.sub(ju.mul(nu).add(jv.mul(nv)).mul(invR)).div(jn);
+          normOut = normalize(uAx.mul(nuN).add(vAx.mul(nvN)).add(nAx.mul(nnN)));
+        }
+        if (tan !== null) {
+          const tBase = linear(tan.xyz).toVar();
+          const tu = dot(tBase, uAx);
+          const tv = dot(tBase, vAx);
+          const tn = dot(tBase, nAx);
+          const tuN = tu.mul(rScale).add(ju.mul(tn));
+          const tvN = tv.mul(rScale).add(jv.mul(tn));
+          const tnN = tn.mul(jn);
+          tanOut = vec4(normalize(uAx.mul(tuN).add(vAx.mul(tvN)).add(nAx.mul(tnN))), tan.w);
+        }
+      }
+      return {
+        pos: posOut,
+        before: beforeOut,
+        norm: normOut,
+        tan: tanOut,
+      };
+    };
   }
   return (pos, norm, tan = null) => {
     const wToe = smoothstep(xform.pivotZ.sub(0.012), xform.pivotZ.add(0.014), pos.z);

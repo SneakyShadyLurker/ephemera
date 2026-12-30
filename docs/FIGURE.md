@@ -82,6 +82,9 @@ values.
   `facePending` survives local refits. The next successful analysis with
   a configured model reads facial traits and facial hair once, then clears
   the flag even if the answer names neither. The saved body and edits still apply.
+  After the 10-shape nipple upgrade, `nipplesPending` follows the same one-time
+  path, updating `intimate.nipples` on the next model analysis while preserving
+  saved measurements, facial traits, portraits and edits.
 - Each subject has a stable `seed` and a sparse model extraction
   snapshot (`extracted`, including the saved card fingerprint `ageSource`
   for an age read before fitting), canonical resolved `spec` + `facts`, user-locked
@@ -104,8 +107,8 @@ Subsequent visits reuse the stored values. Configuring a model later allows
 a local fit to gain an extraction. **Refresh anatomy** re-runs extraction
 while keeping each subject's seed, portrait and edits. **Adjust anatomy**
 includes measurements, regional proportions, facial features, bust volume
-and shape, butt shape, vulva shape where applicable, skin tone, undertone,
-freckles and grooming.
+and shape, nipple shape, butt shape, vulva shape where applicable, skin tone,
+undertone, freckles and grooming.
 **Apply** sends only your changes to
 `PATCH /api/figure/:characterId/subjects/:subjectId` with the profile revision.
 Under **Facial features**, moving a slider locks it. **Shift** measures a
@@ -269,7 +272,11 @@ abdominal adjustment that prevents growth.
   `teardrop`, `bell`, `athletic`, `eastWest`, `sideSet`, `closeSet`, `slender`,
   `conical`, `relaxed`, `asymmetric`) with upper/lower fullness, spacing,
   splay, projection, conicality, ptosis, firmness, and asymmetry variations,
-  plus nipple and areola shape, size, and tone (`intimate.ts`).
+  plus ten nipple and areola phenotypes (`classic`, `petite`, `puffy`, `prominent`,
+  `broad`, `conical`, `flat`, `inverted`, `bumpy`, `saucer`) with areola and
+  papilla scale, papilla width, puffiness, border softness, firmness, asymmetry,
+  surface texture, inversion grade, Montgomery tubercle prominence, and tone
+  (`intimate.ts`).
 - `ethnicity` divides proportions across the four ancestry groups in the face
   model and sets baseline skin tone and undertone.
 - [Facial features](../packages/core/src/figure/features.ts) cover 84 controls
@@ -460,14 +467,20 @@ the side view supplies projection between waist and fold. The engine applies
 the difference from a neutral contour to the fitted pelvis. It compensates
 for changes in circumference when the card specifies a hip measurement.
 
-The four nipple close-ups inform the proportions of the papilla and areola.
-The inverted profile is an estimate. A study of 600 adult breasts
-(PMID 18626683) gives a scale check for the diameters. Each side uses
-the central relief of its own dome to place the attachment after gravity
-and contact. It follows that point on the subdivided skin. The local scale sets
-the areola's outline and relief and seats the papilla on the curved
-surface. In motion, the base stretches and shears with the skin. The
-attachment adjusts its height to preserve volume.
+The nipple close-ups inform the proportions of the papilla and areola across
+the ten phenotypes (`body/sections.ts`); the inverted and derived profiles are
+modelling estimates. A study of 600 adult breasts (PMID 18626683) gives a scale
+check for the diameters. Each side uses the central relief of its own dome to
+place the attachment after gravity and contact, following the L5 subdivided skin
+in `render/areola.ts` and `render/nipples.ts`. The local scale sets the
+areola's outline, 16 per-person seeded 3D Montgomery tubercles, smooth-muscle
+puckering, and dome or inversion dimple, and seats the 80×128 papilla mesh on
+the curved surface. In motion, the base stretches and shears with the skin while
+a viscoelastic cantilever and contact solver (`sim/nipple.ts`, mirrored in
+`render/dynamics.ts`) integrates inertia, firmness- and state-dependent bending
+and axial resistance, subareolar cushion compliance, volume-preserving Poisson
+radial bulge, and Coulomb sliding friction against moving palms, upper-arm and
+thigh capsules, the opposing breast medial cleavage plane, and the floor.
 
 `sim/material.ts` estimates density, stiffness and damping in two layers
 between the muscle wall and the skin. The breast mixture uses nominal
@@ -555,8 +568,9 @@ leaving sideways motion and contact free.
 
 `sim/engine.test.ts` checks height, girths, displaced volume, landmark
 direction and equilibrium, and `sim/engine.shapes.test.ts` the named shapes.
-`sim/contact.test.ts` and `sim/dynamic.test.ts` check the transfer of
-material properties, contact, motion and convergence,
+`sim/contact.test.ts`, `sim/dynamic.test.ts` and `sim/nipple.test.ts` check the
+transfer of material properties, contact, viscoelastic nipple response, motion
+and convergence,
 `sim/dynamic.clips.test.ts` whole clips, and `sim/orientation*.test.ts` that
 no active breast or gluteal cell of an extreme body turns inside out as it
 bends and walks. A test file runs on one worker,
@@ -977,12 +991,13 @@ levels three through six are composed once into a single sparse operator from
 level two, and surface positions ping-pong in place across displayed poses.
 At full-body distances where regional triangles are sub-pixel, visibility-buffer
 rendering uses the conforming level-two mesh (about 508k vertices and 1.02M
-triangles); close-ups switch to the full 1.69M-vertex, 3.39M-triangle mesh
-partitioned into 15 anatomical frustum bands. Local refinement
+triangles); close-ups switch to the full 1.80M-vertex, 3.60M-triangle mesh
+partitioned into 15 anatomical frustum bands, with level-five refinement over
+each breast areola. Local refinement
 also covers the ear and jaw. Between levels the renderer checks how far the
 control points moved along the surface normal. It refines sharply curved
 areas and uses both faces of each shared edge at a resolution boundary.
-The current template produces about 1.69 million vertices and 3.39 million
+The current template produces about 1.80 million vertices and 3.60 million
 triangles. The shared mesh refines the full range of seeded forehead
 grooves, including the shoulders on either side of each groove.
 The renderer caches fixed facial relief in
@@ -1044,7 +1059,9 @@ are linear data. The person's seed places the detail before shaping or motion.
   film and fine hair sheen. Local UV scale, directional arm veins and
   highlight filtering adapt techniques from humanLab to the GNM mesh.
 
-The separate areola and intimate maps use their own local coordinates.
+The separate 4096 × 2048 linear `areola.avif` (2048 × 2048 relief and
+pigment/vascular/pucker panels, generated by `scripts/figure/complexion.py`)
+and intimate maps use their own local coordinates.
 Each iris has its own texture orientation. The cornea reflects the sun,
 the window and the cooler ceiling above the warm floor. The moving lids
 shade the reflection.
@@ -1176,7 +1193,7 @@ and textures stay there. The encrypted library stores only the compact
 [profile](#from-words-to-numbers).
 
 Opening a figure loads three.js, the simulation engine, the 10.10 MB
-`assets/body.gnm` model and 3.13 MB of AVIF surface textures through
+`assets/body.gnm` model and 3.33 MB of AVIF surface textures through
 `loader.ts`. `app/preload.ts` never prefetches them.
 
 The first textured close-up requests `assets/face-hd.avif` (4.11 MB). Its 4096 × 4096
@@ -1239,8 +1256,9 @@ pair of synthetic characters in Chromium.
   assumes uniform density for the centre of mass and solves only height and
   a limited pitch. It does not simulate a mattress or passive articulation
   of every joint. An explicitly braced limb can unload nearby tissue.
-  The papilla follows the skin and
-  has no independent contact solver. Contact is within one body. The palm
+  Nipple-areola dynamics use a single-mode viscoelastic cantilever and tip-probe
+  contact model calibrated by phenotype and physiological state, not a
+  volumetric finite-element mesh. Contact is within one body. The palm
   approximates pressure over a patch. Individual fingers and garment
   thickness have no separate collision solve.
 - Supported ranges are ages 18 to 90, heights 145 to 205 cm, and BMI 15 to 55.
