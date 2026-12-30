@@ -467,6 +467,22 @@ test("a group stands side by side, and one of them alone", async ({ page, reques
     "aria-pressed",
     "false",
   );
+
+  // Standing restores a head-on, full-length view even after a manual turn.
+  const standing = page.getByRole("button", { name: "Standing", exact: true });
+  await standing.click();
+  await drawFrames(page, 2);
+  await expect(page.getByRole("button", { name: "Front", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  const fullLength = await covered(page);
+  expect(fullLength).toBeGreaterThan(0.025);
+  expect(fullLength).toBeLessThan(1.5 * together);
+  const side = page.getByRole("button", { name: "Side", exact: true });
+  await side.click();
+  await expect(side).toHaveAttribute("aria-pressed", "true");
+  await expect(standing).toHaveAttribute("aria-pressed", "true");
 });
 
 test("motion carries through a state change and returns to a moving idle", async ({

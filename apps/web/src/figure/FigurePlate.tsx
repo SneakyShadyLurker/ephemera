@@ -255,7 +255,7 @@ function StudioPlate({
       data-figure={state}
       aria-busy={state === "building"}
       className={cn(
-        "relative isolate grid min-h-0 overflow-hidden rounded-xl bg-canvas text-ink",
+        "relative isolate grid min-h-min overflow-hidden rounded-xl bg-canvas text-ink desktop:min-h-0",
         LEAF_EDGE,
         className,
       )}
@@ -289,11 +289,11 @@ function StudioPlate({
         </InlineStatus>
       )}
       {failure === null && (
-        <div className="pointer-events-none absolute inset-0 z-(--z-raised) flex flex-col-reverse items-end justify-between p-3 tablet:flex-row">
-          <div
-            ref={controls}
-            className="pointer-events-auto flex flex-wrap items-center gap-2 max-tablet:self-start"
-          >
+        <div
+          ref={controls}
+          className="@container/controls pointer-events-none z-(--z-raised) mx-3 mt-48 mb-3 flex items-end gap-2 self-end max-tablet:flex-wrap desktop:mt-0"
+        >
+          <div className="contents flex-wrap items-center gap-2 *:pointer-events-auto tablet:flex">
             <ToggleGroup
               aria-label="View"
               disabled={!standing}
@@ -338,7 +338,12 @@ function StudioPlate({
                 }}
               >
                 {STATES.map(([stateKey, name]) => (
-                  <ToggleGroupItem key={stateKey} value={stateKey} labelled>
+                  <ToggleGroupItem
+                    key={stateKey}
+                    value={stateKey}
+                    labelled
+                    className="@max-[20rem]/controls:px-1.5"
+                  >
                     {name}
                   </ToggleGroupItem>
                 ))}
@@ -346,6 +351,7 @@ function StudioPlate({
             )}
             <ToggleGroup
               aria-label="Motion"
+              className="max-w-full flex-wrap"
               disabled={!standing}
               value={[motion]}
               onValueChange={(value) => {
@@ -354,7 +360,12 @@ function StudioPlate({
               }}
             >
               {FIGURE_MOTIONS.map((key) => (
-                <ToggleGroupItem key={key} value={key} labelled>
+                <ToggleGroupItem
+                  key={key}
+                  value={key}
+                  labelled
+                  className="@max-[20rem]/controls:px-1.5"
+                >
                   {key.charAt(0).toUpperCase() + key.slice(1)}
                 </ToggleGroupItem>
               ))}
@@ -378,6 +389,7 @@ function StudioPlate({
               <ToggleGroupItem
                 value="trace"
                 labelled
+                className="@max-[19rem]/controls:touch:w-15 @max-[19rem]/controls:touch:px-1"
                 title="Trace additional light bounces during motion. Uses more GPU time."
               >
                 Path tracing
@@ -387,7 +399,7 @@ function StudioPlate({
           <div
             role="toolbar"
             aria-label="Turn and zoom"
-            className="pointer-events-auto flex gap-0.5 rounded-lg border border-rush bg-canvas p-0.5"
+            className="pointer-events-auto ml-auto flex shrink-0 gap-0.5 rounded-lg border border-rush bg-canvas p-0.5"
           >
             {(
               [
