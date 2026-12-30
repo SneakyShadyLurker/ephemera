@@ -13,7 +13,7 @@ import poresUrl from "../assets/pores.avif";
 import socksUrl from "../assets/socks.avif";
 import tintUrl from "../assets/tint.avif";
 import { CHEEK } from "../body/beard.ts";
-import { HAIRLINE, HAIRLINE_STEP, WHORL } from "../body/scalp.ts";
+import { HAIRLINE, HAIRLINE_STEP, partAt, WHORL } from "../body/scalp.ts";
 import { foreheadY } from "./facial.ts";
 import { garment } from "./garment.ts";
 import { StudioLighting } from "./light.ts";
@@ -831,7 +831,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const ahead = mix(wx, part, smoothstep(wz, 0.045, r.z))
         .add(sin(r.z.mul(61)).mul(0.0014))
         .add(sin(r.z.mul(198)).mul(0.0005));
-      const divide = r.z.lessThan(wz).select(smoothstep(-0.05, wz, r.z).mul(wx), ahead);
+      const divide = r.z.lessThan(wz).select(smoothstep(-0.05, wz, r.z).mul(partAt(0, wz)), ahead);
       const gap = smoothstep(sin(r.z.mul(537)).mul(0.00045).add(0.0019), 0, abs(r.x.sub(divide)))
         .mul(max(smoothstep(wz, 0.02, r.z), twins))
         .mul(max(smoothstep(1.63, 1.67, r.y), twins))

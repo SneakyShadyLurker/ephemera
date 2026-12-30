@@ -363,6 +363,12 @@ class Groomer {
     );
   }
 
+  /** How long hair is cut at a height, beside the length on top. */
+  private local([, y]: Vec): number {
+    const { sides, length } = this.hair;
+    return mix(Math.min(1, sides / length), 1, smooth(1.6, 1.675, y));
+  }
+
   private habit(t: Vec, kind: number): Habit {
     const { styling, hair, next, head } = this;
     const mess = hair.mess;
@@ -370,9 +376,8 @@ class Groomer {
     const towardsCrown = smooth(1.6, 1.69, t[1]);
     const face = smooth(0.05, 0.11, t[2]);
     const fall = drop(hair);
-    const sides = mix(Math.min(1, hair.sides / hair.length), 1, smooth(1.6, 1.675, t[1]));
     const shorter =
-      sides -
+      this.local(t) -
       styling.layer * towardsCrown * (0.35 + 0.65 * next()) -
       styling.frame * face * (0.25 + 0.4 * next());
     const jag = styling.jag * (this.wander(t, 90, 3) + next() - 0.7);
@@ -541,7 +546,8 @@ class Groomer {
     // Round off towards the face and the neck, as it is shaped with the shears.
     const edge = 0.5 + 0.5 * smooth(0, 0.036, margin(t, 0));
     const size =
-      long(...sub(p, middle)) + 0.4 * hair.length * edge * (0.97 + 0.07 * this.wander(t, 60, 4));
+      long(...sub(p, middle)) +
+      0.4 * hair.length * this.local(t) * edge * (0.97 + 0.07 * this.wander(t, 60, 4));
     const goal = add(middle, unit([1.03 * out[0], out[1] + 0.16 * edge, out[2]]), size);
     const reach = 1 - 0.36 * next() ** 1.5;
     const bow: Vec = [0.012 * (next() - 0.5), 0.012 * (next() - 0.5), 0.012 * (next() - 0.5)];

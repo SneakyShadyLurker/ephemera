@@ -155,20 +155,27 @@ describe("hair", () => {
     }
   });
 
-  it("cuts the sides of long hair to their own length", () => {
-    const { hair } = specOf({ hair: "long black hair with an undercut and shaved sides" });
-    const near = (sides: number) => {
-      const { spines } = atOnce(prepareHair(model, skin, { ...hair, sides }, 5))!;
-      let short = 0;
+  it.each([
+    // Shaved, half as long, and an afro, which grows outwards and not down.
+    ["long black hair with an undercut and shaved sides", 0.55, 0.01],
+    ["long straight hair", 0.55, 0.28],
+    ["afro", 0.3, 0.15],
+  ])("cuts the sides to their own length: %s", (words, length, sides) => {
+    const { hair } = specOf({ hair: words });
+    /** How long the hair is that grows behind the ears, on average. */
+    const nape = (sides: number) => {
+      const { spines } = atOnce(prepareHair(model, skin, { ...hair, length, sides }, 5))!;
+      let sum = 0;
+      let count = 0;
       for (let i = 0; i < spines.length; i += 4 * GUIDE_POINTS) {
-        const tip = i + 4 * (GUIDE_POINTS - 1);
-        const [x, y, z] = [0, 1, 2].map((k) => spines[tip + k]! - spines[i + k]!);
-        if (Math.hypot(x!, y!, z!) < 0.02) short++;
+        if (crown - spines[i + 1]! < 0.11) continue;
+        for (let j = i; j < i + 4 * (GUIDE_POINTS - 1); j += 4)
+          sum += Math.hypot(...[0, 1, 2].map((k) => spines[j + 4 + k]! - spines[j + k]!));
+        count++;
       }
-      return short / (spines.length / (4 * GUIDE_POINTS));
+      return sum / count;
     };
-    expect(near(hair.sides)).toBeGreaterThan(0.3);
-    expect(near(hair.length)).toBeLessThan(0.05);
+    expect(nape(sides)).toBeLessThan(0.75 * nape(length));
   });
 
   // One cut for every way a guide grows. A tall, heavy man and a slight woman differ most.
