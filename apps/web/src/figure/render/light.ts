@@ -236,7 +236,7 @@ export class HairLighting extends StudioLighting {
       .pow(float(0.8).div(difference))
       .mul(lobe(0.15, 0.26))
       .mul(exp(azimuth.mul(17).sub(16.78)))
-      .mul(0.06);
+      .mul(0.085);
     // Light that has wandered between fibres takes on their colour as it goes deeper.
     const luma = colour.dot(vec3(0.2126, 0.7152, 0.0722)).max(0.001);
     const wander = this.viewAcross
@@ -248,7 +248,7 @@ export class HairLighting extends StudioLighting {
       .pow(mix(0.82, 0.62, luma.sqrt()))
       .mul(colour.div(luma).pow(through.oneMinus().mul(0.3)))
       .mul(wander)
-      .mul(0.5);
+      .mul(0.66);
     return { glint: surface.add(back).add(behind).toVar(), scattered };
   }
 
@@ -280,7 +280,7 @@ export class HairLighting extends StudioLighting {
       reflectedLight: { indirectSpecular: N };
     };
     reflectedLight.indirectSpecular.addAssign(
-      radiance.mul(open.mul(open)).mul(colour.pow(vec3(0.85)).mul(0.17).add(0.019)),
+      radiance.mul(open.mul(open)).mul(colour.pow(vec3(0.85)).mul(0.17).add(0.009)),
     );
   }
 
