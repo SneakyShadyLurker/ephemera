@@ -1,6 +1,7 @@
 import { canShowFigure, type FigureSpec } from "@ephemera/core";
 import type { DynamicRigData } from "../sim/dynamic.ts";
 import { hipContact } from "./hand.ts";
+import { danceIdle, easeQuintic, gesture, IDLE_SECONDS, idleExpression } from "./idle.ts";
 import { type BodyModel, clamp, mix, smooth } from "./model.ts";
 import type { PoseFrame, Vec } from "./pose.ts";
 
@@ -18,14 +19,20 @@ export type FigureMotion = (typeof FIGURE_MOTIONS)[number];
 export type PlaybackMotion = FigureMotion | "relaxedIdle";
 
 const TAU = Math.PI * 2;
-export const IDLE_SECONDS = 20;
+
+export { IDLE_SECONDS };
 export const BEND_SECONDS = 4.8;
 export type IdleStyle = "relaxed" | { readonly hip: Vec };
 
 /** Fitted and extracted ages can be clamped to 18 even for younger subjects. */
-export function idleStyle(spec: FigureSpec, model: BodyModel, rig: DynamicRigData): IdleStyle {
+export function idleStyle(
+  spec: FigureSpec,
+  model: BodyModel,
+  rig: DynamicRigData,
+  load = forwardLoad(model, rig, spec.weight),
+): IdleStyle {
   if (!canShowFigure(spec) || spec.male >= 0.5) return "relaxed";
-  const hip = hipContact(model, rig);
+  const hip = hipContact(model, rig, load.clearance);
   return hip ? { hip } : "relaxed";
 }
 
@@ -64,17 +71,8 @@ const idleTime = (time: number, phase: number) =>
 export function windAt(motion: FigureMotion, time: number): readonly [number, number] {
   if (motion !== "idle") return [2.1 * time, 4.3 * time];
   const phase = ((time % IDLE_SECONDS) * TAU) / IDLE_SECONDS;
-  return [7 * phase, 13 * phase];
+  return [8 * phase, 17 * phase];
 }
-
-/** Quintic easing starts and finishes each impulse at zero speed and acceleration. */
-function easeQuintic(start: number, end: number, t: number): number {
-  const u = clamp((t - start) / (end - start), 0, 1);
-  return u ** 3 * (10 + u * (6 * u - 15));
-}
-
-const gesture = (t: number, start: number, inAt: number, outAt: number, end: number) =>
-  easeQuintic(start, inAt, t) - easeQuintic(outAt, end, t);
 
 const smooth01 = (t: number): number => {
   const c = clamp(t, 0, 1);
@@ -83,10 +81,10 @@ const smooth01 = (t: number): number => {
 
 /** Involuntary natural blink curve: crisp ~140 ms close, ~210 ms open, occasional double blink, C1-continuous across cycles. */
 function blinkCurve(t: number, seedPhase: number, loop = false): number {
-  const cycleLen = loop ? IDLE_SECONDS / 5 : 4.6;
+  const cycleLen = loop ? IDLE_SECONDS / 6 : 4.6;
   const shifted = Math.max(0, t) + ((((seedPhase * 2.1) % cycleLen) + cycleLen) % cycleLen);
   const index = Math.floor(shifted / cycleLen);
-  const cycle = loop ? index % 5 : index;
+  const cycle = loop ? index % 6 : index;
   const local = shifted - index * cycleLen;
   // Per-cycle deterministic onset jitter strictly inside [0.45..2.35] so blinks never wrap or snap across cycle boundaries.
   const h = Math.sin(cycle * 127.1 + seedPhase * 53.3) * 43758.5453;
@@ -113,11 +111,11 @@ function gazeAngles(
   seedPhase: number,
   loop = false,
 ): readonly [yaw: number, pitch: number] {
-  const fixation = (t + seedPhase) / (loop ? IDLE_SECONDS / 8 : 2.6);
+  const fixation = (t + seedPhase) / (loop ? IDLE_SECONDS / 10 : 2.6);
   const step = Math.floor(fixation);
   const frac = fixation - step;
   const hash = (k: number, salt: number) => {
-    const index = loop ? ((k % 8) + 8) % 8 : k;
+    const index = loop ? ((k % 10) + 10) % 10 : k;
     const s = Math.sin(index * 127.1 + salt * 311.7 + seedPhase * 53.3) * 43758.5453;
     return (s - Math.floor(s)) * 2 - 1;
   };
@@ -149,14 +147,10 @@ export function expressionAt(
 ): Vec {
   if (motion === "idle") {
     const t = idleTime(time, phase);
+    if (style !== "relaxed") return idleExpression(t, breath, blink);
     const p = (t * TAU) / IDLE_SECONDS;
-    const playful = style !== "relaxed";
-    const smile = playful
-      ? 0.76 * gesture(t, 2.2, 4.7, 5.55, 7.6) + 0.92 * gesture(t, 11.25, 12.9, 14.15, 16.7)
-      : 0.65 * smooth01((Math.cos(2 * p + phase + 0.7) - 0.38) / 0.62);
-    const brow = playful
-      ? 0.58 * gesture(t, 3.9, 4.45, 4.75, 5.6) + 0.52 * gesture(t, 11.3, 11.9, 12.3, 13.2)
-      : 0.63 * smooth01((Math.cos(3 * p + phase + 1.8) - 0.38) / 0.62);
+    const smile = 0.65 * smooth01((Math.cos(2 * p + phase + 0.7) - 0.38) / 0.62);
+    const brow = 0.63 * smooth01((Math.cos(3 * p + phase + 1.8) - 0.38) / 0.62);
     return [smile, brow * (1 - blink), 0.2 * breath + 0.32 * smile];
   }
   const pulse = (period: number, shift: number) =>
@@ -176,13 +170,6 @@ export function sampleMotion(
   style: IdleStyle = "relaxed",
   load?: ReturnType<typeof forwardLoad>,
 ): PoseFrame {
-  const rot = new Map<string, Vec>();
-  const add = (joint: string, x: number, y: number, z: number) => {
-    const prev = rot.get(joint);
-    if (prev === undefined) rot.set(joint, [x, y, z]);
-    else rot.set(joint, [prev[0] + x, prev[1] + y, prev[2] + z]);
-  };
-
   const idle = motion === "idle";
   const t = idle ? idleTime(time, seedPhase) : time;
   const blink = blinkCurve(t, seedPhase, idle);
@@ -193,114 +180,72 @@ export function sampleMotion(
   const carryBack = room * (0.25 + 0.75 * balance);
   const [gazeYaw, gazePitch] = gazeAngles(t, seedPhase, idle);
 
+  const idleBreath = idle ? breathCycle(t, 6 / IDLE_SECONDS, seedPhase * 0.37) : 0;
+  if (idle && style !== "relaxed") {
+    return danceIdle(t, seedPhase, legLength, style.hip, room, balance, {
+      breath: idleBreath,
+      blink,
+      gazeYaw,
+      gazePitch,
+    });
+  }
+
+  const rot = new Map<string, Vec>();
+  const add = (joint: string, x: number, y: number, z: number) => {
+    const prev = rot.get(joint);
+    if (prev === undefined) rot.set(joint, [x, y, z]);
+    else rot.set(joint, [prev[0] + x, prev[1] + y, prev[2] + z]);
+  };
+
+  // A quiet, planted alternative for reduced motion and the rest of the cast.
   if (idle) {
+    const breath = idleBreath;
     const p = (t * TAU) / IDLE_SECONDS;
-    const breath = breathCycle(t, 5 / IDLE_SECONDS, seedPhase * 0.37);
-    const playful = style === "relaxed" ? 0 : 1;
-    const scale = legLength / 0.84;
     const drift = Math.sin(2 * p + 1.9 * seedPhase);
     const sway = Math.sin(3 * p + seedPhase) * 0.78 + 0.22 * Math.sin(5 * p + seedPhase);
-
-    // Shift onto the supporting foot before lifting the other. The trailing
-    // foot closes the turn, then leads on the way back. Yaw lives in world
-    // space so the centre of the turn stays put under a tilted pelvis.
-    const travel = Math.min(t, 26.38 - t);
-    const stride = (mid: number) => playful * easeQuintic(mid - 0.32, mid + 0.32, travel);
-    const right = 0.5 * (stride(9.34) + stride(10.74));
-    const left = 0.5 * (stride(10.04) + stride(11.44));
-    const turn = (right + left) * 0.5;
-    const pivot = -1.72;
-    const yaw = pivot * turn;
-    const stepping = playful * gesture(travel, 8.36, 9.34, 11.44, 12.27);
-    const transfer = stepping * Math.cos((TAU * (clamp(travel, 9.34, 11.44) - 9.34)) / 1.4);
-    const profile = playful * gesture(t, 11.38, 12.45, 13.95, 14.88);
-    const liftL = Math.sin(TAU * left) ** 2;
-    const liftR = Math.sin(TAU * right) ** 2;
-    const shift = (1 - stepping) * mix(sway, 0.95 * profile, turn) + 0.85 * transfer;
-    const lateral = scale * (0.024 + 0.029 * playful) * shift;
-
-    // Fold from the hips, glance up, then roll the shoulders in two
-    // diminishing beats. Only the skeleton moves here. The tissue follows
-    // the acceleration of its attachments and can keep moving after a stop.
-    const lean = playful * gesture(t, 2.85, 4.38, 5.57, 6.95);
-    const beat = playful * gesture(t, 4.05, 4.47, 4.94, 5.63);
-    const rhythm = TAU * (t - 4.4) * 1.73;
-    const roll = beat * Math.sin(rhythm);
-    const bounce = beat * Math.cos(rhythm);
-    const back = scale * (0.066 * lean + 0.047 * profile - 0.005 * breath);
-    const drop = scale * (0.004 + 0.01 * lean + 0.006 * bounce + 0.007 * (liftL + liftR));
-    const hipRoll = (0.043 + 0.042 * playful) * shift;
-    const hipYaw = (0.055 + 0.094 * playful - 0.11 * stepping) * shift + 0.03 * drift;
-    const pitch = 0.154 * lean + 0.135 * profile - 0.013 * breath;
-    add("hips", pitch, hipYaw, hipRoll);
-
-    // Eyes lead, then the chin follows the near shoulder back towards the viewer.
-    const glance = playful * gesture(t, 10.68, 11.98, 14.42, 16.91);
-    const glanceDown = playful * gesture(t, 2.18, 2.92, 3.34, 3.95);
-    const twist = 0.48 * glance - 0.81 * hipYaw + 0.073 * roll;
-    const flex = 0.172 * lean - 0.064 * breath + 0.03 * bounce - 0.073 * profile;
-    add("spine_1", 0.42 * flex, 0.29 * twist, -0.5 * hipRoll);
-    add("spine_2", 0.34 * flex, 0.37 * twist, -0.38 * hipRoll + 0.021 * roll);
-    add("spine_3", 0.24 * flex + 0.01 * drift, 0.34 * twist, -0.26 * hipRoll + 0.035 * roll);
-    const look = 1.03 * glance - 0.12 * transfer + 0.095 * drift;
-    const nod = 0.03 * breath - 0.264 * lean + 0.107 * glanceDown + 0.036 * profile;
-    const tilt = 0.118 * lean - 0.13 * glance + 0.04 * sway;
-    add("neck", 0.47 * nod + 0.012 * drift, 0.42 * look, 0.44 * tilt);
-    add("head", 0.53 * nod + 0.012 * Math.sin(3 * p + seedPhase), 0.58 * look, 0.56 * tilt);
-
-    // Let the arms hang through the lean. Carrying the whole hip sway
-    // into the upper arm pinches the front of the armpit on the downbeat.
-    const carry = 1 - 0.75 * lean;
-    const swing = 0.043 * sway * carry + 0.13 * (liftL - liftR);
-    const reach = playful * gesture(t, 10.77, 12.02, 14.3, 15.36);
+    const roll = 0.043 * sway;
+    const yaw = 0.055 * sway + 0.03 * drift;
+    const turn = -0.81 * yaw;
+    const flex = -0.064 * breath;
+    add("hips", -0.013 * breath, yaw, roll);
+    add("spine_1", 0.42 * flex, 0.29 * turn, -0.5 * roll);
+    add("spine_2", 0.34 * flex, 0.37 * turn, -0.38 * roll);
+    add("spine_3", 0.24 * flex + 0.01 * drift, 0.34 * turn, -0.26 * roll);
+    add("neck", 0.0141 * breath + 0.012 * drift, 0.0399 * drift, 0.0176 * sway);
+    add(
+      "head",
+      0.0159 * breath + 0.012 * Math.sin(3 * p + seedPhase),
+      0.0551 * drift,
+      0.0224 * sway,
+    );
     for (const [side, sign] of [
       ["left", 1],
       ["right", -1],
     ] as const) {
-      // Blend the free swing out as the palm takes the hip target.
-      // Driving both at once shears the top of the planted shoulder.
-      const backSwing = side === "left" ? carryBack * (1 - reach) : carryBack;
-      const shrug =
-        (0.036 * breath + 0.052 * bounce + sign * (0.052 * roll - 0.022 * shift)) *
-        (1 - 0.25 * lean);
-      add(`${side}_shoulder`, -0.015 * lean, 0.035 * roll, sign * (shrug + 0.03 * lean));
+      const shrug = 0.036 * breath - sign * 0.022 * sway;
+      add(`${side}_shoulder`, 0, 0, sign * shrug);
       add(
         `${side}_arm`,
-        sign * swing - 0.15 * lean + 0.12 * backSwing,
-        0.04 * roll,
-        sign * (0.05 * lean - 0.7 * shrug + 0.09 * backSwing) + 0.048 * shift * carry,
+        sign * 0.043 * sway + 0.12 * carryBack,
+        0,
+        sign * (0.09 * carryBack - 0.7 * shrug) + 0.048 * sway,
       );
-      add(`${side}_elbow`, -0.08 + 0.045 * sign * sway - 0.07 * lean, 0, 0);
-      add(`${side}_hand`, 0.055 * drift, sign * (0.12 * lean + 0.1 * profile), -0.06 * shift);
+      add(`${side}_elbow`, -0.08 + 0.045 * sign * sway, 0, 0);
+      add(`${side}_hand`, 0.055 * drift, 0, -0.06 * sway);
     }
-
-    // Let the collarbone share the lift as the elbow opens out.
-    add("left_shoulder", 0, 0, 0.14 * reach);
+    const scale = legLength / 0.84;
     return {
       rotations: rot,
-      rootYaw: yaw,
-      ...(style !== "relaxed" && reach > 0
-        ? {
-            hipHold: {
-              point: style.hip,
-              weight: reach,
-              press: gesture(t, 11.92, 12.5, 13.78, 14.42),
-            },
-          }
-        : {}),
-      rootOffset: [
-        lateral * Math.cos(yaw) - back * Math.sin(yaw),
-        -drop,
-        -lateral * Math.sin(yaw) - back * Math.cos(yaw),
-      ],
+      rootYaw: 0,
+      rootOffset: [0.024 * scale * sway, -0.004 * scale, 0.005 * scale * breath],
       feet: [
-        { yaw: pivot * left, lift: scale * 0.028 * liftL },
-        { yaw: pivot * right, lift: scale * 0.028 * liftR },
+        { yaw: 0, lift: 0 },
+        { yaw: 0, lift: 0 },
       ],
       blink,
       breath,
-      gazeYaw: 0.74 * gazeYaw + 0.19 * glance - 0.052 * drift,
-      gazePitch: gazePitch + 0.095 * glanceDown - 0.084 * lean - 0.04 * glance,
+      gazeYaw: 0.74 * gazeYaw - 0.052 * drift,
+      gazePitch,
     };
   }
 

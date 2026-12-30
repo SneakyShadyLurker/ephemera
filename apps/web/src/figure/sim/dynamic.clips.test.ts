@@ -336,7 +336,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     }
   }, 60_000);
 
-  it("closes Idle through the eyes, breath and fingers and keeps the supporting foot planted", () => {
+  it("closes Idle through the gaze, breath and hands and plants each step of the turn", () => {
     const { model } = engine;
     const { rig } = sharedCurvyShape;
     const poser = new Poser(model);
@@ -370,12 +370,24 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     }
     const feet = ["left_foot", "right_foot"].map((name) => 3 * model.jointNames.indexOf(name));
     const idle = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style);
-    const side = evaluate(idle(13)).boneMatrices;
-    expect(side[16 * model.jointNames.indexOf("hips") + 8]).toBeLessThan(-0.94);
-    expect(side[16 * model.jointNames.indexOf("head") + 10]).toBeGreaterThan(0.9);
+    const hips = 16 * model.jointNames.indexOf("hips");
+    const head = 16 * model.jointNames.indexOf("head");
+    // The ribs tip past 50 degrees, but the chin comes back up to face front.
+    const lean = evaluate(idle(4.4)).boneMatrices;
+    expect(lean[16 * model.jointNames.indexOf("spine_3") + 9]).toBeLessThan(-0.77);
+    expect(lean[head + 10]).toBeGreaterThan(0.9);
+    const side = evaluate(idle(11.25)).boneMatrices;
+    expect(side[hips + 8]).toBeLessThan(-0.94);
+    expect(side[head + 10]).toBeGreaterThan(0.9);
+    const strike = idle(13.06);
+    // Measure heading on the floor plane independently of pelvic tilt.
+    const rear = evaluate(strike).boneMatrices;
+    const x = rear[hips + 8]!,
+      z = rear[hips + 10]!;
+    expect(z / Math.hypot(x, z)).toBeLessThan(-0.9);
     // The player's quarter turn carries the whole gesture, including the
     // hand on the hip, and the forward stride of Walk into the new heading.
-    for (const frame of [idle(13), sampleMotion("walk", 0.21, 0, rig.legLength)]) {
+    for (const frame of [strike, sampleMotion("walk", 0.21, 0, rig.legLength)]) {
       const original = evaluate(frame).worldJoints;
       const turned = evaluate({ ...frame, heading: Math.PI / 2 }).worldJoints;
       for (let j = 0; j < original.length; j += 3) {
@@ -386,10 +398,12 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     }
     let prior = idle(0),
       last = evaluate(prior).worldJoints;
-    let slip = 0;
+    let slip = 0,
+      frontal = 0;
     for (let i = 1; i <= IDLE_SECONDS * 30; i++) {
       const frame = idle(i / 30);
-      const now = evaluate(frame).worldJoints;
+      const { worldJoints: now, boneMatrices } = evaluate(frame);
+      if (boneMatrices[head + 10]! > Math.cos(Math.PI / 6)) frontal++;
       for (const [k, j] of feet.entries()) {
         if (frame.feet![k]!.lift > 1e-8 || prior.feet![k]!.lift > 1e-8) continue;
         slip = Math.max(
@@ -401,6 +415,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       last = now;
     }
     expect(slip).toBeLessThan(0.00005);
+    expect(frontal / (IDLE_SECONDS * 30)).toBeGreaterThan(2 / 3);
   });
 
   it("rebases cleanly across clip switches, keeps feet grounded, avoids rigid-motion slip, and keeps Turn/blink continuous", () => {

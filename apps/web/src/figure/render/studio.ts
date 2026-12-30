@@ -549,14 +549,15 @@ export class Studio {
     } else {
       // Frame the swept reach once per clip. On a tall canvas the toes and
       // outstretched hands can travel well past the standing shoulder width.
+      const dance = this.motion === "idle" && alone && row[0]?.dancesInIdle;
       const reach =
         this.motion === "bend"
           ? 0.44
-          : this.motion === "walk" || this.motion === "turn"
+          : this.motion === "walk" || this.motion === "turn" || dance
             ? 0.36
             : 0.29;
       const wide = Math.max(
-        this.half + (alone ? 0 : 0.2),
+        this.half + (dance ? 0.05 : alone ? 0 : 0.2),
         ...row.map((figure, i) => Math.abs(figure.group.position.x) + heights[i]! * reach),
       );
       view.distance =

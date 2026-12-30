@@ -62,8 +62,15 @@ export interface PoseFrame {
   readonly rootOffset: Vec;
   /** Left and right footprints about the standing root, in radians and metres. */
   readonly feet?: readonly [Footprint, Footprint];
-  /** Reach the fitted outer hip with the left palm during a weight transfer. */
-  readonly hipHold?: { readonly point: Vec; readonly weight: number; readonly press: number };
+  /** Reach the fitted rear hip. Lift clear of the surface before and after the strike. */
+  readonly hipHold?: {
+    readonly point: Vec;
+    readonly weight: number;
+    readonly press: number;
+    readonly lift: number;
+  };
+  /** Release the resting finger curl, left then right. */
+  readonly openHands?: readonly [number, number];
   /** Eyelid closure share along `model.closed` (`0` wide open, `0.13` relaxed, `1` shut). */
   readonly blink: number;
   /** Respiratory cycle (`-0.25` exhale, `0` resting neutral, `1` deep inhale). */
@@ -76,8 +83,10 @@ export interface PoseFrame {
 interface Footprint {
   readonly yaw: number;
   readonly lift: number;
-  /** Offset from the fitted hip in metres, ankle and toe pitch in radians. */
-  readonly step?: { readonly forward: number; readonly pitch: number; readonly toe: number };
+  /** Scale the fitted track, stagger the feet and turn the toes out about each ankle. */
+  readonly stance?: { readonly width: number; readonly advance: number; readonly turnout: number };
+  /** Ankle and toe pitch in radians. Walking also advances from the fitted hip in metres. */
+  readonly step?: { readonly forward?: number; readonly pitch: number; readonly toe: number };
 }
 
 /** Evaluated 88-joint dual-quaternion rig plus 64 world 4×4 bone matrices and 16 corrective drivers. */
@@ -574,6 +583,7 @@ export class Poser {
   readonly model: BodyModel;
   readonly twist: TwistSkinning;
   private readonly jointMap: ReadonlyMap<string, number>;
+  private readonly fingers: readonly number[][];
 
   constructor(model: BodyModel) {
     this.model = model;
@@ -583,6 +593,11 @@ export class Poser {
       map.set(model.jointNames[idx]!, idx);
     }
     this.jointMap = map;
+    this.fingers = ["left", "right"].map((side) =>
+      Object.entries(CURL).flatMap(([finger, angles]) =>
+        finger === "thumb" ? [] : angles.map((_, i) => map.get(`${side}_hand_${finger}_${i + 1}`)!),
+      ),
+    );
   }
 
   /** Where the 64 control joints sit in a body of these shape weights. */
@@ -678,7 +693,7 @@ export class Poser {
     const [dx, dy, dz] = frame.rootOffset;
     let height = dy;
     const legs = (["left", "right"] as const).map((side, i) => {
-      const { yaw, lift, step } = feet[i]!;
+      const { yaw, lift, step, stance } = feet[i]!;
       const leg = this.jointMap.get(`${side}_leg`)!;
       const knee = this.jointMap.get(`${side}_knee`)!;
       const foot = this.jointMap.get(`${side}_foot`)!;
@@ -693,7 +708,13 @@ export class Poser {
       const origin = quatRotate(hips, hip);
       const ankle = quatRotate(base[leg]!, sub(c, a));
       let facing = quatAxisAngle([0, 1, 0], yaw);
-      const target = quatRotate(facing, [hip[0] + ankle[0], 0, hip[2] + ankle[2]]);
+      const target = quatRotate(facing, [
+        (hip[0] + ankle[0]) * (stance?.width ?? 1),
+        0,
+        hip[2] + ankle[2] + (stance?.advance ?? 0),
+      ]);
+      const direction = yaw + (stance?.turnout ?? 0);
+      if (stance) facing = quatAxisAngle([0, 1, 0], direction);
       let lateral = target[0],
         forward = target[2];
       let bottom = Infinity;
@@ -726,9 +747,11 @@ export class Poser {
           }
         // Walk on a narrower track than the standing stance. Roll each
         // planted foot about its heel on landing and the ball on departure.
-        const pivot = step.pitch > 0 ? ball : heel;
-        lateral *= 0.43;
-        forward = hip[2] + step.forward + (1 - co) * pivot + s * (c[1] - floorY);
+        if (step.forward !== undefined) {
+          const pivot = step.pitch > 0 ? ball : heel;
+          lateral *= 0.43;
+          forward = hip[2] + step.forward + (1 - co) * pivot + s * (c[1] - floorY);
+        }
       } else if (soles) {
         for (const lm of soles) if (lm.joint === foot) bottom = Math.min(bottom, lm.p[1]);
       }
@@ -741,7 +764,7 @@ export class Poser {
       const reach = upper + lower - 0.001;
       const ceiling = y + Math.sqrt(Math.max(0, reach * reach - x * x - z * z));
       height = 0.5 * (height + ceiling - Math.hypot(height - ceiling, 0.002));
-      return { leg, knee, foot, thigh, shin, upper, lower, facing, yaw, x, y, z };
+      return { leg, knee, foot, thigh, shin, upper, lower, facing, yaw: direction, x, y, z };
     });
 
     const set = (index: number, q: Quat) => {
@@ -790,13 +813,31 @@ export class Poser {
     const palmQ = aim(IDENTITY_Q, palm, HIP_FINGERS);
     const inward = cross(palm, across);
     const [nx, ny, nz] = HIP_NORMAL;
-    const aligned = aim(palmQ, inward, [-nx, -ny, -nz]);
-    const centre = offset(hold.point, HIP_NORMAL, (1 - hold.press) * 0.53 * long(...across));
-    const wrist = offset(centre, quatRotate(aligned, palm), -PALM.centre);
+    const flat = aim(palmQ, inward, [-nx, -ny, -nz]);
+    // Let the wrist trail the backswing. At impact the whole pad
+    // lands tangent to the cheek.
+    const aligned = quatMul(quatAxisAngle([1, 0, 0], 0.37 * hold.lift), flat);
+    const width = long(...across);
+    const centre = offset(hold.point, HIP_NORMAL, (1 - hold.press) * 0.53 * width);
+    const raised = offset(centre, [2.41, 0.68, -1.12], hold.lift * width);
+    const wrist = offset(raised, quatRotate(aligned, palm), -PALM.centre);
     const aimAt = offset(worldT[hips]!, quatRotate(worldQ[hips]!, wrist), 1);
     const start = offset(worldT[shoulder]!, quatRotate(worldQ[shoulder]!, a), 1);
-    const span = sub(aimAt, start);
-    const pole = quatRotate(worldQ[shoulder]!, [1, 0, 0.6]);
+    // Ease into full extension on the upswing. Hitting a hard reach
+    // limit makes the elbow snap straight, especially on shorter arms.
+    const target = sub(aimAt, start);
+    const distance = long(...target);
+    const armLength = long(...upper) + long(...lower);
+    const soft = 0.045 * armLength;
+    const span =
+      distance <= armLength - soft
+        ? target
+        : offset(
+            [0, 0, 0],
+            target,
+            (armLength - soft * Math.exp((armLength - distance) / soft - 1)) / distance,
+          );
+    const pole = quatRotate(worldQ[shoulder]!, [1, 0, 0.14]);
     const toElbow = hinge(span, pole, long(...upper), long(...lower));
     const q = aim(quatMul(worldQ[shoulder]!, local[arm]!), upper, toElbow);
     const s = aim(quatMul(q, local[elbow]!), lower, sub(span, toElbow));
@@ -818,10 +859,11 @@ export class Poser {
     );
     const thumbQ = aim(IDENTITY_Q, thumb, open);
     for (const finger of Object.keys(CURL)) {
+      const straighten = finger === "thumb" ? 1 : 0.69 + 0.22 * hold.press - 0.63 * hold.lift;
       for (let k = 1; k <= 3; k++) {
         const j = this.jointMap.get(`left_hand_${finger}_${k}`)!;
         const target = finger === "thumb" && k === 1 ? thumbQ : IDENTITY_Q;
-        local[j] = blendRotation(local[j]!, target, (finger === "thumb" ? 1 : 0.87) * hold.weight);
+        local[j] = blendRotation(local[j]!, target, straighten * hold.weight);
       }
     }
   }
@@ -858,6 +900,12 @@ export class Poser {
         const dq = quatFromAxisAngleVec(vec);
         // Spine/head/legs/arms compose in joint rest frame around base standing pose.
         localQ[idx] = quatMul(dq, localQ[idx]!);
+      }
+      if (frame.openHands) {
+        for (const [side, joints] of this.fingers.entries()) {
+          for (const j of joints)
+            localQ[j] = blendRotation(localQ[j]!, IDENTITY_Q, frame.openHands[side]!);
+        }
       }
       if (frame.rootYaw !== undefined && Math.abs(frame.rootYaw) > 1e-6) {
         const hipsIdx = this.jointMap.get("hips");

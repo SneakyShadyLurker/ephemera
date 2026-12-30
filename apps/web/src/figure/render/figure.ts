@@ -736,7 +736,7 @@ export class Figure {
     for (let i = 0; i < worldJoints.length; i += 3) {
       this.armReach = Math.max(this.armReach, Math.abs(worldJoints[i]!));
     }
-    this.idle = idleStyle(spec, model, shape.rig);
+    this.idle = idleStyle(spec, model, rig, this.load);
     this.bodyBoxes = bodyBoundsBoxes(shape.skin);
     this.liveBoxes = this.bodyBoxes;
     const [left, right] = [shape.nippleLeft, shape.nippleRight];
@@ -1363,6 +1363,10 @@ export class Figure {
   /** Radial extent during a turn, and space to reach between neighbours. */
   get half(): number {
     return this.reach;
+  }
+
+  get dancesInIdle(): boolean {
+    return this.idle !== "relaxed";
   }
 
   get rowHalf(): number {
