@@ -69,6 +69,9 @@ export const stageOf = (x: number, half: number, height: number): Stage => ({
 
 /** The way a smooth surface faces, in the camera's space. Left at zero where a material names none. */
 export const facet = property("vec3", "sunFacet");
+/** Minimum filter radius in texels where a material asks for a softer shadow.
+ * Like the facet, this is local to the fragment and otherwise starts at zero. */
+export const shadowRadius = property("float", "sunShadowRadius");
 
 /** The rectangle of the sun's view that holds these people, in metres from the room's origin. */
 export function framed(people: readonly Stage[]) {
@@ -193,7 +196,7 @@ class View {
             .div(count.max(1))
             .mul(PENUMBRA)
             .min(0.095)
-            .max(named.select(extent.x.div(size.x).mul(0.55), LOOSEST))
+            .max(named.select(extent.x.div(size.x).mul(shadowRadius.max(0.55)), LOOSEST))
             .toVar();
           const sum = float(0).toVar();
           for (let i = 0; i < 6; i++) {

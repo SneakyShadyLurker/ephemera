@@ -350,8 +350,15 @@ Choose **Turn**, **Walk**, or **Bend**
 to change the movement. **Path tracing** starts on and adds indirect light
 while the figure moves. Switch it off to reduce GPU load.
 
-In **Adjust anatomy**, you can change the [hairstyle and hair condition](FIGURE.md#hair).
-Choose **From card** to restore either setting without losing your other edits.
+Turn on **Clay** to inspect the figure in one matte colour. Clay hides
+pubic hair and shows a more detailed vulva. Tilt lower to see beneath
+folds or keep zooming at the closest distance for up to 3× magnification.
+Switching back restores the usual skin and grooming.
+
+In **Adjust anatomy**, **Vulva shape** offers eight profiles for figures
+with a vulva. **Apply** saves the shape. Clay only changes the current view.
+You can also change the [hairstyle and hair condition](FIGURE.md#hair).
+Choose **From card** to restore either hair setting independently.
 
 Figures open bare, including cards with portraits or reconstructed faces, and
 offer **Relaxed / Cold / Semi / Aroused** live physiological states. (A

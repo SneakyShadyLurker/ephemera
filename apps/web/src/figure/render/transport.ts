@@ -1,8 +1,9 @@
 import * as THREE from "three/webgpu";
+import { CLAY } from "./clay.ts";
 import { SUN, SUNLIGHT } from "./daylight.ts";
 import { MOTION, type N, tangentBasis, tsl } from "./nodes.ts";
-import { RayScene } from "./rays.ts";
-import { baseMelanin, kitBase, skinColour } from "./skin.ts";
+import { RAY_MATERIAL, RayScene } from "./rays.ts";
+import { baseMelanin, hash33, kitBase, skinColour } from "./skin.ts";
 
 const {
   abs,
@@ -64,6 +65,7 @@ const at = (map: N, p: N) => map.sample(p).level(0);
 /** Camera and pose history belong to one studio, including its projection jitter and control inset. */
 export class Transport {
   readonly tracing = uniform(1);
+  readonly clay = uniform(0);
   readonly scene = new RayScene();
   readonly clip = uniform(new THREE.Matrix4());
   readonly inverse = uniform(new THREE.Matrix4());
@@ -118,8 +120,11 @@ export class Transport {
       });
       point.addAssign(ray.mul(distance).add(normal.mul(0.002)));
       const skin = skinColour(baseMelanin(material.max(0)), float(0.39), float(0));
+      const body = material.equal(RAY_MATERIAL.clay).select(vec3(...CLAY), skin);
       weight.mulAssign(
-        material.lessThan(-1).select(this.floor, material.lessThan(0).select(kitBase, skin)),
+        material
+          .equal(RAY_MATERIAL.floor)
+          .select(this.floor, material.equal(RAY_MATERIAL.kit).select(kitBase, body)),
       );
       const cosine = normal.dot(to).toVar();
       If(cosine.greaterThan(0), () => {
@@ -158,7 +163,13 @@ export class Transport {
         });
         const z = viewDepth(p).toVar();
         const noise = interleavedGradientNoise(screenCoordinate.xy);
-        const xi = fract(this.sample.add(vec2(noise, noise.mul(43.27)))).toVar();
+        const offset = vec2(noise, noise.mul(43.27)).toVar();
+        // On untextured surfaces the two correlated offsets leave visible
+        // bands in shadow. Decouple the azimuth and elevation samples.
+        If(this.clay.greaterThan(0), () => {
+          offset.y.assign(hash33(vec3(screenCoordinate.xy, 0.5)).y);
+        });
+        const xi = fract(this.sample.add(offset)).toVar();
         const origin = point.add(n.mul(z.mul(0.00055).max(0.0008))).toVar();
         // Nonuniform steps resolve tight contacts first. A depth jump alone is not a hit.
         const march = (ray: N, steps: number, length: number) => {

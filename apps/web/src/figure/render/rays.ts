@@ -7,6 +7,9 @@ import type { Look } from "./skin.ts";
 
 const { float, If, Loop, smoothstep, uniform, uniformArray, vec3 } = tsl;
 
+/** A nonnegative material is a skin tone. The other surfaces have fixed reflectance. */
+export const RAY_MATERIAL = { clay: -3, floor: -2, kit: -1 } as const;
+
 /** Only secondary rays use these ellipsoids. The primary hit always comes from the full mesh. */
 const LIMBS = [
   ["left_arm", "left_elbow", "arm"],
@@ -42,10 +45,11 @@ export class RayScene {
     radii: DynamicRigData["radii"],
     x: number,
     look: Pick<Look, "tone" | "clothed" | "topped">,
+    clay: boolean,
   ): void {
     const { a, b, data, count } = this;
-    const tone = look.tone.value;
-    const clothed = look.clothed.value;
+    const tone = clay ? RAY_MATERIAL.clay : look.tone.value;
+    const clothed = !clay && look.clothed.value;
     const ellipsoid = (from: string, to: string, r: number, material: number) => {
       a.fromArray(joints, 3 * names.indexOf(from));
       b.fromArray(joints, 3 * names.indexOf(to));
@@ -59,13 +63,13 @@ export class RayScene {
       data[i + 1]!.set(b.x, b.y, b.z, material);
     };
     for (const [from, to, part] of LIMBS) {
-      ellipsoid(from, to, radii[part], clothed && part === "thigh" ? -1 : tone);
+      ellipsoid(from, to, radii[part], clothed && part === "thigh" ? RAY_MATERIAL.kit : tone);
     }
     ellipsoid(
       "hips",
       "spine_3",
       Math.sqrt(radii.trunkHalfX * radii.trunkHalfZ),
-      clothed && look.topped.value ? -1 : tone,
+      clothed && look.topped.value ? RAY_MATERIAL.kit : tone,
     );
     ellipsoid("head", "head", 0.086, tone);
   }
@@ -109,7 +113,7 @@ export class RayScene {
   intersect(origin: N, ray: N, limit: number): { distance: N; normal: N; material: N } {
     const distance = float(limit).toVar();
     const normal = vec3(0, 1, 0).toVar();
-    const material = float(-2).toVar();
+    const material = float(RAY_MATERIAL.floor).toVar();
     const floor = origin.y.div(ray.y.negate().max(1e-5));
     If(ray.y.lessThan(0).and(floor.greaterThan(0.002)).and(floor.lessThan(distance)), () => {
       distance.assign(floor);

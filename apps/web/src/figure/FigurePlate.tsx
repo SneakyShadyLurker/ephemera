@@ -105,7 +105,9 @@ function StudioPlate({
   const clothed = showClothingControl && requestedClothes;
   const [bodyState, setBodyState] = useState<FigureState>("relaxed");
   const [motion, setMotion] = useState<FigureMotion>(FIGURE_MOTIONS[0]);
-  const [tracing, setTracing] = useState(true);
+  const [rendering, setRendering] = useState(["trace"]);
+  const tracing = rendering.includes("trace");
+  const clay = rendering.includes("clay");
   const reducedMotion = useReducedMotion();
 
   // A failure closes the studio, whatever it was busy with; clearing it (Try again) opens another.
@@ -167,7 +169,7 @@ function StudioPlate({
   }, [studio, tracing]);
 
   // Stabilized by deterministic spec digests so reporting built girths never restarts building.
-  const wanted = sitters.map((one) => `${one.id}:${one.specKey}`).join("|");
+  const wanted = JSON.stringify([clay, sitters.map(({ id, specKey }) => [id, specKey])]);
   // Keep the last complete picture during edits to the same people. A
   // portrait change or a different selection must hide it immediately.
   const row = sitters.map(({ id, fit }) => `${id}:${fit?.faceId ?? ""}`).join("|");
@@ -197,15 +199,17 @@ function StudioPlate({
       // Build the selected row together. Never reveal a provisional body,
       // an empty stage, or one member of a group waiting for the others.
       setPresented((previous) => (previous?.row === row ? previous : null));
-      if (people.some((one) => !studio.knows(one.id, one.spec, one.fit?.portrait))) studio.hold();
+      if (people.some((one) => !studio.knows(one.id, one.spec, one.fit?.portrait, clay)))
+        studio.hold();
       try {
         for (const { id, name, spec, specKey, fit } of people) {
-          if (!studio.knows(id, spec, fit?.portrait)) setBuilding(name);
+          if (!studio.knows(id, spec, fit?.portrait, clay)) setBuilding(name);
           const { chest, underbust, waist, hips } = await studio.invite(
             id,
             spec,
             life.signal,
             fit?.portrait,
+            clay,
           );
           life.signal.throwIfAborted();
           onBuilt(id, {
@@ -236,7 +240,7 @@ function StudioPlate({
     };
     void build();
     return () => life.abort();
-  }, [studio, reading, stableSitters, row, wanted, focusFace, onBuilt]);
+  }, [studio, reading, stableSitters, row, wanted, focusFace, onBuilt, clay]);
 
   const look = (next: Pose) => studio?.look(next, !reducedMotion);
   const again = () => setFailure(null);
@@ -360,10 +364,18 @@ function StudioPlate({
             </ToggleGroup>
             <ToggleGroup
               aria-label="Rendering"
+              multiple
               disabled={!standing}
-              value={tracing ? ["trace"] : []}
-              onValueChange={(value) => setTracing(value.includes("trace"))}
+              value={rendering}
+              onValueChange={setRendering}
             >
+              <ToggleGroupItem
+                value="clay"
+                labelled
+                title="Inspect the sculpture in one matte colour, without skin textures or pubic hair."
+              >
+                Clay
+              </ToggleGroupItem>
               <ToggleGroupItem
                 value="trace"
                 labelled

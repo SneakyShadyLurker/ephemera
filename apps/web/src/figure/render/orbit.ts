@@ -119,6 +119,13 @@ const FLOOR_Y = 0.03;
 export const NEAR = 0.05;
 const NEAREST = 0.28;
 const FARTHEST = 18;
+const MIN_RISE = -0.52;
+
+/** Vertical span at unit distance. Panning targets the goal lens, while
+ * shading and strand width follow the current projection. */
+export function viewSpan(camera: THREE.PerspectiveCamera, zoom = camera.zoom): number {
+  return (2 * Math.tan((camera.fov * Math.PI) / 360)) / zoom;
+}
 
 /** Constrains negative `rise` so `y + distance * sin(rise) >= FLOOR_Y`, keeping clearance and placement rays identical. */
 export function clampFloorRise(y: number, distance: number, rise: number): number {
@@ -152,6 +159,20 @@ export class Orbit {
   }
   /** Turning in place keeps automatic camera framing until a tilt, pan or zoom. */
   framed = true;
+  private inspecting = false;
+  private lens = 1;
+  get clay(): boolean {
+    return this.inspecting;
+  }
+  /** Inspect undercuts in clay without relaxing floor or body clearance. */
+  set clay(enabled: boolean) {
+    this.inspecting = enabled;
+    if (!enabled) {
+      this.lens = this.camera.zoom = 1;
+      this.goal.rise = Math.max(this.goal.rise, MIN_RISE);
+      this.now.rise = Math.max(this.now.rise, MIN_RISE);
+    }
+  }
   /** Half the width around the centre that may be looked at. */
   reach = 0.4;
   /** Resolves safe camera distance along the viewing ray so the near plane never clips shown geometry. */
@@ -266,7 +287,7 @@ export class Orbit {
     }
     this.targetYaw += yaw;
     if (rise) {
-      this.goal.rise = clamp(this.goal.rise + rise, -0.52, 1.3);
+      this.goal.rise = clamp(this.goal.rise + rise, this.clay ? -1.3 : MIN_RISE, 1.3);
       this.goal.distance = this.minSafe(this.goal, this.goal.distance).distance;
       this.moved();
     } else this.wake();
@@ -302,9 +323,7 @@ export class Orbit {
 
   private pan(dx: number, dy: number): void {
     const { goal, camera, canvas } = this;
-    const scale =
-      (2 * goal.distance * Math.tan((camera.fov * Math.PI) / 360)) /
-      Math.max(1, canvas.clientHeight);
+    const scale = (goal.distance * viewSpan(camera, this.lens)) / Math.max(1, canvas.clientHeight);
     goal.x = clamp(goal.x - dx * scale, -this.reach, this.reach);
     goal.y = Math.min(2, Math.max(FLOOR_Y, goal.y + dy * scale));
     goal.distance = this.minSafe(goal, goal.distance).distance;
@@ -313,19 +332,20 @@ export class Orbit {
 
   /** Nearer below 1, keeping the point under `at` where it is. */
   zoom(factor: number, at?: { clientX: number; clientY: number }): void {
-    const before = this.goal.distance;
-    const maxD = Math.max(FARTHEST, this.reach * 14, before);
+    const distance = this.goal.distance;
+    const before = distance / this.lens;
+    const maxD = Math.max(FARTHEST, this.reach * 14, distance);
     const desired = Math.min(maxD, before * factor);
-    this.goal.distance = this.minSafe(
-      this.goal,
-      desired,
-      factor < 1 ? "in" : "out",
-      NEAREST,
-    ).distance;
+    // At a physical stop, continue into the details optically. Zooming
+    // back out unwinds the lens before moving the camera away.
+    if (this.lens === 1 || desired >= distance) {
+      this.goal.distance = this.minSafe(this.goal, desired, factor < 1 ? "in" : "out").distance;
+    }
+    this.lens = this.clay ? clamp(this.goal.distance / desired, 1, 3) : 1;
     this.moved();
     if (at === undefined) return;
     const box = this.canvas.getBoundingClientRect();
-    const k = before / this.goal.distance - 1;
+    const k = (before * this.lens) / this.goal.distance - 1;
     this.pan(
       -(at.clientX - box.left - box.width / 2) * k,
       -(at.clientY - box.top - box.height / 2) * k,
@@ -334,6 +354,8 @@ export class Orbit {
 
   /** Frames the row independently of the figures' turn. */
   go(view: View, glide: boolean): void {
+    this.lens = 1;
+    if (!glide) this.camera.zoom = 1;
     Object.assign(this.goal, view);
     this.goal.distance = this.minSafe(this.goal, this.goal.distance).distance;
     if (!glide) Object.assign(this.now, this.goal);
@@ -360,14 +382,19 @@ export class Orbit {
     const { now, goal, camera } = this;
     const prevDistance = now.distance;
     const k = 1 - Math.exp(-seconds * 11);
-    let far = 0;
+    const lensChange = this.lens - camera.zoom;
+    camera.zoom += lensChange * k;
+    let far = Math.abs(lensChange);
     for (const key of KEYS) {
       const left = goal[key] - now[key];
       far = Math.max(far, Math.abs(left));
       now[key] += left * k;
     }
     const travelling = far > 0.0006;
-    if (!travelling) Object.assign(now, goal);
+    if (!travelling) {
+      Object.assign(now, goal);
+      camera.zoom = this.lens;
+    }
     const movingIn = goal.distance < prevDistance - 1e-6;
     const safe = movingIn
       ? this.minSafe(now, now.distance, "in", Math.max(NEAREST, goal.distance))

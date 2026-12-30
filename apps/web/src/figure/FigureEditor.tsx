@@ -11,6 +11,8 @@ import {
   HAIR_STYLES,
   type HairCondition,
   type HairStyle,
+  VULVA_SHAPES,
+  type VulvaShape,
 } from "@ephemera/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
@@ -38,6 +40,7 @@ interface Draft {
   breast: number;
   breastShape: BreastShape;
   buttShape: ButtShape;
+  vulvaShape: VulvaShape;
   skinTone: number;
   undertone: number;
   freckles: number;
@@ -75,6 +78,17 @@ const BUTT_LABELS: Record<ButtShape, string> = {
   flat: "Flat",
 };
 
+const VULVA_LABELS: Record<VulvaShape, string> = {
+  closed: "Closed",
+  tulip: "Tulip",
+  horseshoe: "Horseshoe",
+  curtain: "Curtain",
+  butterfly: "Butterfly",
+  asymmetric: "Asymmetric",
+  puffy: "Puffy",
+  open: "Open",
+};
+
 const PUBIC_STYLES: readonly FigurePubic[] = ["natural", "trimmed", "none"];
 const PUBIC_LABELS: Record<FigurePubic, string> = {
   natural: "Natural",
@@ -97,6 +111,7 @@ export function draftFromSpec(spec: FigureSpec, overrides?: FigureUserOverrides)
     breast: spec.breast,
     breastShape: spec.intimate.breasts.shape,
     buttShape: spec.intimate.butt.shape,
+    vulvaShape: spec.intimate.vulva.shape,
     skinTone: Number(spec.skin.tone.toFixed(2)),
     undertone: Number(spec.skin.undertone.toFixed(2)),
     freckles: Number(spec.skin.freckles.toFixed(2)),
@@ -143,16 +158,10 @@ export function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides |
     patch.breast = next.breast;
   }
   const intPatch: NonNullable<FigureUserOverrides["intimate"]> = {};
-  let hasInt = false;
-  if (next.breastShape !== base.breastShape) {
-    intPatch.breastShape = next.breastShape;
-    hasInt = true;
-  }
-  if (next.buttShape !== base.buttShape) {
-    intPatch.buttShape = next.buttShape;
-    hasInt = true;
-  }
-  if (hasInt) patch.intimate = intPatch;
+  if (next.breastShape !== base.breastShape) intPatch.breastShape = next.breastShape;
+  if (next.buttShape !== base.buttShape) intPatch.buttShape = next.buttShape;
+  if (next.vulvaShape !== base.vulvaShape) intPatch.vulvaShape = next.vulvaShape;
+  if (Object.keys(intPatch).length) patch.intimate = intPatch;
 
   const skinPatch: NonNullable<FigureUserOverrides["skin"]> = {};
   let hasSkin = false;
@@ -345,6 +354,7 @@ export function FigureEditor({
   const [notice, setNotice] = useState<string | null>(null);
   const breastLabelId = useId();
   const buttLabelId = useId();
+  const vulvaLabelId = useId();
   const pubicLabelId = useId();
 
   const draft: Draft = { ...base, ...dirty };
@@ -648,6 +658,29 @@ export function FigureEditor({
               </SelectContent>
             </Select>
           </div>
+          {person.spec.intimate.anatomy === "female" && (
+            <div className="col-span-2 grid gap-1">
+              <span id={vulvaLabelId} className={COMPACT_LABEL}>
+                Vulva shape
+              </span>
+              <Select
+                value={draft.vulvaShape}
+                items={VULVA_LABELS}
+                onValueChange={(value) => {
+                  if (value !== null) edit("vulvaShape", value);
+                }}
+              >
+                <SelectTrigger aria-labelledby={vulvaLabelId} placeholder="Shape" />
+                <SelectContent label="Vulva shape">
+                  {VULVA_SHAPES.map((shape) => (
+                    <SelectItem key={shape} value={shape}>
+                      {VULVA_LABELS[shape]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-2 gap-x-3 gap-y-2">

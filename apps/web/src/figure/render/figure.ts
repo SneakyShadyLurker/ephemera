@@ -25,6 +25,7 @@ import type { Work } from "../body/work.ts";
 import { invertRigidMat4 } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { createFemalePelvis, createMalePelvis, type PelvisRig } from "./anatomy.ts";
+import { CLAY, clayMaterial, finishClay } from "./clay.ts";
 import { type DynamicTopology, GpuDynamics, identityNippleXform } from "./dynamics.ts";
 import { browMesh, eyeMesh, type Feature, mouthMesh, tearMesh, trackFeature } from "./face.ts";
 import { bareFootMesh } from "./feet.ts";
@@ -62,6 +63,7 @@ import {
   type Seen,
   skinMeshes,
 } from "./visible.ts";
+import { createClayVulva, vulvaBed } from "./vulva.ts";
 
 const { storage, uniform, vertexIndex } = tsl;
 
@@ -225,6 +227,7 @@ export interface Shared {
   pixel: Uniform<number>;
   /** The picture of numbers skin and hair are shaded from; null to shade them as they are drawn. */
   counting: Counting | null;
+  clay: boolean;
   clothed: boolean;
   state: FigureState;
 }
@@ -336,6 +339,7 @@ export class Figure {
   private readonly chest = new THREE.Box3();
   private load?: ReturnType<typeof forwardLoad>;
   readonly spec: FigureSpec;
+  readonly clay: boolean;
   private readonly look: Look;
   private readonly surface: Surface;
   private readonly blinkUniform: Uniform<number> = uniform(0.13);
@@ -404,12 +408,13 @@ export class Figure {
     const { renderer, model, weave, scans, lashes, counting, clothed, state } = shared;
     this.shared = shared;
     this.spec = spec;
+    this.clay = shared.clay;
     this.clothed = clothed;
     this.state = state;
     this.isTopped = spec.male <= 0.75;
     this.poser = new Poser(model);
     const isMalePelvis = spec.intimate.anatomy === "male";
-    const root = uniform(vector(spec.hair.root));
+    const root = uniform(vector(this.clay ? CLAY : spec.hair.root));
     const next = random(spec.seed);
     // Draw the motion phase after the skin seed to preserve existing appearances.
     const seed = uniform(new THREE.Vector3(next() * 23, next() * 23, next() * 23));
@@ -462,6 +467,7 @@ export class Figure {
       expression: uniform(new THREE.Vector3()),
       female: uniform(1 - spec.male),
       femalePelvis: uniform(isMalePelvis ? 0 : 1),
+      ...(this.clay && !isMalePelvis ? { vulvaBed: vulvaBed(this.pelvisMount.shown.matrix) } : {}),
       age: uniform(Math.min(1, Math.max(0, (spec.age - 20) / 60))),
       topped: uniform(this.isTopped ? 1 : 0),
       clothed: uniform(clothed ? 1 : 0),
@@ -531,17 +537,21 @@ export class Figure {
       seed,
     };
     this.look = look;
-    const surface = new Surface(renderer, weave, model, look);
+    const surface = new Surface(renderer, weave, model, look, this.clay);
     this.surface = surface;
     const opening = isMalePelvis
       ? undefined
-      : { projection: look.openingProjection, clothed: look.clothed };
+      : {
+          projection: look.openingProjection,
+          clothed: look.clothed,
+          templateHalfWidth: look.vulvaBed?.chart.z ?? 0.022,
+        };
     this.add(
       skinMeshes(
         weave,
         surface,
         counting?.numbers ?? null,
-        (site) => skinMaterial(look, scans, site),
+        this.clay ? clayMaterial : (site) => skinMaterial(look, scans, site),
         opening,
       ),
     );
@@ -580,6 +590,7 @@ export class Figure {
     this.rightEyeMount.shown.add(rightEye.mesh);
     this.headMount.shown.add(brows.mesh, mouth.mesh, rims.mesh);
     for (const { mesh } of this.features) {
+      if (this.clay) finishClay(mesh.material as THREE.MeshPhysicalNodeMaterial);
       if (mesh === brows.mesh) continue; // Transparent fibres leave the skin's depth and motion intact.
       trackFeature(mesh, this.blinkUniform, look.expression);
       if (counting !== null) marks(mesh.material as THREE.Material);
@@ -596,10 +607,12 @@ export class Figure {
       geometry,
       kind,
       (r) => personal(r, this.look),
-      counting?.numbers ?? null,
-      (site) => attachedSkinMaterial(this.look, scans, kind, site),
+      // Draw matte attachments directly. They need no packed texture attributes or mottle pass.
+      this.clay ? null : (counting?.numbers ?? null),
+      this.clay ? clayMaterial : (site) => attachedSkinMaterial(this.look, scans, kind, site),
       liveTransform,
     );
+    if (this.clay && counting) marks(seen.shown.material as THREE.Material);
     this.attached.push(seen);
     return seen;
   }
@@ -630,6 +643,7 @@ export class Figure {
         this.shape.rig.radii,
         this.group.position.x,
         this.look,
+        this.clay,
       );
   }
 
@@ -757,7 +771,9 @@ export class Figure {
     // High-poly variable male or female external pelvic anatomy bound to `hips` (+ pendulum inertia for male).
     this.pelvis = isMalePelvis
       ? createMalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL)
-      : createFemalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL);
+      : look.vulvaBed
+        ? createClayVulva(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL, look.vulvaBed)
+        : createFemalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL);
     this.syncOpening();
     this.surface.wear(renderer, shape);
     const livePasses: THREE.ComputeNode[] = [];
@@ -911,7 +927,7 @@ export class Figure {
     );
 
     // Marschner strand-based pubic hair bound to `hips`.
-    if (pubic !== null) {
+    if (pubic !== null && !this.clay) {
       const strands = hairMeshes(renderer, pubic, plain(pubicTint), pixel, counting);
       addHair(strands, this.hipsMount);
       this.bareHair.push(strands);
@@ -922,7 +938,7 @@ export class Figure {
     let scalp: HairMeshes | undefined;
     if (hair !== null) {
       look.hairline.value.set(...hair.scalp);
-      const dye: Dye = { root, tip: uniform(vector(spec.hair.tip)) };
+      const dye: Dye = { root, tip: uniform(vector(this.clay ? CLAY : spec.hair.tip)) };
       const { meshes, dynamics } = scalpMeshes(
         renderer,
         hair,
@@ -931,6 +947,7 @@ export class Figure {
         dye,
         pixel,
         counting,
+        this.clay,
       );
       scalp = meshes;
       this.hairDynamics = dynamics;
@@ -1401,6 +1418,7 @@ export class Figure {
     this.gpuDynamics = null;
     this.nippleXformStub.dispose();
     this.surface.dispose();
+    this.look.vulvaBed?.rows.dispose();
     for (const one of this.attached.splice(0)) one.dispose();
     this.liveAttached.length = 0;
     for (const strands of this.strands.splice(0)) strands.dispose();

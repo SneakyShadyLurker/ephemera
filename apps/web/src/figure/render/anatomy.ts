@@ -1142,7 +1142,7 @@ export function createMalePelvis(
  * ============================================================================ */
 
 interface FemaleAnchor {
-  /** Strictly distinct Catmull-Clark midline landmarks from anterior commissure (t=0) to fourchette (t=1). */
+  /** Distinct limit points from the anterior commissure (or lower mons) to the perineum. */
   spine: readonly Vec[];
   /** Normalized cumulative arc-length parameter for each spine vertex in [0, 1]. */
   spineU: readonly number[];
@@ -1156,7 +1156,7 @@ interface FemaleAnchor {
 }
 
 /** Evaluates a C1-continuous cubic Hermite pelvic midline position and unit tangent at t in [0, 1]. */
-function evalSpine(
+export function evalSpine(
   spine: readonly Vec[],
   spineU: readonly number[],
   spineT: readonly Vec[],
@@ -1197,9 +1197,13 @@ function evalSpine(
   return { p, T };
 }
 
-function measureFemalePelvis(model: BodyModel, skin: Float32Array, spec: FigureSpec): FemaleAnchor {
-  // True inferior pelvic cleft midline (starts below mons at anterior commissure, curving underneath to perineum).
-  const waypoints: readonly [number, number, number][] = [
+export function measureFemalePelvis(
+  model: BodyModel,
+  skin: Float32Array,
+  spec: FigureSpec,
+  includeMons = false,
+): FemaleAnchor {
+  const waypoints: [number, number, number][] = [
     [0, 0.792, 0.109],
     [0, 0.785, 0.101],
     [0, 0.779, 0.091],
@@ -1208,6 +1212,7 @@ function measureFemalePelvis(model: BodyModel, skin: Float32Array, spec: FigureS
     [0, 0.768, 0.05],
     [0, 0.77, 0.036],
   ];
+  if (includeMons) waypoints.unshift([0, 0.815, 0.126], [0, 0.797, 0.114]);
   const raw = waypoints.map(([x, y, z]) => nearestLimit(model, skin, x, y, z));
   const midX = raw.reduce((s, p) => s + p[0], 0) / raw.length;
   // Deduplicate consecutive identical control vertices so no spine segment ever collapses to zero length.

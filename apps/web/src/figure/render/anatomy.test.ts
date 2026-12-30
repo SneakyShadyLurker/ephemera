@@ -45,6 +45,7 @@ import { hairMeshes } from "./strands.ts";
 import { Studio } from "./studio.ts";
 import type { Level } from "./subdivide.ts";
 import { buildMeshTopology, type MeshTopology } from "./surface.ts";
+import { createClayVulva, vulvaBed } from "./vulva.ts";
 
 let model: BodyModel;
 let femaleSkin: Float32Array;
@@ -1112,6 +1113,21 @@ describe("high-poly intimate anatomy meshes", () => {
     orbit.go(far, false);
     for (let k = 0; k < 6; k++) orbit.zoom(0.8);
     expect(orbit.goal.distance).toBeCloseTo(0.28, 3);
+    // Clay can magnify an undercut without pushing the near plane into the body.
+    orbit.clay = true;
+    orbit.zoom(0.25);
+    for (let k = 0; k < 60; k++) orbit.update(1 / 60);
+    expect(cam.position.z).toBeCloseTo(0.28, 3);
+    expect(cam.zoom).toBe(3);
+    orbit.zoom(1.5);
+    for (let k = 0; k < 60; k++) orbit.update(1 / 60);
+    expect(cam.zoom).toBeCloseTo(2);
+    expect(cam.position.z).toBeCloseTo(0.28, 3);
+    orbit.rotate(0, -1.2);
+    expect(orbit.goal.rise).toBeCloseTo(-1.2);
+    orbit.clay = false;
+    expect(cam.zoom).toBe(1);
+    expect(orbit.goal.rise).toBeCloseTo(-0.52);
     ac.abort();
 
     // Verify tangent on +x side of scrotum aligns with +z (+dP/du) and bitangent aligns with -y (+dP/dv).
@@ -1290,6 +1306,81 @@ describe("high-poly intimate anatomy meshes", () => {
       assertOpeningClearsSkin(fine, topology.fineIndex, projection.clone().multiply(tissue.world));
     }
   }, 30000);
+
+  it("keeps the clay margins folded, the canal open and the two sides independently shaped", () => {
+    const material = new THREE.MeshBasicMaterial();
+    const inspect = (genitals: string) => {
+      const spec = specOf({ genitals, height: "168cm", weight: "60kg" });
+      const bed = vulvaBed(new THREE.Matrix4());
+      const rig = createClayVulva(model, femaleSkin, spec, "relaxed", material, bed);
+      const mesh = rig.shown.geometry;
+      const p = mesh.getAttribute("position");
+      const stride = p.count / bed.rows.count;
+      const half = (stride - 1) / 2;
+      const projection = (side: number) => {
+        let height = 0;
+        for (let row = 0; row < bed.rows.count; row++) {
+          const center = row * stride + half;
+          for (let i = 1; i < half; i++) {
+            height = Math.max(height, bed.rows.getY(row) - p.getY(center + side * i));
+          }
+        }
+        return height;
+      };
+      const left = projection(1);
+      const right = projection(-1);
+      // Check the actual return walls in a cut across the entrance.
+      // A height field can have two peaks but cannot turn back in x.
+      let throat = half;
+      for (let i = half; i < p.count; i += stride) if (p.getY(i) > p.getY(throat)) throat = i;
+      const shoulder = () => bed.rows.getY((throat - half) / stride);
+      expect(p.getY(throat) - shoulder()).toBeGreaterThan(0.06);
+      const axis = new THREE.Vector3().fromBufferAttribute(p, throat).applyMatrix4(rig.opening!);
+      expect(Math.hypot(axis.x, axis.z)).toBeLessThan(0.25);
+      // Above the entrance the free edge of the hood turns back under
+      // itself along the midline, independently of the two lateral folds.
+      let nearest = Infinity;
+      let turn = 0;
+      for (let i = half; i < throat; i += stride) {
+        const { z } = axis.fromBufferAttribute(p, i).applyMatrix4(rig.opening!);
+        if (z <= 1) break;
+        nearest = Math.min(nearest, z);
+        turn = Math.max(turn, z - nearest);
+      }
+      expect(turn).toBeGreaterThan(0.003);
+      for (const side of [-1, 1]) {
+        let outermost = 0;
+        let undercut = 0;
+        for (let i = 1; i <= half; i++) {
+          const x = side * (p.getX(throat + side * i) - p.getX(throat));
+          outermost = Math.max(outermost, x);
+          undercut = Math.max(undercut, outermost - x);
+        }
+        expect(undercut).toBeGreaterThan(0.00015);
+      }
+      const lumenWidth = () => {
+        let width = 0;
+        for (let i = throat - half; i <= throat + half; i++) {
+          if (p.getY(i) - shoulder() > 0.02) {
+            width = Math.max(width, p.getX(i) - p.getX(throat));
+          }
+        }
+        return width;
+      };
+      const previous = lumenWidth();
+      rig.update("aroused");
+      expect(rig.caster.geometry.getAttribute("position")).toBe(p);
+      expect(lumenWidth()).toBeGreaterThan(previous);
+      expect(minTriangleArea(mesh)).toBeGreaterThan(1e-11);
+      assertNoNonadjacentStripIntersections(mesh, 0, bed.rows.count, stride - 1);
+      return { left, right };
+    };
+    const covered = inspect("closed vulva, tucked labia");
+    const draped = inspect("curtain labia");
+    const uneven = inspect("asymmetric labia, left lip longer");
+    expect(draped.left + draped.right).toBeGreaterThan(covered.left + covered.right + 0.006);
+    expect(uneven.left).toBeGreaterThan(uneven.right + 0.004);
+  });
 
   it("morphs all 8 distinct female vulva/labia shapes across all states with valid topology, continuous UVs, and zero self-intersections", () => {
     const mat = new THREE.MeshBasicMaterial();
