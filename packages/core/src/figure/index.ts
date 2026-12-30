@@ -18,6 +18,15 @@ export {
   mergeFigureChanges,
   notebookFigureChanges,
 } from "./developments.ts";
+export {
+  FACE_REGIONS,
+  type FaceValues,
+  faceValues,
+  isFaceShape,
+  isFaceShift,
+  MEASURED_FACE_TRAITS,
+  type MeasuredFaceTrait,
+} from "./features.ts";
 export { HAIR_CONDITIONS, HAIR_STYLES, type HairCondition, type HairStyle } from "./hair.ts";
 export {
   buttShapePreset,
@@ -51,12 +60,14 @@ export {
   figureSpecDataSchema,
   figureSubjectProfileSchema,
   figureUserOverridesSchema,
+  hasFigureExtraction,
   hexToLinearRgb,
   matchExtractedSubject,
   matchExtractedSubjects,
   matchesFigureAppearanceHash,
   matchPriorSubject,
   mergeUserOverrides,
+  type PortraitDetails,
   portraitFaceKey,
   profileToFigureSpec,
   readFigureModelAnswer,

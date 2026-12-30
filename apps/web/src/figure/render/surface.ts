@@ -494,6 +494,8 @@ export interface Relief {
   vulvaBed?: VulvaBed;
   /** 0 at 20 years, 1 at 80. */
   age: Uniform<number>;
+  /** Pore contrast, oil, crease strength and lip pigment. */
+  finish: Uniform<THREE.Vector4>;
   /** 1 with a sports top (when clothed). */
   topped: Uniform<number>;
   /** 0 bare anatomy, 1 wearing training clothes and socks. */
@@ -700,7 +702,9 @@ export class Surface {
       If(r.y.greaterThan(1.46).and(rest.w.lessThan(0.5)), () => {
         h.addAssign(t.z);
         If(r.z.greaterThan(0.008).and(r.y.lessThan(1.67)), () => {
-          h.addAssign(facialHeight(r, age, seed));
+          const face = facialHeight(r, age.add(relief.finish.z.mul(0.16)).clamp(0, 1.28), seed);
+          h.addAssign(face.height);
+          t.w.mulAssign(face.occlusion.oneMinus());
         });
       });
 

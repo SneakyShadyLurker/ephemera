@@ -1,14 +1,14 @@
-import type { FigureSpec, FigureState } from "@ephemera/core";
+import { type FigureSpec, type FigureState, faceValues } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { growBeard } from "../body/beard.ts";
 import { fitBlink, type Lashes } from "../body/brows.ts";
 import { Collider, type Grid } from "../body/collider.ts";
 import { random } from "../body/face.ts";
 import { type GroomedHair, prepareHair } from "../body/groom.ts";
-import { type BodyModel, clamp } from "../body/model.ts";
+import { type BodyModel, clamp, FACIAL_STRIDE, inRegion } from "../body/model.ts";
 import {
   BEND_SECONDS,
-  expressionAt,
+  faceAt,
   forwardLoad,
   type IdleStyle,
   idleStyle,
@@ -26,6 +26,7 @@ import { invertRigidMat4 } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { createFemalePelvis, createMalePelvis, type PelvisRig } from "./anatomy.ts";
 import { CLAY, clayMaterial, finishClay } from "./clay.ts";
+import { earSite, facePaint } from "./complexion.ts";
 import { type DynamicTopology, GpuDynamics, identityNippleXform } from "./dynamics.ts";
 import { browMesh, eyeMesh, type Feature, mouthMesh, tearMesh, trackFeature } from "./face.ts";
 import { bareFootMesh } from "./feet.ts";
@@ -187,7 +188,14 @@ function* groomFigure(model: BodyModel, spec: FigureSpec, body: Work<Shape>): Wo
   const { vulva } = spec.intimate;
   let surface: SkinSurfaceData | undefined;
   const getSurface = () => (surface ??= skinSurfaceData(model, shape.skin));
-  const hair = yield* prepareHair(model, shape.skin, spec.hair, spec.seed, getSurface);
+  const hair = yield* prepareHair(
+    model,
+    shape.skin,
+    spec.hair,
+    spec.seed,
+    getSurface,
+    faceValues(spec).hairline,
+  );
   const beard = yield* growBeard(model, shape.skin, spec.beard, spec.seed, getSurface);
   return {
     spec,
@@ -313,6 +321,8 @@ export function stepSpring3(
   return spring.p;
 }
 
+const HEAD_TARGET_RISE = 0.045;
+
 /** Someone standing in the studio. */
 export class Figure {
   readonly group = new THREE.Group();
@@ -336,12 +346,20 @@ export class Figure {
   private body: Shape | null = null;
   private reach = 0;
   private armReach = 0;
+  readonly faceFrame = { halfHeight: 0.18, halfWidth: 0.15 };
   private readonly chest = new THREE.Box3();
   private load?: ReturnType<typeof forwardLoad>;
   readonly spec: FigureSpec;
   readonly clay: boolean;
   private readonly look: Look;
   private readonly surface: Surface;
+  private readonly drive = {
+    expression: uniform(new THREE.Vector3()),
+    accents: uniform(new THREE.Vector4()),
+    sides: uniform(new THREE.Vector2()),
+  };
+  private readonly irisScale = uniform(new THREE.Vector2(1, 1));
+  private readonly pupil: number;
   private readonly blinkUniform: Uniform<number> = uniform(0.13);
   private hairDynamics: HairDynamics | null = null;
   private readonly leftToeDelta: Uniform<THREE.Matrix4> = uniform(new THREE.Matrix4());
@@ -409,6 +427,9 @@ export class Figure {
     this.shared = shared;
     this.spec = spec;
     this.clay = shared.clay;
+    const traits = faceValues(spec);
+    this.pupil = clamp(1 + 0.14 * traits.pupil - 0.0025 * (spec.age - 32), 0.58, 1.56);
+    this.irisScale.value.set(clamp(1 + 0.047 * traits.irisSize, 0.86, 1.14), this.pupil);
     this.clothed = clothed;
     this.state = state;
     this.isTopped = spec.male <= 0.75;
@@ -462,9 +483,20 @@ export class Figure {
           (augmented ? 0.22 : 0),
       ),
     );
+    const earMark = earSite(spec.faceMark, traits.beautyMark);
+    const earScar = earSite(spec.faceScar, traits.scar);
     const look: Look = {
       atlas: shared.atlas,
-      expression: uniform(new THREE.Vector3()),
+      expression: this.drive.expression,
+      finish: uniform(
+        new THREE.Vector4(traits.skinGrain, traits.sheen, traits.lines, traits.lipColour),
+      ),
+      lipContrast: uniform(traits.lipContrast),
+      facePaint: facePaint(spec, traits),
+      earMark: earMark && uniform(earMark),
+      earScar: earScar && uniform(earScar),
+      browArch: uniform(new THREE.Vector4(...lashes.arch)),
+      browFullness: uniform(new THREE.Vector3(...lashes.fullness)),
       female: uniform(1 - spec.male),
       femalePelvis: uniform(isMalePelvis ? 0 : 1),
       ...(this.clay && !isMalePelvis ? { vulvaBed: vulvaBed(this.pelvisMount.shown.matrix) } : {}),
@@ -522,6 +554,7 @@ export class Figure {
       tone: uniform(spec.skin.tone),
       undertone: uniform(spec.skin.undertone),
       freckles: uniform(spec.skin.freckles),
+      faceFreckles: uniform(spec.faceFreckles ?? spec.skin.freckles),
       tint: uniform(vector(spec.skin.tint ?? [1, 1, 1])),
       tinted: uniform(spec.skin.tint === null ? 0 : 1),
       hair: root,
@@ -572,8 +605,13 @@ export class Figure {
       inner: uniform(vector(spec.eyes.inner)),
       outer: uniform(vector(spec.eyes.outer)),
       seed,
+      scale: this.irisScale,
     };
-    const socket = { blink: this.blinkUniform, expression: look.expression };
+    const socket = {
+      blink: this.blinkUniform,
+      expression: look.expression,
+      sides: this.drive.sides,
+    };
     const leftEye = eyeMesh(model, iris, scans.iris, "left", lashes.lids[0]!, {
       ...socket,
       eyeToHead: this.leftEyeToHead,
@@ -582,9 +620,24 @@ export class Figure {
       ...socket,
       eyeToHead: this.rightEyeToHead,
     });
-    const brows = browMesh(lashes, root, shared.pixel, this.blinkUniform, model, look.expression);
-    const mouth = mouthMesh(model, look.expression);
-    const rims = tearMesh(model, lashes.lids, this.blinkUniform, look.expression, look.tone);
+    const brows = browMesh(
+      lashes,
+      spec.browColour ? uniform(vector(spec.browColour)) : root,
+      shared.pixel,
+      this.blinkUniform,
+      model,
+      look.expression,
+      this.drive.sides,
+    );
+    const mouth = mouthMesh(model, look.expression, spec);
+    const rims = tearMesh(
+      model,
+      lashes.lids,
+      this.blinkUniform,
+      look.expression,
+      look.tone,
+      this.drive.sides,
+    );
     this.features = [leftEye, rightEye, brows, mouth, rims];
     this.leftEyeMount.shown.add(leftEye.mesh);
     this.rightEyeMount.shown.add(rightEye.mesh);
@@ -592,7 +645,7 @@ export class Figure {
     for (const { mesh } of this.features) {
       if (this.clay) finishClay(mesh.material as THREE.MeshPhysicalNodeMaterial);
       if (mesh === brows.mesh) continue; // Transparent fibres leave the skin's depth and motion intact.
-      trackFeature(mesh, this.blinkUniform, look.expression);
+      trackFeature(mesh, this.blinkUniform, look.expression, this.drive.sides);
       if (counting !== null) marks(mesh.material as THREE.Material);
     }
   }
@@ -699,14 +752,14 @@ export class Figure {
         at: new Float32Array(8 * CASTING),
         own: new Float32Array(4 * CASTING),
       };
-      if (beard) sample.facialMotion = new Float32Array(12 * CASTING);
+      if (beard) sample.facialMotion = new Float32Array(FACIAL_STRIDE * CASTING);
       const hair = hairMeshes(
         this.shared.renderer,
         sample,
         plain(this.look.hair.value),
         pixel,
         counting,
-        { expression: this.look.expression },
+        { drive: this.drive },
       );
       this.understudyStrands.push(hair);
       this.group.add(hair.shown);
@@ -739,6 +792,27 @@ export class Figure {
       if (traits[i + 2]! > 0) this.chest.expandByPoint(this.scratchVecC.fromArray(skin, i));
     }
     this.reach = Math.sqrt(reach2);
+    // Fit the solo close-up to this head once. A moving target may turn,
+    // blink or smile without changing magnification. Leave space above
+    // the crown for hair and beside the ears for oblique views.
+    const chin = inRegion(model, "chin_region");
+    const ears = inRegion(model, "ears");
+    let top = -Infinity,
+      bottom = Infinity,
+      side = 0;
+    for (const v of model.facial.vertices) {
+      const y = skin[4 * v + 1]!;
+      top = Math.max(top, y);
+      if (chin(v)) bottom = Math.min(bottom, y);
+      if (ears(v)) side = Math.max(side, Math.abs(skin[4 * v]!));
+    }
+    const target = rig.joints[3 * this.jointIdx.head! + 1]! + HEAD_TARGET_RISE;
+    this.faceFrame.halfHeight = clamp(
+      Math.max((top - bottom) * 0.75, top - target + 0.04),
+      0.164,
+      0.19,
+    );
+    this.faceFrame.halfWidth = clamp(side + 0.055, 0.14, 0.16);
     this.load = forwardLoad(model, rig, spec.weight);
     // Keep the row fixed across clips. At the bottom of the squat the
     // hands can reach well beyond the standing silhouette.
@@ -818,7 +892,7 @@ export class Figure {
       this.surface.strainControl,
       this.surface.strainDirControl,
       this.pelvis.tissue !== undefined,
-      this.look.expression,
+      this.drive,
       closure,
       this.look.areolaDome.sub(this.look.nippleInvert),
     );
@@ -958,7 +1032,7 @@ export class Figure {
     if (beard !== null)
       addHair(
         hairMeshes(renderer, beard, plain(root.value), pixel, counting, {
-          expression: this.look.expression,
+          drive: this.drive,
           skull,
         }),
         this.headMount,
@@ -1120,13 +1194,15 @@ export class Figure {
     const motion = playback === "relaxedIdle" ? "idle" : playback;
     const style = playback === "relaxedIdle" ? "relaxed" : this.idle;
     const frame = sampleMotion(motion, time, this.seedPhase, body.rig.legLength, style, this.load);
-    this.look.expression.value.set(
-      ...expressionAt(motion, time, this.seedPhase, frame.breath, frame.blink, style),
-    );
+    const action = faceAt(motion, time, this.seedPhase, frame, style);
+    this.drive.expression.value.set(...action.expression);
+    this.drive.accents.value.set(...action.accents);
+    this.drive.sides.value.set(...action.sides);
+    this.irisScale.value.y = this.pupil * action.pupil;
     const pose = this.poser.evaluate(
       body.rig.joints,
       body.rig.standingQuats,
-      { ...frame, heading },
+      { ...frame, blink: action.blink, heading },
       body.rig.floorY,
       undefined,
       body.rig.ground,
@@ -1162,7 +1238,7 @@ export class Figure {
     if (display) this.surface.update(renderer, this.clothed);
 
     // 2. Drive live eyelid blink on upper & lower lashes.
-    this.blinkUniform.value = frame.blink;
+    this.blinkUniform.value = action.blink;
 
     // 3. Transform rigid skeletal mounts (`ΔM = M_live * M_stand⁻¹`) and distal bare toe articulation.
     const { head, leftEye, rightEye, leftFoot, rightFoot, leftToe, rightToe } = this.jointIdx;
@@ -1183,7 +1259,7 @@ export class Figure {
     if (head! >= 0) {
       this.liveHead.set(
         pose.worldJoints[3 * head!]!,
-        pose.worldJoints[3 * head! + 1]! + 0.045,
+        pose.worldJoints[3 * head! + 1]! + HEAD_TARGET_RISE,
         pose.worldJoints[3 * head! + 2]!,
       );
     }
@@ -1416,6 +1492,7 @@ export class Figure {
     }
     this.gpuDynamics?.dispose();
     this.gpuDynamics = null;
+    this.look.facePaint.dispose();
     this.nippleXformStub.dispose();
     this.surface.dispose();
     this.look.vulvaBed?.rows.dispose();

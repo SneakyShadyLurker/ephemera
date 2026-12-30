@@ -282,6 +282,24 @@ def face():
     oil = (0.27 * tip + 0.18 * bridge + 0.14 * chin + 0.12 * area(0, 1632, 39, 21)
            + 0.11 * area(30, 1574, 19, 14) - 0.16 * trough - 0.09 * temple)
     oil += 0.044 * noise(rng, size, 38) + 0.059 * noise(rng, size, 119)
+
+    # Thin pretarsal skin shows more vessels. Two separate bands follow
+    # the tarsal plate and lacrimal trough instead of a uniform eye socket.
+    run = (a - 32.2) / 12
+    tarsus = bell(y - 1602.7 - 5.7 * np.maximum(0, 1 - run**2), 1.8) * bell(run, 1.0)
+    lower = bell(y - 1597.2 - 3.35 * run**2, 1.6) * bell(run, 1.05)
+    inner = area(19, 1601, 4.8, 3.4)
+    arch = area(31, 1617, 17, 7)
+    pigment += 0.062 * trough + 0.105 * tarsus + 0.046 * lower - 0.042 * arch
+    warmth += 0.126 * lower + 0.068 * tarsus + 0.135 * inner
+    oil += 0.093 * (tarsus + lower) + 0.068 * arch
+    # Warm capillary islands along the vermilion border and nasal wings.
+    # A paler centre and a cooler upper lip leave the mouth's own roll visible.
+    capillary = noise(rng, size, 94) + 0.48 * noise(rng, size, 217)
+    warmth += (0.062 * lip + 0.037 * cheek + 0.075 * wing) * capillary
+    warmth += 0.079 * area(8, 1530, 14, 4) * lip - 0.058 * upper * lip
+    pigment += (0.058 * upper - 0.023 + 0.038 * fleck) * lip
+    oil += lip * (0.11 + 0.13 * (1 - upper))
     return 0.5 + side * pigment, 0.5 + side * warmth, 0.5 + side * oil
 
 
@@ -308,6 +326,18 @@ def folds():
         furrow(curve + 1.1 + (0.07 - i * 0.08) * x, 0.31, bell(x - 9 * (i - 1), 13), 0.032)
     furrow(a - 4.4 - 0.017 * (y - 1620)**2 + 0.55 * np.sin(x + y * 0.32), 0.68, bell(y - 1624, 7), 0.086)
     furrow(y - 1619 + 0.027 * x**2, 0.42, bell(x, 6), 0.046)
+    # Branches at the bridge and small arcs below the lower lids break
+    # up the ridges of the deeper, live muscle-driven folds.
+    for sign in (-1, 1):
+        above = y - rng.uniform(1623, 1627)
+        path = x - sign * (rng.uniform(4.5, 6.5) + 0.19 * above + 0.009 * above**2)
+        furrow(path, 0.83, bell(above, 9.4), 0.103)
+        furrow(path - sign * (2.1 + 0.14 * above), 0.36, bell(above - 3, 6), 0.059)
+        for i in range(6):
+            span = x * sign - rng.uniform(24, 43)
+            arc = y - rng.uniform(1586.4, 1597) - 0.017 * (a - 31)**2
+            furrow(arc + span * rng.uniform(-0.2, 0.2), rng.uniform(0.33, 0.64),
+                   bell(span, rng.uniform(5, 10)), rng.uniform(0.035, 0.073))
 
     # Uneven under-eye shelves, with interrupted branches at the outer corner.
     u = a - 31
@@ -337,6 +367,7 @@ def folds():
         line = a - rng.uniform(35, 65) + (y - level) * rng.uniform(-0.2, 0.85)
         furrow(line + 0.62 * np.sin(y * 0.32 + i), rng.uniform(0.33, 0.72), bell(y - level, 8), 0.028)
     h *= broken * smooth(53, 102, z) * (1 - lip)
+    h *= 1 + 0.45 * bell(a - 32, 23) * bell(y - 1592, 13) + 0.29 * bell(y - 1548, 22)
     return relief(h, HEAD, (x, y, z), spread=0.88, contrast=5.7)
 
 
@@ -376,9 +407,26 @@ def head_relief():
         for line in np.arange(-23, 23, 0.84):
             along = v - 1534 - side * rng.uniform(1, 6)
             path = across - line + rng.uniform(-0.41, 0.41) + along * rng.uniform(-0.113, 0.127)
-            h[crop] -= (mask * bell(path, rng.uniform(0.105, 0.26))
-                        * bell(along, rng.uniform(1.2, 4.7)) * rng.uniform(0.024, 0.076))
-
+            depth = rng.uniform(0.019, 0.053) * (1 - 0.3 * bell(line, 5))
+            w = rng.uniform(0.095, 0.23)
+            stem = bell(along, rng.uniform(1.05, 4.05)) * depth
+            h[crop] -= mask * stem * bell(path, w)
+            # Fine forks and short transverse lines interrupt the deeper
+            # radial grooves, especially on the fuller, wetter lower lip.
+            if rng.random() < 0.46:
+                branch = path + along * rng.uniform(-0.42, 0.48) - 0.31
+                h[crop] -= 0.43 * mask * stem * bell(branch, 0.7 * w)
+    h[crop] += mask * 0.0048 * np.sin(v * 11 + warp * 9 + u * 0.6)
+    # Lid skin has small horizontal striations between its larger folds.
+    # Extend them around the canthi, avoiding the coarse follicles there.
+    run = a - 32
+    arch = np.maximum(0, 1 - (run / 14)**2)
+    orbital = bell(run, 15) * bell(y - 1602, 10) * smooth(106, 126, z)
+    jitter = 0.16 * noise(rng, 1024, 192)
+    upper = y - (1604.3 + 6.2 * arch + 0.076 * run) + jitter
+    lower = y - (1599.9 - 3.7 * arch + 0.052 * run) + jitter
+    h -= enlarge(orbital * (0.036 * bell(upper, 0.45) + 0.021 * bell(lower, 0.52)
+                            + 0.013 * bell(upper - 1.3, 0.33)))
     # Leave unused chart corners flat. Feather before the boundary.
     h *= enlarge(soften(smooth(15, 75, z), 5))
     return relief(h, HEAD, (x, y, z), contrast=9)

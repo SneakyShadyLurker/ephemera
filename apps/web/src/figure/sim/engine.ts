@@ -16,7 +16,17 @@ import {
   type ProportionMeasure,
   type Targets,
 } from "../body/fit.ts";
-import { type BodyModel, clamp, edgesOf, LIDS, long, mix, smooth, volume } from "../body/model.ts";
+import {
+  type BodyModel,
+  clamp,
+  edgesOf,
+  headFade,
+  LIDS,
+  long,
+  mix,
+  smooth,
+  volume,
+} from "../body/model.ts";
 import { bodyVolume, type Composition, compose, type Person } from "../body/person.ts";
 import {
   fitPortrait,
@@ -277,14 +287,28 @@ export class Engine {
     yield;
     const floor = fitter.floor(skin);
     // The head keeps its orientation, so the face can be laid on after posing.
-    const face = this.faces.shape(person);
-    for (const P of [skin, core]) {
-      for (let i = 0; i < P.length; i++) P[i]! += face[i]! - (i % 3 === 1 ? floor : 0);
+    for (const P of [skin, core]) for (let i = 1; i < P.length; i += 3) P[i]! -= floor;
+    const beforeHead = volume(skin, model.skinQuads);
+    // A portrait takes its adjustments after registration, exactly once.
+    const face = this.faces.shape(person, portrait?.kind === "gnm" ? undefined : person.faceLocks);
+    for (const v of model.facial.vertices) {
+      const blend = headFade(model.template[3 * v + 1]!);
+      for (let i = 3 * v; i < 3 * v + 3; i++) {
+        const d = blend * face[i]!;
+        skin[i]! += d;
+        core[i]! += d;
+      }
     }
-    let localizedVolume = 0;
     if (portrait !== undefined) {
-      const before = volume(skin, model.skinQuads);
-      const delta = yield* fitPortrait(model, skin, portrait, LIDS);
+      const delta = yield* fitPortrait(
+        model,
+        skin,
+        portrait,
+        LIDS,
+        portrait.kind === "gnm" && person.faceLocks
+          ? this.faces.edits(person.faceLocks)
+          : undefined,
+      );
       // Apply the same change to the wall and skin before building any rest data.
       for (let i = 0; i < model.facial.vertices.length; i++) {
         const v = model.facial.vertices[i]!;
@@ -293,9 +317,10 @@ export class Engine {
           core[3 * v + k]! += delta[3 * i + k]!;
         }
       }
-      // Facial measurements must never feed back into the body solve.
-      localizedVolume = volume(skin, model.skinQuads) - before;
     }
+    // Neither procedural face edits nor photo fitting may change the body
+    // through the feedback from measured volume to target girths.
+    let localizedVolume = volume(skin, model.skinQuads) - beforeHead;
     // The joint basis still includes the body noise removed at the neck
     // and knows nothing of the procedural face or portrait. Translate the
     // template pivot by the final globe displacement in joint space.
@@ -1242,18 +1267,25 @@ export class Engine {
       balanceBreasts(model, rig, mound.height);
       yield;
     }
+    // Rig construction uses the neutral bind pose. Shade the final resting
+    // surface, including the lid position shared by both meshes.
+    for (let i = 0; i < 3 * model.n; i++) {
+      const offset = LIDS * model.closed.step * model.closed.values[i]!;
+      P[i]! += offset;
+      clothedP[i]! += offset;
+    }
     const pack = (source: Float32Array): Float32Array<ArrayBuffer> => {
       const out = new Float32Array(4 * model.n);
       for (let v = 0; v < model.n; v++) {
         for (let k = 0; k < 3; k++) {
           const i = 3 * v + k;
-          out[4 * v + k] = source[i]! + LIDS * model.closed.step * model.closed.values[i]!;
+          out[4 * v + k] = source[i]!;
         }
       }
       return out;
     };
     return {
-      facialRelief: this.faces.detail(person.seed),
+      facialRelief: this.faces.detail(person, P),
       skin: pack(P),
       clothedSkin: pack(clothedP),
       traits,

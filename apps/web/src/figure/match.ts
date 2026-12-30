@@ -1,16 +1,23 @@
-import { type FigurePortraitFace, portraitFaceKey } from "@ephemera/core";
+import {
+  FACE_TRAITS,
+  type FaceValues,
+  type FigurePortraitFace,
+  isFaceShape,
+  portraitFaceKey,
+} from "@ephemera/core";
 import type { DensePortrait, PortraitCoefficients } from "./body/dense.ts";
 import type { Face } from "./body/prediction/types.ts";
 import type { FigurePerson } from "./people.ts";
 
 export interface Match {
   face: Face;
+  details?: boolean;
   skin: boolean;
   hair: boolean;
 }
 
 export interface SitterFit {
-  /** Deterministic digest of the 100 identity coefficients (stable across reloads and scans). */
+  /** Deterministic digest of the 170 identity coefficients (stable across reloads and scans). */
   faceId: string;
   /** Compact GNM Head v4 coefficients, optionally paired with a precomputed head surface. */
   portrait: PortraitCoefficients;
@@ -53,6 +60,13 @@ export function toPortraitFace(
   const sameFace =
     prior !== undefined &&
     portraitFaceKey(prior.coefficients) === portraitFaceKey(match.face.coefficients);
+  const details = match.face.colours.details
+    ? match.details
+      ? match.face.colours.details
+      : undefined
+    : sameFace
+      ? prior.details
+      : undefined;
   const skin = allowed.skin
     ? match.skin && match.face.colours.skin
       ? {
@@ -75,6 +89,8 @@ export function toPortraitFace(
       : undefined;
   return {
     coefficients: [...match.face.coefficients],
+    ...(match.face.primaryKey ? { primaryKey: match.face.primaryKey } : {}),
+    ...(details ? { details } : {}),
     ...(portraitVersion === undefined ? {} : { portraitVersion }),
     ...(skin === undefined ? {} : { skin }),
     ...(hair === undefined ? {} : { hair }),
@@ -97,6 +113,39 @@ export function applyPortraitFace(
   const skin = allowed.skin && saved.skin ? saved.skin : undefined;
   const hair = allowed.hair && saved.hair ? saved.hair : undefined;
   const spec = { ...person.spec };
+  const edits = person.profileSubject?.overrides;
+  const faceLocks: FaceValues = {};
+  const lockedTraits: FaceValues = {};
+  for (const key of FACE_TRAITS) {
+    const value = edits?.face?.[key];
+    if (typeof value !== "number") continue;
+    if (isFaceShape(key)) faceLocks[key] = value;
+    else lockedTraits[key] = value;
+  }
+  if (Object.keys(faceLocks).length) spec.faceLocks = faceLocks;
+  const details = saved.details;
+  if (details) {
+    spec.face = { ...spec.face, ...details.traits, ...lockedTraits };
+    if (details.mark) spec.faceMark = details.mark;
+    if (details.brow) spec.browColour = details.brow;
+    if (locked?.freckles === undefined) {
+      if (details.freckles !== undefined) spec.faceFreckles = details.freckles;
+      if (details.spots) spec.faceSpots = details.spots;
+    }
+    if (details.iris) {
+      const [r, g, b] = details.iris;
+      spec.eyes = { inner: [r, g, b], outer: details.irisRim ?? [r * 0.53, g * 0.54, b * 0.56] };
+    }
+    if (
+      details.beard &&
+      spec.male >= 0.5 &&
+      !spec.cleanShaven &&
+      edits?.beard === undefined &&
+      spec.beard === "none"
+    ) {
+      spec.beard = details.beard;
+    }
+  }
   if (skin)
     spec.skin = {
       ...spec.skin,
@@ -120,6 +169,6 @@ export function applyPortraitFace(
       skin: !!skin,
       hair: !!hair,
     },
-    specKey: `${person.specKey}:${faceId}:${skinKey}:${hairKey}`,
+    specKey: `${person.specKey}:${faceId}:${skinKey}:${hairKey}:${JSON.stringify([faceLocks, details, locked?.freckles])}`,
   };
 }

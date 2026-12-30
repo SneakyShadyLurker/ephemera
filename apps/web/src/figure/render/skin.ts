@@ -13,7 +13,9 @@ import poresUrl from "../assets/pores.avif";
 import socksUrl from "../assets/socks.avif";
 import tintUrl from "../assets/tint.avif";
 import { CHEEK } from "../body/beard.ts";
+import { brow as browCurve } from "../body/brows.ts";
 import { HAIRLINE, HAIRLINE_STEP, partAt, WHORL } from "../body/scalp.ts";
+import { FACE_PAINT_ORIGIN, FACE_PAINT_SCALE } from "./complexion.ts";
 import { foreheadY } from "./facial.ts";
 import { garment } from "./garment.ts";
 import { StudioLighting } from "./light.ts";
@@ -63,6 +65,13 @@ export interface Look extends Relief {
   /** -1 cool/rosy, 0 neutral, +1 warm/olive/golden skin undertone. */
   undertone: Uniform<number>;
   freckles: Uniform<number>;
+  faceFreckles: Uniform<number>;
+  lipContrast: Uniform<number>;
+  facePaint: THREE.DataTexture;
+  earMark: Uniform<THREE.Vector4> | undefined;
+  earScar: Uniform<THREE.Vector4> | undefined;
+  browArch: Uniform<THREE.Vector4>;
+  browFullness: Uniform<THREE.Vector3>;
   /** A colour no human skin has, and how much of it. */
   tint: Uniform<THREE.Vector3>;
   tinted: Uniform<number>;
@@ -868,9 +877,23 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             .xyz.sub(0.5)
             .mul(weight)
             .toVar();
-          faceMel.assign(physiology.x);
-          faceBlood.assign(physiology.y);
-          faceSebum.assign(physiology.z);
+          const front = smoothstep(0.075, 0.118, r.z).mul(weight);
+          const paintScale = vec2(...FACE_PAINT_SCALE);
+          const layer = texture(
+            look.facePaint,
+            r.xy.mul(paintScale).add(vec2(...FACE_PAINT_ORIGIN)),
+          )
+            .grad(across.xy.mul(paintScale), down.xy.mul(paintScale))
+            .sub(128 / 255)
+            .mul(front)
+            .toVar();
+          faceMel.assign(physiology.x.add(layer.x.mul(255 / 92)));
+          faceBlood.assign(physiology.y.add(layer.y.mul(255 / 240)));
+          faceSebum.assign(
+            physiology.z
+              .add(front.mul(look.finish.y.mul(0.04).add(0.115)))
+              .add(layer.z.mul(255 / 240)),
+          );
 
           // The two resolutions are the same surface. Vary pore placement
           // between people without moving the lip border or the folds.
@@ -889,6 +912,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             .mul(0.92)
             .add(0.065)
             .add(expression.mul(0.43))
+            .add(look.finish.z.mul(0.2))
+            .clamp(0, 1.7)
             .mul(mottle.patch.mul(0.38).add(0.93).clamp(0.55, 1.2))
             .toVar();
           // Near the forehead one chart unit spans 192 mm vertically.
@@ -919,11 +944,20 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
               .mul(orientation)
               .add(vec3(0, 1e-14, 0)),
           );
-          const grain = pores.mul(lips.mul(0.29).add(1)).toVar();
-          const slope = grain.xy.mul(2.54).add(lines.xy.mul(2.55));
+          const grain = pores
+            .mul(lips.mul(0.21).oneMinus())
+            .mul(
+              look.finish.x
+                .mul(0.12)
+                .add(layer.w.mul(255 / 240))
+                .add(1)
+                .clamp(0.5, 1.66),
+            )
+            .toVar();
+          const slope = grain.xy.mul(3.2).add(lines.xy.mul(3.05));
           const skin = du.mul(slope.x).add(dv.mul(slope.y));
           micro.assign(mix(micro, skin.add(bodyMicro.mul(0.17)), weight));
-          fineTone.assign(grain.z.add(lines.z.mul(0.66)).mul(weight));
+          fineTone.assign(grain.z.mul(1.26).add(lines.z.mul(0.82)).mul(weight));
           cavity.assign(mix(bodyCavity, grain.z.add(lines.z.mul(1.05)).add(0.5), weight));
           vellus.assign(
             weight
@@ -933,6 +967,18 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
               .mul(smoothstep(1.49, 1.51, r.y)),
           );
         });
+        // Only generate these nodes for a named ear site. The template's
+        // depth separates the folded rim from the skin behind it.
+        if (look.earMark) {
+          const d = r.sub(look.earMark.xyz).div(vec3(0.003, 0.0025, 0.003));
+          faceMel.addAssign(sq(dot(d, d).oneMinus().max(0)).mul(look.earMark.w).mul(0.63));
+        }
+        if (look.earScar) {
+          const d = r.sub(look.earScar.xyz).div(vec3(0.003, 0.009, 0.002));
+          const fade = dot(d, d).oneMinus().max(0).mul(look.earScar.w);
+          faceMel.subAssign(sq(fade).mul(0.14));
+          faceBlood.addAssign(fade.mul(0.1));
+        }
       });
       flexionLines(site, look.age, micro, cavity);
       cavity.assign(cavity.clamp(0.08, 0.94));
@@ -995,14 +1041,21 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const bridge = frontFace.mul(smoothstep(0.039, 0.008, abs(r.y.sub(1.578))));
       const shoulders = smoothstep(1.31, 1.4, r.y).mul(smoothstep(1.5, 1.42, r.y));
       const freckleZone = max(bridge, max(paint.w.mul(0.57), shoulders.mul(0.73)));
-      const freckly = marks.x.mul(freckleZone).mul(cluster).mul(look.freckles).mul(exposed);
+      const freckly = marks.x
+        .mul(freckleZone)
+        .mul(cluster)
+        .mul(mix(look.freckles, look.faceFreckles.mul(0.71), frontFace))
+        .mul(exposed);
       const sunSpots = marks.y
         .mul(sun)
         .mul(smoothstep(0.23, 0.92, look.age).add(0.23))
         .mul(slow.mul(0.36).add(0.67).clamp(0.15, 0.95));
       const capillaries = marks.z.mul(exposed).mul(paint.y.mul(0.22).add(0.26));
       // Sparse larger marks are independent of the tile and the freckle control.
-      const moles = smoothstep(0.28, 0.33, mottle.mole).mul(exposed).toVar();
+      const moles = smoothstep(0.28, 0.33, mottle.mole)
+        .mul(exposed)
+        .mul(frontFace.oneMinus())
+        .toVar();
       const mole = where(moles, () => {
         const pixel = sqrt(max(dot(across, across), dot(down, down)));
         return cellSpot(rs.mul(27), 0.054, pixel.mul(27)).mul(moles);
@@ -1155,8 +1208,13 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       });
 
       // Two-pigment physical melanin & haemoglobin model calibrated per skin tone & phenotype.
+      // The upper vermilion usually has more pigment. Keep its transition
+      // on the rest surface as the lower lip moves with the jaw.
+      const upperLip = smoothstep(1.532, 1.536, r.y);
       const lipMelShift = lips.mul(
-        mix(float(-0.06), float(-0.2), smoothstep(0.15, 0.85, look.tone)),
+        mix(float(-0.06), float(-0.17), smoothstep(0.15, 0.85, look.tone))
+          .add(look.finish.w.mul(0.065))
+          .add(upperLip.mul(look.lipContrast.mul(0.107).add(0.14)).mul(look.tone.add(0.69))),
       );
       const areolaMelBase = mix(float(0.28), float(0.95), look.tone)
         .add(look.nipplePigment.mul(mix(float(0.32), float(0.5), look.tone)))
@@ -1201,7 +1259,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .add(capillaries)
         .add(finish.blood)
         .add(skinCompress.mul(0.13))
-        .add(lips.mul(mix(0.6, 0.3, look.tone)))
+        .add(lips.mul(mix(0.6, 0.3, look.tone).add(look.finish.w.mul(0.152))))
         .add(areolaVasc.mul(areolaBloodGain))
         .add(arousalFlush)
         .add(cleftMucosa.mul(mix(0.48, 0.18, look.tone)))
@@ -1230,13 +1288,26 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const brow = float(0).toVar();
       const shaved = float(0).toVar();
       If(r.y.greaterThan(1.4).and(r.z.greaterThan(0.015)), () => {
-        const along = side.sub(0.0118).div(0.0405).clamp(0, 1);
-        const browLine = float(1.6215)
-          .add(sin(along.mul(0.78).add(0.06).min(1).mul(Math.PI)).mul(0.0062))
-          .sub(along.sub(0.68).max(0).mul(0.0131));
+        const { x: inner, y: height, z: arch, w: tail } = look.browArch;
+        const { x: width, y: density, z: balance } = look.browFullness;
+        const along = side
+          .sub(inner)
+          .div(float(0.001 * browCurve.end).sub(inner))
+          .clamp(0, 1);
+        const browLine = height
+          .add(balance.mul(r.x.sign()))
+          .add(sin(along.mul(0.78).add(0.06).min(1).mul(Math.PI)).mul(arch))
+          .sub(
+            along
+              .sub(0.68)
+              .max(0)
+              .mul((0.001 * browCurve.drop) / 0.32),
+          )
+          .add(along.mul(tail));
         brow.assign(
-          exp(sq(r.y.sub(browLine).div(mix(0.0036, 0.0013, along))).negate())
-            .mul(smoothstep(0.0095, 0.014, side))
+          exp(sq(r.y.sub(browLine).div(mix(0.0036, 0.0013, along).mul(width))).negate())
+            .mul(density)
+            .mul(smoothstep(-0.0023, 0.0022, side.sub(inner)))
             .mul(smoothstep(0.0545, 0.047, side))
             .mul(smoothstep(0.09, 0.1, r.z)),
         );
@@ -1330,22 +1401,23 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         openness.mulAssign(
           smoothstep(0.02, 0.7, lining).mul(orbital.oneMinus()).mul(0.895).oneMinus(),
         );
-        const upperLidArc = float(1.6085).add(
-          sin(ex.sub(0.016).div(0.032).clamp(0, 1).mul(Math.PI)).mul(0.0032),
-        );
-        const lowerLidArc = float(1.599).sub(
-          sin(ex.sub(0.016).div(0.032).clamp(0, 1).mul(Math.PI)).mul(0.0018),
-        );
+        // Template-space lash roots run between the actual GNM canthi.
+        // Keep the tightline on the margin as the lid folds over the eye.
+        const span = ex.sub(0.0206).div(0.0238).clamp().toVar();
+        const arc = sin(span.mul(Math.PI)).max(0).toVar();
+        const corners = span.mul(0.00052).add(1.602);
+        const upperLidArc = corners.add(arc.pow(0.69).mul(0.006));
+        const lowerLidArc = corners.sub(arc.pow(0.64).mul(0.00383));
         const eyeHoriz = smoothstep(0.014, 0.02, ex)
           .mul(smoothstep(0.05, 0.044, ex))
           .mul(smoothstep(0.105, 0.122, r.z));
         lashTightline.assign(
-          exp(sq(r.y.sub(upperLidArc).div(0.0024)).negate())
+          exp(sq(r.y.sub(upperLidArc).div(0.00118)).negate())
             .mul(eyeHoriz)
             .mul(frontFace),
         );
         lidWetMargin.assign(
-          exp(sq(r.y.sub(lowerLidArc).div(0.0018)).negate())
+          exp(sq(r.y.sub(lowerLidArc).div(0.00128)).negate())
             .mul(eyeHoriz)
             .mul(frontFace),
         );
@@ -1374,7 +1446,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             .add(arCav.mul(0.62))
             .add(fineTone.mul(0.86))
             .add(paTex.z.sub(0.5).mul(paZone).mul(0.55))
-            .sub(lashTightline.mul(0.36))
+            .sub(lashTightline.mul(0.52))
             .sub(lipSeam.mul(0.58))
             .add(1)
             .max(0.05),
@@ -1619,7 +1691,13 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
     );
     settled.specular.assign(
       smoothstep(0.05, 0.5, openness)
-        .mul(mix(skinSpecular(look).mul(muscleLight), mix(0.24, 0.14, wornSocks), cover))
+        .mul(
+          mix(
+            skinSpecular(look).mul(muscleLight).add(faceMask.mul(0.17)),
+            mix(0.24, 0.14, wornSocks),
+            cover,
+          ),
+        )
         .mul(rooted.mul(0.8).oneMinus()),
     );
     settled.coat.assign(
@@ -1639,7 +1717,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       mix(
         faceMask
           .mul(smoothstep(1.46, 1.51, r.y))
-          .mul(0.45)
+          .mul(0.57)
           .oneMinus()
           .mul(nail.mul(0.75).oneMinus())
           .mul(rooted.mul(0.7).oneMinus()),

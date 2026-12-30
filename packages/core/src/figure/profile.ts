@@ -5,6 +5,7 @@ import { CAST_LIMITS } from "../cast/limits.ts";
 import type { CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
 import { boundWeightForHeight } from "./anthropometry.ts";
+import { type FaceValues, isFaceShift, MEASURED_FACE_TRAITS } from "./features.ts";
 import {
   cutFor,
   HAIR_CONDITIONS,
@@ -31,8 +32,10 @@ import {
   figureExtractInstructionsBeforeSmallVolumes,
   figureExtractInstructionsV1,
   figureExtractInstructionsV2,
+  figureExtractInstructionsV3,
 } from "./prompt.ts";
 import {
+  deniesFreckles,
   extractedAgeStatus,
   figureSeed,
   readAge,
@@ -183,12 +186,13 @@ export function figureAppearanceInput(
   entries: PhysicalSheet,
   tags: readonly string[],
   appearance = "",
+  instructions = figureExtractInstructions(),
 ): string {
   return JSON.stringify([
     3,
     taggedCardKind(tags),
     physicalAnchors(entries),
-    figureExtractInstructions(),
+    instructions,
     appearance,
   ]);
 }
@@ -237,7 +241,12 @@ export function figureSource(
   const appearanceHash = figureAppearanceHash(entries, tags, appearance);
   const sameReading =
     storedHash === appearanceHash ||
-    (storedHash !== undefined && storedHash === figureAppearanceHashV2(entries, tags));
+    (storedHash !== undefined &&
+      (storedHash ===
+        sha256Hex(
+          figureAppearanceInput(entries, tags, appearance, figureExtractInstructionsV3()),
+        ) ||
+        storedHash === figureAppearanceHashV2(entries, tags)));
   // Only older prompts could have clipped the saved measurements. Promoting a
   // current extraction to the block-aware digest must leave its numbers alone.
   const legacyExtraction =
@@ -377,6 +386,10 @@ const intimateSchema = z.strictObject({
   }),
 });
 
+const facePointSchema = z.tuple([finite(-65, 65), finite(1495, 1650)]);
+// The card can also name an ear, outside the frontal portrait crop.
+const headPointSchema = z.tuple([finite(-85, 85), finite(1495, 1650)]);
+
 export const figureSpecDataSchema = z.strictObject({
   male: finite(0, 1),
   age: finite(FIGURE_RANGE.age[0], FIGURE_RANGE.age[1]),
@@ -399,6 +412,8 @@ export const figureSpecDataSchema = z.strictObject({
   proportions: figureProportionsSchema,
   groups: groupsSchema,
   face: faceRecordSchema,
+  faceMark: headPointSchema.exactOptional(),
+  faceScar: headPointSchema.exactOptional(),
   skin: z.strictObject({
     tone: finite(0, 1),
     undertone: finite(-1, 1),
@@ -408,6 +423,7 @@ export const figureSpecDataSchema = z.strictObject({
   eyes: z.strictObject({ inner: rgbSchema, outer: rgbSchema }),
   hair: hairSchema,
   beard: z.enum(["none", "stubble", "moustache", "goatee", "short", "full"]),
+  cleanShaven: z.literal(true).exactOptional(),
   pubic: z.enum(["natural", "trimmed", "none"]),
   intimate: intimateSchema,
 });
@@ -432,6 +448,8 @@ export const figureFactSchema = z.strictObject({
 
 /** User-locked manual anatomical adjustments; preserved across card edits and re-analysis. */
 export const figureUserOverridesSchema = z.strictObject({
+  /** A null value in a patch unlocks just this feature. */
+  face: z.partialRecord(z.enum(FACE_TRAITS), finite(-2.5, 2.5).nullable()).exactOptional(),
   hairstyle: z.enum(HAIR_STYLES).nullable().exactOptional(),
   hairCondition: z.enum(HAIR_CONDITIONS).nullable().exactOptional(),
   male: finite(0, 1).exactOptional(),
@@ -480,16 +498,62 @@ export const figureUserOverridesSchema = z.strictObject({
 });
 export type FigureUserOverrides = z.infer<typeof figureUserOverridesSchema>;
 
-export const FIGURE_PORTRAIT_COEFFICIENTS = 100;
+export const FIGURE_PORTRAIT_COEFFICIENTS = 170;
+
+// Deliberately narrower than the editable face. Photo analysis contributes
+// pigment and grooming, never arbitrary geometry or a texture payload.
+const portraitDetailsSchema = z.strictObject({
+  traits: z.partialRecord(
+    z.enum([
+      "browHeight",
+      "browArch",
+      "browBalance",
+      "browTail",
+      "browThickness",
+      "browDensity",
+      "browGap",
+      "hairline",
+      "lipColour",
+      "flush",
+      "underEye",
+      "lines",
+      "beautyMark",
+      "blemishes",
+      "irisSize",
+      "pupil",
+      "lipContrast",
+      "skinGrain",
+      "sheen",
+    ]),
+    finite(-2.5, 2.5),
+  ),
+  iris: rgbSchema.exactOptional(),
+  irisRim: rgbSchema.exactOptional(),
+  freckles: finite(0, 1).exactOptional(),
+  brow: rgbSchema.exactOptional(),
+  mark: facePointSchema.exactOptional(),
+  spots: z
+    .array(z.tuple([finite(-65, 65), finite(1495, 1650), finite(0.35, 2.4), finite(0, 1)]))
+    .max(16)
+    .exactOptional(),
+  beard: z.enum(["moustache", "goatee", "short", "stubble"]).exactOptional(),
+});
+export type PortraitDetails = z.infer<typeof portraitDetailsSchema>;
 
 /**
  * Compact persisted representation of a locally reconstructed GNM Head v4 face
- * (~1 KB JSON, zero mesh buffers or pixels): 100 neutral identity coefficients
- * plus optional portrait-sampled skin and hair colours.
+ * (no mesh buffers or pixels): 170 neutral identity coefficients
+ * plus optional portrait-sampled colours and regional details.
  */
 export const figurePortraitFaceSchema = z.strictObject({
   /** Neutral GNM Head v4 identity coefficients, clamped to [-2.5, 2.5]. */
   coefficients: z.array(finite(-2.5, 2.5)).length(FIGURE_PORTRAIT_COEFFICIENTS),
+  /** For a joint fit, identify the original crop across rescans of group portraits. */
+  primaryKey: z
+    .string()
+    .regex(/^[0-9a-f]{16}$/)
+    .exactOptional(),
+  details: portraitDetailsSchema.exactOptional(),
   /** Character portrait version at reconstruction time, when known. */
   portraitVersion: z.number().int().positive().exactOptional(),
   /** Portrait-sampled skin tone and undertone, saved when skin matching was chosen. */
@@ -509,7 +573,7 @@ export const figurePortraitFaceSchema = z.strictObject({
 });
 export type FigurePortraitFace = z.infer<typeof figurePortraitFaceSchema>;
 
-/** Deterministic 16-char digest of a reconstructed face's 100 identity coefficients. */
+/** Deterministic 16-char digest of a reconstructed face's 170 identity coefficients. */
 export function portraitFaceKey(coefficients: readonly number[]): string {
   return sha256Hex(JSON.stringify(coefficients)).slice(0, 16);
 }
@@ -532,6 +596,11 @@ export const figureSubjectProfileSchema = z.strictObject({
   portraitFace: figurePortraitFaceSchema.exactOptional(),
 });
 export type FigureSubjectProfile = z.infer<typeof figureSubjectProfileSchema>;
+
+/** Local edits and profile rebinding must not certify a missing face reading. */
+export function hasFigureExtraction({ extracted }: FigureSubjectProfile): boolean {
+  return extracted !== undefined && !extracted.facePending;
+}
 
 /** Persisted per-character anatomical profile row. */
 export const figureProfileSchema = z.strictObject({
@@ -575,8 +644,14 @@ export function profileToFigureSpec(subject: FigureSubjectProfile, cardHair = ""
       : measuredHair(shape, subject.extracted?.hair)
     : {};
   const condition = hair.condition ?? shape?.condition;
+  const shifts: FaceValues = {};
+  for (const key of MEASURED_FACE_TRAITS) {
+    const value = subject.overrides?.face?.[key];
+    if (value != null && isFaceShift(subject.spec.face, key)) shifts[key] = value;
+  }
   return {
     ...subject.spec,
+    ...(Object.keys(shifts).length ? { faceLocks: shifts } : {}),
     // Older saved profiles can still carry the original girth alongside a volume edit.
     proportions: volumeAdjustedProportions(
       subject.spec.proportions,
@@ -718,6 +793,8 @@ export const figureExtractSubjectSchema = z.strictObject({
   age: finite(FIGURE_RANGE.age[0], FIGURE_RANGE.age[1]).exactOptional(),
   /** Saved card fingerprint. Set by the server after reading the unfitted age, never by the model. */
   ageSource: z.string().length(64).exactOptional(),
+  /** Upgrade marker on an existing body reading. Never supplied by the model. */
+  facePending: z.literal(true).exactOptional(),
   heightCm: finite(FIGURE_RANGE.height[0], FIGURE_RANGE.height[1]).exactOptional(),
   weightKg: finite(25, 240).exactOptional(),
   bmi: finite(FIGURE_RANGE.bmi[0], FIGURE_RANGE.bmi[1]).exactOptional(),
@@ -1019,6 +1096,7 @@ export function mergeUserOverrides(
     const merged = { ...a, ...b };
     return Object.keys(merged).length === 0 ? undefined : (merged as T);
   };
+  const face = cleanSub(base?.face, patch.face);
   const proportions = cleanSub(base?.proportions, patch.proportions);
   const skin = cleanSub(base?.skin, patch.skin);
   const intimate = cleanSub(base?.intimate, patch.intimate);
@@ -1029,6 +1107,11 @@ export function mergeUserOverrides(
     ...(skin === undefined ? {} : { skin }),
     ...(intimate === undefined ? {} : { intimate }),
   };
+  if (face) {
+    for (const key of FACE_TRAITS) if (face[key] === null) delete face[key];
+    out.face = face;
+  }
+  if (!out.face || Object.keys(out.face).length === 0) delete out.face;
   if (out.hairstyle === null) delete out.hairstyle;
   if (out.hairCondition === null) delete out.hairCondition;
   return figureUserOverridesSchema.parse(out);
@@ -1166,6 +1249,7 @@ export function applyUserOverrides(
   facts: readonly FigureFact[],
   overrides: FigureUserOverrides | undefined,
   seed = 0,
+  portrait = false,
 ): { spec: FigureSpecData; facts: FigureFact[] } {
   if (overrides === undefined) return { spec, facts: [...facts] };
   const nextFacts = facts.map((f) => ({ ...f }));
@@ -1277,6 +1361,13 @@ export function applyUserOverrides(
     },
     vulva: vulvaBase,
   };
+  const face = { ...spec.face };
+  for (const key of FACE_TRAITS) {
+    const value = overrides.face?.[key];
+    // The viewer applies shifts once, after sampling or registering the head.
+    if (value != null && !isFaceShift(spec.face, key, portrait)) face[key] = value;
+  }
+  if (overrides.face) upsertFact(nextFacts, "face", "Custom features", "user");
   if (overrides.age !== undefined) upsertFact(nextFacts, "age", String(Math.round(age)), "user");
   if (overrides.height !== undefined)
     upsertFact(nextFacts, "height", `${Math.round(height)} cm`, "user");
@@ -1323,6 +1414,7 @@ export function applyUserOverrides(
       waist,
       hips,
       girths: nextGirths,
+      face,
       breast,
       proportions,
       skin,
@@ -1415,7 +1507,12 @@ export function resolveFigureSubject(input: {
     const skin = {
       tone: extracted.skin?.tone ?? spec.skin.tone,
       undertone: extracted.skin?.undertone ?? spec.skin.undertone,
-      freckles: extracted.skin?.freckles ?? spec.skin.freckles,
+      freckles:
+        extracted.skin?.freckles &&
+        spec.skin.freckles === 0 &&
+        deniesFreckles(`${entry.anchor.face}. ${entry.anchor.skin}. ${input.appearance ?? ""}`)
+          ? 0
+          : (extracted.skin?.freckles ?? spec.skin.freckles),
       tint: skinTint,
     };
     if (extracted.skin !== undefined) {
@@ -1545,7 +1642,10 @@ export function resolveFigureSubject(input: {
       skin,
       eyes,
       hair,
-      beard: spec.male < 0.5 ? "none" : (extracted.beard ?? spec.beard),
+      // Older ambiguous defaults are removed on upgrade. A current "none"
+      // is an explicit shave and must also block portrait stubble.
+      beard: spec.male < 0.5 || spec.cleanShaven ? "none" : (extracted.beard ?? spec.beard),
+      ...(extracted.beard === "none" ? { cleanShaven: true as const } : {}),
       pubic,
       intimate,
     };
@@ -1553,7 +1653,13 @@ export function resolveFigureSubject(input: {
 
   const effectivePortraitFace =
     input.portraitFace === null ? undefined : (input.portraitFace ?? prior?.portraitFace);
-  const applied = applyUserOverrides(spec, facts, effectiveOverrides, seed);
+  const applied = applyUserOverrides(
+    spec,
+    facts,
+    effectiveOverrides,
+    seed,
+    !!effectivePortraitFace,
+  );
 
   return {
     id: entry.id,

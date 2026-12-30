@@ -1,43 +1,14 @@
 import type { Rgb } from "@ephemera/core";
-import { untoned } from "../../render/tone.ts";
 import { clamp } from "../model.ts";
+import { detailsOf } from "./appearance.ts";
 import { type Box, type Photo, rgb, zoom } from "./detect.ts";
+import type { Measurement } from "./landmarks.ts";
 import type { Predict } from "./models.ts";
+import { band, dye, light, linear } from "./samples.ts";
 import type { Colours } from "./types.ts";
 
 const SIDE = 256;
 const CONTEXT = 2;
-const linear = Float32Array.from({ length: 256 }, (_, i) =>
-  i <= 10 ? i / 3294.6 : ((i / 255 + 0.055) / 1.055) ** 2.4,
-);
-const light = ([r, g, b]: Rgb) => r * 0.2126 + g * 0.7152 + b * 0.0722;
-
-/** Use actual colours near the median brightness. A few glints, eyes,
- * makeup, stray hairs or shaded pixels should not dictate the result. */
-function band(samples: Rgb[], middle: number): Rgb {
-  const values = samples.slice(
-    Math.floor(samples.length * (middle - 0.1)),
-    Math.ceil(samples.length * (middle + 0.1)),
-  );
-  const median = (k: number) => values.map((p) => p[k]!).sort((a, b) => a - b)[values.length >> 1]!;
-  return [median(0), median(1), median(2)];
-}
-
-/** A photograph already includes light scattered by the fibres. Undo the
- * studio's tone curve and allow for the sheen and diffuse gain at the
- * crown in HairLighting. Bound the correction so a clipped channel or
- * coloured light cannot turn a dark lock black or bleach a dyed one. */
-function dye(sample: Rgb): Rgb {
-  const radiance = untoned(sample);
-  const channel = (i: 0 | 1 | 2) =>
-    clamp(
-      (radiance[i] - 0.016) / 1.09,
-      Math.max(0.003, sample[i] * 0.42),
-      Math.min(1, sample[i] * 1.4 + 0.004),
-    );
-  return [channel(0), channel(1), channel(2)];
-}
-
 /** Approximate the inverse of the studio's diffuse skin response under
  * neutral light. No single photograph can disambiguate albedo and lighting.
  * Decline to fit monochrome, badly clipped or strongly coloured light. */
@@ -71,6 +42,7 @@ export async function colours(
   heads: readonly Box[],
   predict: Predict,
   roll = 0,
+  evidence?: { head: Measurement; mean: Float32Array },
 ): Promise<Colours> {
   const crop = zoom(face, CONTEXT);
   const pixels = photo.crop(crop, SIDE);
@@ -124,6 +96,19 @@ export async function colours(
     hair.sort((a, b) => light(a) - light(b));
     const sample = band(hair, 0.45);
     result.hair = { sample, root: dye(sample), tip: dye(band(hair, 0.65)) };
+  }
+  if (evidence) {
+    const probability = (x: number, y: number, label: number) => {
+      const u = Math.floor(((x - crop.x) * SIDE) / crop.side),
+        v = Math.floor(((y - crop.y) * SIDE) / crop.side);
+      if (!(u >= 0 && u < SIDE && v >= 0 && v < SIDE)) return 0;
+      const j = 6 * (v * SIDE + u);
+      let total = 0;
+      for (let k = 0; k < 6; k++) total += Math.exp(logits[j + k]! - logits[j + label]!);
+      return 1 / total;
+    };
+    const details = detailsOf(photo, evidence.head, evidence.mean, probability);
+    if (details) result.details = details;
   }
   return result;
 }

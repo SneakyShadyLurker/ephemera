@@ -1,13 +1,15 @@
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
+import { Vector3 } from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Engine, type Shape } from "../sim/engine.ts";
 import { shippedModel, specOf } from "../testing.ts";
-import { type DensePortrait, readHeadBasis, synthesizeHead } from "./dense.ts";
+import { type DensePortrait, readHeadBasis, registerHead, synthesizeHead } from "./dense.ts";
 import { Faces } from "./face.ts";
+import { LIDS } from "./model.ts";
 import { readFile } from "./packing.ts";
-import { projectPortrait68 } from "./portrait.ts";
-import { fitHead, readHead } from "./prediction/solve.ts";
+import { fitPortrait, projectPortrait68 } from "./portrait.ts";
+import { fitHead, fitViews, readHead } from "./prediction/solve.ts";
 import { atOnce } from "./work.ts";
 
 const spec = specOf({});
@@ -86,6 +88,12 @@ function deviation(a: Float32Array, b: Float32Array) {
   );
 }
 
+function rebuiltDifference(a: DensePortrait, b: DensePortrait) {
+  let sum = 0;
+  for (let i = 0; i < a.offsets.length; i++) sum += (a.offsets[i]! - b.offsets[i]!) ** 2;
+  return Math.sqrt(sum / (a.offsets.length / 3));
+}
+
 describe("GNM Head Prediction geometry", () => {
   it("recovers another resting identity despite pose, expression and an outlier, without reshaping the body", () => {
     const marks = observations(target);
@@ -150,9 +158,120 @@ describe("GNM Head Prediction geometry", () => {
     expect(deviation(large.skin, other.skin)).toBeGreaterThan(3 * same);
   }, 15000);
 
-  it("reproduces the exact head surface from its 100 persisted coefficients and rejects bad inputs", () => {
+  it("keeps locked measurements on the reconstructed surface without changing the body", () => {
+    const portrait = observations(target);
+    const locked = (noseWidth: number) => {
+      const faceLocks = { noseWidth };
+      const next = { ...spec, face: { ...spec.face, ...faceLocks }, faceLocks };
+      const { skin, height } = atOnce(engine.build(next, portrait));
+      expect(height).toBe(standing.height);
+      const points = projectPortrait68(engine.model, skin);
+      const width = Math.abs(points[35]![0] - points[31]![0]);
+      const head = new Set(engine.model.facial.vertices);
+      for (let v = 0; v < engine.model.skinCount; v++) {
+        if (head.has(v)) continue;
+        for (let d = 0; d < 3; d++)
+          if (skin[4 * v + d] !== standing.skin[4 * v + d])
+            throw new Error(`Face lock changed body vertex ${v}`);
+      }
+      return width;
+    };
+    expect(locked(2) - locked(-2)).toBeGreaterThan(3);
+  }, 15000);
+
+  it("limits extreme displacements without folding lip corners or weakening the rest of the fit", () => {
+    const { model } = engine;
+    const {
+      template,
+      skinQuads,
+      facial: { vertices, local },
+    } = model;
+    const portrait = synthesizeHead(
+      headBasis,
+      Array.from({ length: headBasis.identity }, (_, k) => 1.4 * Math.sin(2 + 1.7 * k)),
+    );
+    const raw = registerHead(model, template, portrait);
+    const fit = atOnce(fitPortrait(model, template, portrait, LIDS));
+    const vector = (p: Float32Array, v: number) => new Vector3().fromArray(p, 3 * v);
+    const rest = Array.from(vertices, (v) => vector(template, v));
+    const fitted = rest.map((p, i) => p.clone().add(vector(fit, i)));
+    const area = (points: Vector3[], a: number, b: number, c: number) =>
+      points[b]!.clone().sub(points[a]!).cross(points[c]!.clone().sub(points[a]!));
+    for (let j = 0; j < skinQuads.length; j += 4) {
+      const a = local[skinQuads[j]!]!,
+        b = local[skinQuads[j + 1]!]!,
+        c = local[skinQuads[j + 2]!]!,
+        d = local[skinQuads[j + 3]!]!;
+      if (Math.min(a, b, c, d) < 0) continue;
+      if (
+        area(rest, a, b, c).dot(area(fitted, a, b, c)) <= 0 ||
+        area(rest, a, c, d).dot(area(fitted, a, c, d)) <= 0
+      )
+        throw new Error(`Reversed facial triangle in quad ${j / 4}`);
+    }
+    expect(Math.max(...rest.map((_, i) => vector(fit, i).length()))).toBeCloseTo(0.008, 6);
+    const central = indices.filter(
+      (i) =>
+        rest[i]!.y > 1.5 &&
+        rest[i]!.y < 1.65 &&
+        rest[i]!.z > 0.085 &&
+        vector(raw, i).length() < 0.006,
+    );
+    expect(central.length).toBeGreaterThan(300);
+    const error = central.reduce(
+      (sum, i) => sum + vector(raw, i).distanceToSquared(vector(fit, i)),
+      0,
+    );
+    expect(Math.sqrt(error / central.length)).toBeLessThan(0.00005);
+  });
+
+  it("uses a turned second view to recover depth despite a change of expression and lens", () => {
+    const { basis, xyz, modes, identity } = headFit;
+    const truth = Array.from({ length: identity }, (_, k) => 0.8 * Math.sin(1.7 * k + 0.6));
+    const view = (angle: number, scale: number, focal: number, smile: number) => {
+      const points = new Float32Array(xyz.length);
+      const c = Math.cos(angle),
+        s = Math.sin(angle);
+      for (let i = 0; i < points.length; i += 3) {
+        const at = (d: number, origin: number) => {
+          const j = (i + d) * modes;
+          return (
+            xyz[i + d]! -
+            origin +
+            truth.reduce((sum, v, k) => sum + v * basis[j + k]!, 0) +
+            smile * basis[j + identity + 24]!
+          );
+        };
+        const x = at(0, 0),
+          y = at(1, 1570),
+          z = at(2, 118);
+        const zoom = scale / (1 - (scale / focal) * (z * c - x * s));
+        points[i] = 311 + (c * x + s * z) * zoom;
+        points[i + 1] = 278 - y * zoom;
+        points[i + 2] = 0.34 * scale;
+      }
+      return { points, focal };
+    };
+    const front = view(0, 2, 1700, 1.3);
+    const turned = view(-0.65, 1.3, 2100, -0.7);
+    const expected = synthesizeHead(headBasis, truth);
+    const single = fitViews(headFit, [front]);
+    const joint = fitViews(headFit, [front, turned]);
+    expect(fitViews(headFit, [front, front]).coefficients).toEqual(single.coefficients);
+    expect(fitViews(headFit, [turned, front]).coefficients).toEqual(joint.coefficients);
+    expect(rebuiltDifference(joint.portrait, expected)).toBeLessThan(
+      0.88 * rebuiltDifference(single.portrait, expected),
+    );
+  });
+
+  it("reproduces the exact head surface from its 170 persisted coefficients and rejects bad inputs", () => {
     const fitted = fitHead(headFit, observe(target), 1800);
-    expect(fitted.coefficients).toHaveLength(100);
+    expect(fitted.coefficients).toHaveLength(170);
+    const coarse = synthesizeHead(
+      headBasis,
+      fitted.coefficients.map((v, i) => (i < 100 ? v : 0)),
+    );
+    expect(rebuiltDifference(coarse, fitted.portrait)).toBeGreaterThan(0.00001);
     expect(fitted.coefficients.every((x) => Number.isFinite(x) && Math.abs(x) <= 2.5)).toBe(true);
     const rebuilt = synthesizeHead(headBasis, fitted.coefficients);
     expect(rebuilt.offsets).toEqual(fitted.portrait.offsets);

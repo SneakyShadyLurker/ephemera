@@ -1,6 +1,6 @@
 import type { FigureBeard } from "@ephemera/core";
 import { random } from "./face.ts";
-import { type BodyModel, clamp, mix, smooth } from "./model.ts";
+import { addFacialMotion, type BodyModel, clamp, FACIAL_STRIDE, mix, smooth } from "./model.ts";
 import { empty, plant, type SkinSurfaceSource, type Strands } from "./plant.ts";
 import { across, add, along, unit, type Vec } from "./vec.ts";
 import type { Work } from "./work.ts";
@@ -95,7 +95,7 @@ export function* growBeard(
   const trim = trims[beard];
   if (trim === undefined) return null;
   const next = random(seed ^ 0x51f15e);
-  const motion = new Float32Array(12 * trim.count);
+  const motion = new Float32Array(FACIAL_STRIDE * trim.count);
   const roots = yield* plant(
     model,
     skin,
@@ -106,18 +106,18 @@ export function* growBeard(
     1.6,
     surface,
     (root, quad, weights) => {
-      for (let k = 0; k < 3; k++) {
-        const action = model.facial.actions[k]!;
-        for (let j = 0; j < 4; j++) {
-          const v = model.skinQuads[quad + j]!;
-          for (let axis = 0; axis < 3; axis++)
-            motion[12 * root + 4 * k + axis]! += weights[j]! * action[3 * v + axis]!;
-        }
-      }
+      for (let j = 0; j < 4; j++)
+        addFacialMotion(
+          model,
+          motion,
+          FACIAL_STRIDE * root,
+          model.skinQuads[quad + j]!,
+          weights[j]!,
+        );
     },
   );
   const out = empty(roots.length, POINTS, 1);
-  out.facialMotion = motion.subarray(0, 12 * roots.length);
+  out.facialMotion = motion.subarray(0, FACIAL_STRIDE * roots.length);
   const phase = 6.28 * next();
   for (let i = 0; i < roots.length; i++) {
     if (i % 500 === 0) yield;

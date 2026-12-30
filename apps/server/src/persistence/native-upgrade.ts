@@ -11,7 +11,7 @@ import {
   upgradeLegacyPromptPreset,
 } from "@ephemera/core";
 
-const NATIVE_DATA_VERSION = 5;
+const NATIVE_DATA_VERSION = 6;
 
 export class NativeDataError extends Error {
   override name = "NativeDataError";
@@ -209,6 +209,57 @@ function upgradeToFour(client: Database): void {
  */
 function upgradeToFive(): void {}
 
+/** Discard obsolete facial fits once, before the new schema reads them.
+ * Keep the original portraits, stable seeds, measurements and user edits. */
+function upgradeToSix(client: Database): void {
+  if (!client.query("SELECT 1 FROM sqlite_schema WHERE name = 'figure_profiles'").get()) return;
+  for (const row of client
+    .query<{ id: string; subjects: string }, []>(
+      "SELECT character_id AS id, subjects FROM figure_profiles",
+    )
+    .all()) {
+    const subjects: unknown = JSON.parse(row.subjects);
+    if (!Array.isArray(subjects)) throw new NativeDataError();
+    let changed = false;
+    for (const subject of subjects as unknown[]) {
+      if (!subject || typeof subject !== "object") throw new NativeDataError();
+      if ("version" in subject && typeof subject.version === "number" && subject.version >= 4)
+        continue;
+      if (
+        "spec" in subject &&
+        subject.spec &&
+        typeof subject.spec === "object" &&
+        "face" in subject.spec &&
+        !isDeepStrictEqual(subject.spec.face, {})
+      ) {
+        subject.spec.face = {};
+        changed = true;
+      }
+      if ("portraitFace" in subject) {
+        delete subject.portraitFace;
+        changed = true;
+      }
+      if ("extracted" in subject && subject.extracted && typeof subject.extracted === "object") {
+        // A saved reading still supplies the body. Have the current model
+        // read just the missing facial traits on the next eligible visit.
+        if ("face" in subject.extracted) delete subject.extracted.face;
+        // Earlier answers used "none" for an unspecified beard too. Only
+        // the card, a new reading or a user edit can confirm a clean shave.
+        if ("beard" in subject.extracted && subject.extracted.beard === "none")
+          delete subject.extracted.beard;
+        Object.assign(subject.extracted, { facePending: true });
+        changed = true;
+      }
+    }
+    if (changed)
+      client
+        .query(
+          "UPDATE figure_profiles SET subjects = ?, revision = revision + 1 WHERE character_id = ?",
+        )
+        .run(JSON.stringify(subjects), row.id);
+  }
+}
+
 /** At index `n`, the step from version `n` to `n + 1`. */
 const STEPS: readonly ((client: Database) => void)[] = [
   upgradeToOne,
@@ -216,6 +267,7 @@ const STEPS: readonly ((client: Database) => void)[] = [
   upgradeToThree,
   upgradeToFour,
   upgradeToFive,
+  upgradeToSix,
 ];
 
 /** One synchronous transaction, before any native store sees the rows. */

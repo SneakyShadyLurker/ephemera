@@ -22,6 +22,9 @@ export const CARD_LIMITS = {
 /** The stored full-size portrait frame (2:3), shared by image uploads and AI art generation. */
 export const PORTRAIT_SIZE = { width: 1024, height: 1536 } as const;
 
+/** Bound decoded memory in both the image service and local reference worker. */
+export const PORTRAIT_INPUT_PIXELS = 25_000_000;
+
 /** Accepted portrait formats (PRINCIPLES.md 3: PNG, JPEG, WebP only; no SVG). */
 export const PORTRAIT_FORMATS = ["png", "jpeg", "webp"] as const;
 export type PortraitFormat = (typeof PORTRAIT_FORMATS)[number];

@@ -2,6 +2,7 @@ import {
   ALBUM_PREVIEW,
   CARD_LIMITS,
   PORTRAIT_FORMATS,
+  PORTRAIT_INPUT_PIXELS,
   PORTRAIT_RENDITIONS,
   PORTRAIT_SIZE,
 } from "@ephemera/core";
@@ -27,7 +28,7 @@ sharp.cache(false);
 
 export const IMAGE_LIMITS = {
   /** Largest decoded image: 25 megapixels, about 100 MB as RGBA. */
-  inputPixels: 25_000_000,
+  inputPixels: PORTRAIT_INPUT_PIXELS,
   portrait: PORTRAIT_SIZE,
   /** The WebP renditions' boxes: the thumbnail fits inside its own, the medium covers its own. */
   ...PORTRAIT_RENDITIONS,

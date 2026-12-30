@@ -31,6 +31,12 @@ const keys = [
   "expressions",
   "oral",
   "oralQuads",
+  "identityLayers",
+  "identityParams",
+  "dental",
+  "dentalScale",
+  "ocular",
+  "carveRings",
 ];
 const faceData = Object.fromEntries(
   keys.map((key) => {

@@ -313,20 +313,32 @@ memory notebook and what the player has learned or corrected in the open
 chat. The editor keeps the saved measurements. Manual edits take priority.
 Ending a condition removes its effect without a new model call.
 
-On a card with a portrait, choose **Reconstruct face** to find faces even in
-a full-body picture. For a group, select a person above the crops. Check the
-face, choose whether to match skin tone and hair colour, then **Apply face**.
-The reconstructed face (100 numeric identity weights and optional colour
-samples, never the image itself) saves in your encrypted library with the
-character so revisits do not re-run inference. You can change the selection
-with **Update face** or go back to the card's face with **Remove match**.
-Reconstruction runs locally in your browser, uses no tokens, and works across
-all physiological states (**Relaxed / Cold / Semi / Aroused**).
+The [face data upgrade](STORAGE.md#startup-verification-and-upgrades) clears
+old portrait matches. Your card, portrait, measurements and edits stay
+intact. For a previously analysed character, your configured figure model
+refreshes facial details once on the next eligible visit.
 
-The scan downloads about 33 MB from Ephemera and needs WebAssembly. A clear
-face with both eyes visible works best. Small faces lose detail and coloured
-lighting can skew the samples. Skin edits take priority. If a colour cannot
-be estimated, the figure keeps its existing colour.
+On a card with a portrait, choose **Reconstruct face**. Check the crop.
+For a group, select a person above the crops. Even a full-body portrait can
+work if the face is clear. A second angle helps with depth, especially the
+nose, cheeks and jaw. Choose **Add a second photo** and pick the same person
+in a three-quarter view. The extra photo stays on this device.
+
+You can match facial details, skin tone and hair colour independently.
+Locked shape settings shift the matched features. To use the portrait's
+shape alone, choose **Reset shape edits on apply** before the first match.
+Choose **Apply face** to save the fit in your encrypted library. Reopening
+it uses the saved measurements without scanning again. **Update face**
+changes the fit. **Remove match** returns to the generated face. A locked
+shift can then replace a generated feature's original setting. Choose
+**Reset shape edits on removal** to clear these locks. Both resets keep
+your other edits. The fit works across all physiological states (**Relaxed / Cold / Semi / Aroused**).
+
+The scan runs locally in your browser, needs WebAssembly and uses no tokens.
+It downloads about 34 MB from Ephemera on first use. Choose a well-lit face
+with both eyes visible. Small faces lose detail and coloured lighting can
+skew the samples. Your manual edits take priority. If a feature cannot be
+estimated, the figure keeps its existing setting.
 
 The figures stand on a woven rug in a reading room. Sunlight from one tall
 window casts moving shadows across the rug and parquet.
@@ -360,17 +372,23 @@ with a vulva. **Apply** saves the shape. Clay only changes the current view.
 You can also change the [hairstyle and hair condition](FIGURE.md#hair).
 Choose **From card** to restore either hair setting independently.
 
+Open **Facial features**, choose a region and move a slider to lock a feature.
+Sliders marked **Shift** start from the generated shape or matched portrait.
+A shift of zero keeps that shape. Choose **Reset** next to a feature to
+let it follow the face again. Choose **Apply** to save.
+
 Figures open bare, including cards with portraits or reconstructed faces, and
 offer **Relaxed / Cold / Semi / Aroused** live physiological states. (A
 development-only **Bare / Clothed** switch is available in local dev builds
-and omitted from live deployments.) Tattoos and scars are not drawn.
+and omitted from live deployments.) The face can carry a scar and a beauty
+mark. Body scars and tattoos are omitted.
 
 With a complete, eligible cast sheet, Figure saves each person's measurements,
 individual variation and edits in your encrypted library. It uses the card
 and cast sheet, with a model reading when configured. The figure extraction model
 and reasoning effort each follow the cast setting until you choose another
-under **Settings > Memory & cast > 3D figures**. Reopening an unchanged figure
-reuses the saved reading without spending tokens. A local estimate can gain
+under **Settings > Memory & cast > 3D figures**. Reopening a figure with a
+current reading costs no tokens. A local estimate can gain
 a model reading when one becomes available. **Refresh anatomy** reads the
 card again and keeps your edits. All 3D simulation and rendering run locally in your
 browser tab and require WebGPU (such as current Chrome or Edge with hardware

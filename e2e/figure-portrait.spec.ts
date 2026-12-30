@@ -1,4 +1,5 @@
 import { plainPng, portraitPair } from "../apps/server/test/image-fixtures.ts";
+import { figureProfileResponseSchema } from "../packages/core/src/figure/index.ts";
 import { SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
 import { expectNoOverflow, seriousAxeViolations, setPortraitViaApi } from "./support/entities.ts";
 import {
@@ -258,7 +259,11 @@ test("finds two small faces, works in all bare states, and persists across reloa
   const { profile } = (await currentProfile.json()) as { profile: { revision: number } };
   const releaseWoman = await request.patch(new URL(womanSubjectUrl).pathname, {
     headers: unsafe(),
-    data: { revision: profile.revision, patch: {}, portraitFace: null },
+    data: {
+      revision: profile.revision,
+      patch: { face: { noseWidth: 0, browHeight: 0.35 } },
+      portraitFace: null,
+    },
   });
   expect(releaseWoman.status()).toBe(200);
   await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
@@ -339,6 +344,9 @@ test("finds two small faces, works in all bare states, and persists across reloa
   // Removing one persisted face works directly without re-scanning and persists across reload.
   await button(SHEET_WOMAN).click();
   await expect(button("Remove match")).toBeEnabled();
+  const reset = page.getByRole("checkbox", { name: "Reset shape edits on removal" });
+  await expect(reset).not.toBeChecked();
+  await reset.click();
   await button("Remove match").click();
   await expect(factsOf(page, SHEET_WOMAN)).not.toContainText("Fitted to portrait");
   await expect(plate(page)).toHaveAttribute("data-figure", "ready");
@@ -346,6 +354,11 @@ test("finds two small faces, works in all bare states, and persists across reloa
   await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 35_000 });
   await expect(factsOf(page, SHEET_WOMAN)).not.toContainText("Fitted to portrait");
   await expect(factsOf(page, SHEET_MAN)).toContainText("Fitted to portrait");
+  const removed = await request.get(`/api/figure/${id}`);
+  const after = figureProfileResponseSchema.parse(await removed.json()).profile;
+  expect(after?.subjects.find((s) => s.name === SHEET_WOMAN)?.overrides?.face).toEqual({
+    browHeight: 0.35,
+  });
   expect(workerPaths).toHaveLength(1);
 });
 
@@ -408,6 +421,14 @@ test("a failed download is retryable and later anatomy edits preserve the chosen
 }) => {
   test.setTimeout(90_000);
   const id = await figureCard(request, await portraitPair());
+  const saved = await request.post(`/api/figure/${id}/analyze`, { headers: unsafe(), data: {} });
+  const prior = figureProfileResponseSchema.parse(await saved.json()).profile;
+  const person = prior?.subjects.find((s) => s.name === SHEET_WOMAN);
+  const locked = await request.patch(`/api/figure/${id}/subjects/${person?.id}`, {
+    headers: unsafe(),
+    data: { revision: prior?.revision, patch: { face: { hooding: 1.2 }, activity: 1.45 } },
+  });
+  expect(locked.ok()).toBe(true);
   await page.route("**/assets/prediction-*.gnm", (route) => route.fulfill({ status: 503 }), {
     times: 1,
   });
@@ -420,15 +441,56 @@ test("a failed download is retryable and later anatomy edits preserve the chosen
   await expect(panel.getByRole("status")).toContainText("Could not download");
   await panel.getByRole("button", { name: "Try again" }).click();
   await expect(button("Apply face")).toBeEnabled({ timeout: 25_000 });
+  const uploads: string[] = [];
+  page.on("request", (req) => {
+    if (req.method() !== "GET") uploads.push(req.method());
+  });
+  const picker = panel.locator('input[type="file"]');
+  await picker.setInputFiles({
+    name: "broken.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("not an image"),
+  });
+  await expect(panel.getByText(/Try a PNG/)).toBeVisible();
+  await expect(button("Apply face")).toBeDisabled();
+  await picker.setInputFiles({
+    name: "second.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(await portraitPair()),
+  });
+  await expect(button("Second photo, face 2")).toBeVisible({ timeout: 25_000 });
+  await expect(button("Apply face")).toBeDisabled();
+  await button("Second photo, face 1").click();
+  await expect(panel.getByText("Using both views.")).toBeVisible();
+  const reset = panel.getByRole("checkbox", { name: "Reset shape edits on apply" });
+  await expect(reset).not.toBeChecked();
+  await reset.click();
+  await expect(reset).toBeChecked();
+  expect(uploads).toEqual([]);
   await button("Apply face").click();
   await expect(button("Face")).toHaveAttribute("aria-pressed", "true");
   await button("Side").click();
   const editor = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
   await editor.locator("summary").click();
   await editor.getByRole("button", { name: `Increase ${SHEET_WOMAN} height in cm` }).click();
+  await editor.getByRole("button", { name: /Facial features/ }).click();
+  await editor.getByRole("combobox", { name: "Facial region" }).click();
+  await page.getByRole("option", { name: "Nose", exact: true }).click();
+  await editor.getByRole("slider", { name: "Nose width" }).press("ArrowRight");
   await editor.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(factsOf(page, SHEET_WOMAN)).toContainText("169 cm");
   await expect(plate(page)).toHaveAttribute("data-figure", "ready");
+  const updated = await request.get(`/api/figure/${id}`);
+  const { profile } = figureProfileResponseSchema.parse(await updated.json());
+  const subject = profile?.subjects.find((s) => s.name === SHEET_WOMAN);
+  expect(subject?.portraitFace?.primaryKey).toMatch(/^[a-f0-9]{16}$/);
+  expect(subject?.portraitFace?.coefficients).toHaveLength(170);
+  expect(subject?.overrides?.activity).toBe(1.45);
+  expect(subject?.overrides?.face).toEqual({ noseWidth: 0.1 });
+  await button("Reset Nose width").click();
+  await editor.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(editor.getByRole("button", { name: "Apply", exact: true })).toBeDisabled();
+  await expect(button("Lock Nose width")).toBeVisible();
   await expect(button("Side")).toHaveAttribute("aria-pressed", "true");
   await expect(factsOf(page, SHEET_WOMAN)).toContainText("Fitted to portrait");
   await button("Turn left").click();

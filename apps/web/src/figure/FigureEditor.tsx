@@ -3,21 +3,26 @@ import {
   type BreastShape,
   BUTT_SHAPES,
   type ButtShape,
+  FACE_REGIONS,
+  FACE_TRAITS,
+  type FaceTrait,
   FIGURE_RANGE,
   type FigurePubic,
   type FigureSpec,
   type FigureUserOverrides,
+  faceValues,
   HAIR_CONDITIONS,
   HAIR_STYLES,
   type HairCondition,
   type HairStyle,
+  isFaceShift,
   VULVA_SHAPES,
   type VulvaShape,
 } from "@ephemera/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { DisclosureChevron, SUMMARY_LINE } from "@/components/ui/disclosure";
+import { DisclosureChevron, SettingsRow, SUMMARY_LINE } from "@/components/ui/disclosure";
 import { NumberField } from "@/components/ui/number-field";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
@@ -26,7 +31,7 @@ import { COMPACT_LABEL, HELP } from "../sheet/fields.ts";
 import type { FigurePerson } from "./people.ts";
 import { commitFigureProfile, FIGURE_PROFILE_KEY, patchFigureSubject } from "./queries.ts";
 
-interface Draft {
+interface Draft extends Record<FaceTrait, number | null> {
   age: number;
   height: number;
   weight: number;
@@ -97,7 +102,11 @@ const PUBIC_LABELS: Record<FigurePubic, string> = {
 };
 
 export function draftFromSpec(spec: FigureSpec, overrides?: FigureUserOverrides): Draft {
+  const face = Object.fromEntries(
+    FACE_TRAITS.map((key) => [key, overrides?.face?.[key] ?? null]),
+  ) as Record<FaceTrait, number | null>;
   return {
+    ...face,
     age: Math.round(spec.age),
     height: Math.round(spec.height),
     weight: Math.round(spec.weight),
@@ -134,6 +143,11 @@ function matchesField(key: PropertyKey, value: unknown, base: unknown): boolean 
 
 export function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides | null {
   const patch: FigureUserOverrides = {};
+  for (const key of FACE_TRAITS)
+    if (!matchesField(key, next[key], base[key])) {
+      patch.face ??= {};
+      patch.face[key] = next[key];
+    }
   if (next.hairstyle !== base.hairstyle)
     patch.hairstyle = next.hairstyle === "From card" ? null : next.hairstyle;
   if (next.hairCondition !== base.hairCondition)
@@ -289,6 +303,97 @@ export function pruneDirtyAfterSave<T extends object>(
   return next;
 }
 
+/** A numeric zero is a deliberate setting, null follows the source. */
+function FaceEditor({
+  spec,
+  draft,
+  edit,
+  portrait,
+}: {
+  spec: FigureSpec;
+  draft: Draft;
+  edit: (key: FaceTrait, value: number | null) => void;
+  portrait: boolean;
+}) {
+  type Region = (typeof FACE_REGIONS)[number][0];
+  const [region, setRegion] = useState<Region>("Head");
+  const heading = useId();
+  const [open, setOpen] = useState(false);
+  const items = FACE_REGIONS.find(([key]) => key === region)?.[1] ?? FACE_REGIONS[0][1];
+  const inferred = faceValues(spec);
+  const locks = FACE_TRAITS.filter((key) => draft[key] !== null).length;
+  return (
+    <SettingsRow
+      compact
+      label="Facial features"
+      answer={locks > 0 ? `${locks} locked` : portrait ? "From portrait" : "Automatic"}
+      open={open}
+      onOpenChange={setOpen}
+    >
+      <div className="grid gap-2 pt-2 pb-1">
+        <p className={HELP}>
+          A shift of zero keeps the {portrait ? "portrait" : "generated shape"}. Moving a slider
+          locks the setting. Reset lets it follow the face again.
+        </p>
+        <span id={heading} className="sr-only">
+          Facial region
+        </span>
+        <Select
+          value={region}
+          onValueChange={(next) => {
+            if (next !== null) setRegion(next);
+          }}
+        >
+          <SelectTrigger aria-labelledby={heading} placeholder="Facial region" />
+          <SelectContent label="Facial region">
+            {FACE_REGIONS.map(([key]) => (
+              <SelectItem key={key} value={key}>
+                {key}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {items.map(([name, label]) => {
+          const mark = name === "beautyMark" || name === "scar" || name === "blemishes";
+          const locked = draft[name] !== null;
+          const shift = isFaceShift(spec.face, name, portrait);
+          const value = draft[name] ?? (shift ? 0 : inferred[name]);
+          const shown = Number((mark ? Math.max(0, value) : value).toFixed(1));
+          return (
+            <div key={name} className="grid min-w-0">
+              <div className="flex items-center gap-1">
+                <span className={COMPACT_LABEL}>{label}</span>
+                <span className="ml-auto text-meta text-reed tabular-nums">
+                  {shift ? "Shift " : ""}
+                  {shown > 0 ? "+" : ""}
+                  {shown.toFixed(1)}
+                </span>
+                <Button
+                  variant="quiet"
+                  size="text"
+                  aria-label={`${locked ? "Reset" : "Lock"} ${label}`}
+                  onClick={() => edit(name, locked ? null : value)}
+                >
+                  {locked ? "Reset" : "Lock"}
+                </Button>
+              </div>
+              <Slider
+                thumbLabel={label}
+                min={mark ? 0 : -2.5}
+                max={2.5}
+                step={0.1}
+                centered={!mark}
+                value={shown}
+                onValueChange={(next) => edit(name, Math.round(next * 10) / 10)}
+              />
+            </div>
+          );
+        })}
+      </div>
+    </SettingsRow>
+  );
+}
+
 function HairChoice<T extends string>({
   label,
   choices,
@@ -335,11 +440,13 @@ function HairChoice<T extends string>({
 export function FigureEditor({
   characterId,
   person,
+  portrait,
   revision,
   appearanceHash,
 }: {
   characterId: string;
   person: FigurePerson;
+  portrait?: FigureSpec;
   revision: number;
   appearanceHash: string;
 }) {
@@ -491,6 +598,12 @@ export function FigureEditor({
           </div>
         </div>
 
+        <FaceEditor
+          spec={portrait ?? person.spec}
+          portrait={!!portrait}
+          draft={draft}
+          edit={edit}
+        />
         <SliderRow
           label="Muscle & training"
           value={draft.activity}

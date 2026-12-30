@@ -1,7 +1,8 @@
-import type { Rgb } from "@ephemera/core";
+import type { PortraitDetails, Rgb } from "@ephemera/core";
 import type { DensePortrait } from "../dense.ts";
 
 export interface Colours {
+  details?: PortraitDetails;
   skin?: { tone: number; undertone: number; sample: Rgb };
   hair?: { root: Rgb; tip: Rgb; sample: Rgb };
 }
@@ -11,7 +12,9 @@ export const THUMB = 144;
 export interface Face {
   /** Random, scan-local control identity, never derived from pixels. */
   id: string;
-  /** The 100 neutral GNM Head v4 identity coefficients persisted when applied. */
+  /** Single-photo assignment key when this is a joint fit. */
+  primaryKey?: string;
+  /** The 170 neutral GNM Head v4 identity coefficients persisted when applied. */
   coefficients: readonly number[];
   portrait: DensePortrait;
   /** A square crop for choosing the right sitter. No URL or durable copy. */
@@ -30,10 +33,16 @@ export type Failure =
   | "none"
   | "small"
   | "unclear"
-  | "turned";
-export type Stage = "loading" | "finding" | "measuring" | "colours";
+  | "turned"
+  | "image";
+export type Stage = "loading" | "finding" | "measuring" | "colours" | "pairing";
+export interface Reference {
+  image: Blob;
+  primaryKey: string;
+}
 export interface Input {
   png: Blob;
+  reference?: Reference;
   wasm: ArrayBuffer;
   model: ArrayBuffer;
   head: ArrayBuffer;

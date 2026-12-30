@@ -1,4 +1,24 @@
-import { type N, tsl } from "./nodes.ts";
+import type * as THREE from "three/webgpu";
+import { type N, tsl, type Uniform } from "./nodes.ts";
+
+export interface FacialDrive {
+  expression: Uniform<THREE.Vector3>;
+  accents: Uniform<THREE.Vector4>;
+  sides: Uniform<THREE.Vector2>;
+}
+
+/** Same seven actions for the skin and attached beard. */
+export function facialOffset(data: N, at: N, { expression, accents, sides }: FacialDrive) {
+  const first = data.element(at);
+  return first.xyz
+    .mul(expression.x.add(first.w.mul(sides.x)))
+    .add(data.element(at.add(1)).xyz.mul(expression.y.add(first.w.mul(sides.y))))
+    .add(data.element(at.add(2)).xyz.mul(expression.z))
+    .add(data.element(at.add(3)).xyz.mul(accents.x))
+    .add(data.element(at.add(4)).xyz.mul(accents.y))
+    .add(data.element(at.add(5)).xyz.mul(accents.z))
+    .add(data.element(at.add(6)).xyz.mul(accents.w));
+}
 
 // Millimetres. One shared mesh has to cover the full range of seeded bends.
 const FURROWS = { centres: [1636, 1644, 1652], width: 1.2, arc: 0.86, ripple: 0.29 } as const;
@@ -64,8 +84,9 @@ export function foreheadY(r: N, seed: N): N {
   return r.y.add(band.mul(arc.add(ripple)));
 }
 
-/** Signed relief on the refined surface. Widths and amplitudes in mm, output in metres. */
-export function facialHeight(r: N, age: N, seed: N): N {
+/** Signed relief on the refined surface and the extra occlusion of its
+ * smallest folds. Widths and amplitudes in mm, output in metres. */
+export function facialHeight(r: N, age: N, seed: N) {
   const { abs, exp, float, sin, smoothstep } = tsl;
   const u = abs(r.x).mul(1000).toVar();
   const h = r.y.mul(1000).toVar();
@@ -151,23 +172,40 @@ export function facialHeight(r: N, age: N, seed: N): N {
     result.subAssign(bell(line.sub(centre), FURROWS.width).mul(bell(u, 32)).mul(age).mul(depth));
   }
   const face = result.mul(smoothstep(94, 122, d));
-  const helix = bell(d.sub(19).sub(sq(h.sub(1580)).mul(0.012)), 2.9).mul(0.38);
-  const concha = bell(d.sub(32), 5.2)
+  // The antihelix forks around the triangular fossa. Its outer branch
+  // parallels the helix, with a narrow groove between the two rims.
+  const outer = d.sub(18).sub(sq(h.sub(1580)).mul(0.014));
+  const inner = d.sub(25.4).add(h.sub(1576).mul(0.17));
+  const helix = bell(outer, 2.65).mul(0.53);
+  const groove = bell(outer.sub(3.9), 1.64).mul(window(h, 1569, 1590, 5));
+  const fork = bell(inner.sub(h.sub(1580).mul(0.87)), 2.3).mul(bell(h.sub(1586), 6.8));
+  const ridge = bell(inner, 2.38)
+    .mul(window(h, 1567, 1589, 7))
+    .add(fork.mul(0.87));
+  const concha = bell(d.sub(33), 5.4)
     .mul(bell(h.sub(1573), 9))
-    .mul(0.45);
+    .toVar();
+  const tragus = bell(d.sub(42), 2.9).mul(bell(h.sub(1571), 4.1));
   const lobe = bell(d.sub(38), 6)
     .mul(bell(h.sub(1550), 6))
     .mul(0.23);
+  const auricle = window(h, 1547, 1597, 6)
+    .mul(smoothstep(68, 76, u))
+    .mul(window(d, 18, 42, 6));
   const ear = helix
-    .sub(concha)
+    .add(ridge.mul(0.62))
+    .sub(groove.mul(0.46))
+    .mul(smoothstep(76, 84, u))
+    .sub(concha.mul(0.77))
+    .add(tragus.mul(0.61))
     .add(lobe)
-    .mul(window(h, 1547, 1597, 6))
-    .mul(smoothstep(72, 79, u));
+    .mul(auricle);
+  const occlusion = concha.mul(0.46).add(groove.mul(0.29)).mul(auricle);
   const jaw = bell(h.sub(1518), 9)
     .mul(bell(d.sub(53), 13))
     .mul(smoothstep(48, 57, u))
     .mul(0.23);
-  return face.add(ear).add(jaw).mul(asymmetry).mul(0.001);
+  return { height: face.add(ear).add(jaw).mul(asymmetry).mul(0.001), occlusion };
 }
 
 /** Expression-only displacement in metres. All fixed relief is cached. */

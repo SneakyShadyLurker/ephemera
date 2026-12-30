@@ -161,6 +161,46 @@ export function expressionAt(
   return [smile, brow, jaw + 0.32 * smile];
 }
 
+/** Innate resting tone and uneven recruitment, with short, non-overlapping
+ * lip and cheek gestures. These share the body clock and close on the
+ * same idle loop. The eyelids and their attachments still meet at blink=1. */
+export function faceAt(
+  motion: FigureMotion,
+  time: number,
+  phase: number,
+  frame: Pick<PoseFrame, "breath" | "blink">,
+  style: IdleStyle,
+) {
+  const { breath, blink } = frame;
+  const [smile, brow, jaw] = expressionAt(motion, time, phase, breath, blink, style);
+  const p = ((motion === "idle" ? idleTime(time, phase) : time) * TAU) / IDLE_SECONDS;
+  const pulse = (rate: number, offset: number) =>
+    smooth01((Math.cos(rate * p + phase + offset) - 0.67) / 0.33);
+  const ease = 1 - blink;
+  const resting = 0.045 + 0.052 * Math.sin(phase * 7);
+  const lift = resting + smile * (0.84 + 0.13 * Math.cos(phase * 3));
+  const browLift = 0.044 * Math.sin(phase * 6) * ease + brow;
+  const leftSmile = lift * (0.24 * Math.sin(phase * 5) + 0.12 * Math.sin(p * 3));
+  const leftBrow =
+    ease * (0.15 * pulse(2, 2.4) * Math.sin(phase * 4)) + 0.28 * brow * Math.cos(phase * 7);
+  const press = (0.12 + 0.08 * Math.sin(phase * 9)) * pulse(3, 3.8) * (1 - smile) * (1 - jaw);
+  const purse = (0.13 + 0.075 * Math.cos(phase * 5)) * pulse(2, 3.2) * (1 - smile) * (1 - press);
+  const flare = (0.1 + 0.05 * Math.sin(phase * 3)) * breath + 0.085 * smile;
+  const cheek = Math.max(0, 0.64 * lift + 0.14 * pulse(3, 0.63) * ease);
+  return {
+    expression: [lift, browLift, jaw * (1 - press)] as Vec,
+    accents: [purse, press, flare, cheek] as const,
+    sides: [leftSmile, leftBrow] as const,
+    // The fitted neutral already contains the sitter's lid aperture.
+    // Recover it near rest while retaining the shared fully closed pose.
+    blink: Math.max(
+      0,
+      blink + ease * (-0.105 + 0.085 * cheek + 0.024 * Math.sin(phase * 3) - 0.045 * brow),
+    ),
+    pupil: 1 + 0.038 * Math.sin(p * 3 + phase) + 0.021 * Math.sin(p * 7) - 0.034 * cheek,
+  };
+}
+
 /** Evaluates a biomechanical `PoseFrame` for `motion` at elapsed `time` (seconds) and per-person `seedPhase`. */
 export function sampleMotion(
   motion: FigureMotion,

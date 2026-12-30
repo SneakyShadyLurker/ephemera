@@ -711,6 +711,50 @@ describe("the looks", () => {
     expect(face.eyeTilt).toBeGreaterThan(1);
     expect(face.jawWidth).toBeLessThan(0);
     expect(face.mouthWidth).toBeUndefined();
+    const details = drawn({
+      eyes: "green, almond-shaped, wide-set thin arched brows, hooded lids",
+      face: "thin upper lip and full lower lip, hooked nose, cleft chin",
+      skin: "no mole, rosy cheeks",
+    }).face;
+    expect(details).toMatchObject({
+      almond: 1.45,
+      browGap: 1.45,
+      browThickness: -1.45,
+      browArch: 1.45,
+      hooding: 1.45,
+      upperLip: -1.45,
+      lowerLip: 1.45,
+      noseCurve: 1.45,
+      chinCleft: 1.45,
+      flush: 1.45,
+    });
+    expect(details.lips).toBeUndefined();
+    expect(details.eyeSpacing).toBeUndefined();
+    expect(details.beautyMark).toBeUndefined();
+    const offFace = readFigure(
+      person({
+        skin: "olive skin, scar on left thigh, mole on her chest, mole on left ass cheek, scar on pussy lips",
+        face: "no beauty mark",
+        eyes: "no dark circles under the eyes",
+      }),
+      12,
+      { face: { scar: 1, beautyMark: 1 } },
+    );
+    expect(offFace.face.scar).toBeUndefined();
+    expect(offFace.face.beautyMark).toBeUndefined();
+    expect(offFace.face.underEye).toBeUndefined();
+    const lips = drawn({ skin: "mole on the bottom lip, scar on the right upper lip" });
+    expect(lips.faceMark?.[1]).toBe(1527);
+    expect(lips.faceScar).toEqual([-10, 1539]);
+    const marked = drawn({ skin: "scar on the left cheek, mole under the right eye" });
+    expect(marked.face).toMatchObject({ scar: 1.45, beautyMark: 1.45 });
+    expect(marked.faceScar?.[0]).toBeGreaterThan(0);
+    expect(marked.faceMark?.[0]).toBeLessThan(0);
+    const side = drawn({ skin: "scar at the left temple, mole on the right earlobe" });
+    expect(side.faceScar?.[0]).toBeGreaterThan(50);
+    expect(side.faceMark?.[0]).toBeLessThan(-70);
+    expect(drawn({ skin: "mole on her right eyelid" }).faceMark?.[0]).toBeLessThan(0);
+    expect(drawn({ eyes: "downturned almond eyes" }).face.eyeTilt).toBeLessThan(0);
     const features = readFigure(
       person({}),
       12,
@@ -821,7 +865,26 @@ describe("the looks", () => {
 
   it("gives a beard to the man described with one", () => {
     expect(drawn({ face: "square jaw, neatly trimmed beard" }, "male").beard).toBe("short");
+    expect(drawn({ face: "short dark beard" }, "male").beard).toBe("short");
+    expect(drawn({ face: "three-day beard" }, "male").beard).toBe("stubble");
+    expect(drawn({ face: "beard: none" }, "male").cleanShaven).toBe(true);
+    expect(drawn({ face: "Beard: neatly trimmed" }, "male").beard).toBe("short");
+    expect(drawn({ face: "Facial hair: moustache" }, "male").beard).toBe("moustache");
+    expect(drawn({ face: "thick moustache and beard" }, "male").beard).toBe("full");
+    expect(drawn({ face: "moustache and goatee" }, "male").beard).toBe("goatee");
+    expect(drawn({ face: "grey moustache and short beard" }, "male").beard).toBe("short");
+    for (const face of [
+      "shaved off his beard last spring",
+      "keeps his beard shaved",
+      "no hint of stubble",
+      "jaw free of stubble",
+    ])
+      expect(drawn({ face }, "male"), face).toMatchObject({ beard: "none", cleanShaven: true });
     expect(drawn({ face: "square jaw" }, "male").beard).toBe("none");
+    const man = person({}, "male");
+    expect(readFigure(man, 12, undefined, "Clean-shaven head, full beard.").beard).toBe("full");
+    expect(drawn({ face: "no beard, just a moustache" }, "male").beard).toBe("moustache");
+    expect(drawn({ face: "no beard, moustache or stubble" }, "male").cleanShaven).toBe(true);
   });
 
   it("reads pubic grooming with negations, hair-scoped clauses and a fact source", () => {
@@ -1627,6 +1690,33 @@ describe("the looks", () => {
   });
 
   it("handles negations on freckles, bangs, build, and face traits", () => {
+    const clear = readFigure(
+      person({
+        skin: "fair, no scars, acne or blemishes",
+        face: "no scars, moles, spots or freckles",
+      }),
+      12,
+      { face: { scar: 1, beautyMark: 1, blemishes: 1 } },
+    );
+    expect(clear.face).toEqual({});
+    expect(clear.skin.freckles).toBe(0);
+    expect(drawn({ skin: "acne-free skin" }).face.blemishes).toBeUndefined();
+    const contrast = readFigure(
+      person({}),
+      12,
+      undefined,
+      "No scars or moles, but she has freckles and a mole above the left eyebrow.",
+    );
+    expect(contrast.skin.freckles).toBeGreaterThan(0);
+    expect(contrast.faceMark?.[0]).toBeGreaterThan(0);
+    const visible = readFigure(
+      person({}),
+      12,
+      undefined,
+      "She never hides her freckles and doesn't cover the scar on her left cheek.",
+    );
+    expect(visible.skin.freckles).toBeGreaterThan(0);
+    expect(visible.faceScar).toEqual([43, 1560]);
     expect(drawn({ skin: "fair skin, no freckles" }).skin.freckles).toBe(0);
     expect(drawn({ skin: "pale skin without freckles" }).skin.freckles).toBe(0);
     expect(drawn({ hair: "long brown hair, no bangs" }).hair.fringe).toBe(false);

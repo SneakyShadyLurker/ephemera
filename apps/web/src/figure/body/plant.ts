@@ -11,7 +11,7 @@ export interface Strands {
   at: Float32Array<ArrayBuffer>;
   /** Four per strand: a shade of its own, its place in the hair from 0, inmost, to 1, its lock's shade, and its width in metres. */
   own: Float32Array<ArrayBuffer>;
-  /** Three vec4 offsets per beard follicle, sampled from its planting quad. */
+  /** Facial action offsets per beard follicle, sampled from its planting quad. */
   facialMotion?: Float32Array<ArrayBuffer>;
 }
 

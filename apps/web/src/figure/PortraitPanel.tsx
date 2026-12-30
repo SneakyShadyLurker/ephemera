@@ -1,6 +1,14 @@
-import { type FigurePortraitFace, portraitFaceKey, type Rgb } from "@ephemera/core";
+import {
+  FACE_TRAITS,
+  type FigurePortraitFace,
+  type FigureUserOverrides,
+  isFaceShape,
+  PORTRAIT_MIME_TYPES,
+  portraitFaceKey,
+  type Rgb,
+} from "@ephemera/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { cn } from "@/lib/cn";
@@ -18,9 +26,11 @@ const STAGE: Record<Stage, string> = {
   loading: "Loading portrait and models…",
   finding: "Looking for faces…",
   measuring: "Measuring facial features…",
-  colours: "Sampling skin and hair…",
+  colours: "Sampling colours and facial details…",
+  pairing: "Fitting both views…",
 };
 const FAILURE: Record<Failure, string> = {
+  image: "Try a PNG, JPEG or WebP up to 32 MB and 25 megapixels.",
   missing: "Could not load the portrait. Refresh to check if the card still has one.",
   changed: "The portrait has changed. Refresh to use the new one.",
   network: "Could not download the portrait or face model. Check your connection and try again.",
@@ -47,8 +57,12 @@ interface Props {
   onClearNotice?: () => void;
   /** Caches a precomputed head surface for the current visit without passing pixels/meshes into mutation state. */
   onStageHead: (faceKey: string, portrait: DensePortrait) => void;
-  onApply: (personId: string, face: FigurePortraitFace) => Promise<string | null>;
-  onRemove: (personId: string) => Promise<string | null>;
+  onApply: (
+    personId: string,
+    face: FigurePortraitFace,
+    patch: FigureUserOverrides,
+  ) => Promise<string | null>;
+  onRemove: (personId: string, patch: FigureUserOverrides) => Promise<string | null>;
 }
 
 /** Whether `face` is already matched to a different subject in `savedFaces`. */
@@ -56,10 +70,12 @@ export function isFaceTakenByOther(
   savedFaces: SavedFaces,
   personId: string,
   coefficients: readonly number[],
+  primaryKey?: string,
 ): boolean {
-  const key = portraitFaceKey(coefficients);
+  const key = primaryKey ?? portraitFaceKey(coefficients);
   for (const [id, saved] of savedFaces) {
-    if (id !== personId && portraitFaceKey(saved.coefficients) === key) return true;
+    if (id !== personId && (saved.primaryKey ?? portraitFaceKey(saved.coefficients)) === key)
+      return true;
   }
   return false;
 }
@@ -75,7 +91,9 @@ export function reconcileChosenFace(
     return chosen;
   }
   const applied = savedFaces.get(personId);
-  const appliedKey = applied ? portraitFaceKey(applied.coefficients) : undefined;
+  const appliedKey = applied
+    ? (applied.primaryKey ?? portraitFaceKey(applied.coefficients))
+    : undefined;
   const matchedFace =
     appliedKey === undefined
       ? undefined
@@ -119,10 +137,12 @@ export function PortraitPanel({
   const save = useMutation({
     mutationFn: (
       action:
-        | { kind: "apply"; personId: string; face: FigurePortraitFace }
-        | { kind: "remove"; personId: string },
+        | { kind: "apply"; personId: string; face: FigurePortraitFace; patch: FigureUserOverrides }
+        | { kind: "remove"; personId: string; patch: FigureUserOverrides },
     ) =>
-      action.kind === "apply" ? onApply(action.personId, action.face) : onRemove(action.personId),
+      action.kind === "apply"
+        ? onApply(action.personId, action.face, action.patch)
+        : onRemove(action.personId, action.patch),
     onMutate: () => {
       setSaveError(null);
       onClearNotice?.();
@@ -179,37 +199,47 @@ export function PortraitPanel({
       setScan(result);
     }
   };
-  const applyMatch = (target: FigurePerson, match: Match) => {
-    if (isFaceTakenByOther(savedFaces, target.id, match.face.coefficients)) {
+  const applyMatch = (target: FigurePerson, match: Match, patch: FigureUserOverrides) => {
+    if (isFaceTakenByOther(savedFaces, target.id, match.face.coefficients, match.face.primaryKey)) {
       setSaveError("This face is already matched to someone else.");
       return;
     }
     const nextFace = toPortraitFace(target, match, version ?? undefined, savedFaces.get(target.id));
     onStageHead(portraitFaceKey(nextFace.coefficients), match.face.portrait);
-    save.mutate({ kind: "apply", personId: target.id, face: nextFace });
-  };
-  const removeMatch = (personId: string) => {
-    save.mutate({ kind: "remove", personId });
+    save.mutate({ kind: "apply", personId: target.id, face: nextFace, patch });
   };
   const working = scan && "stage" in scan;
   const found = scan && "faces" in scan;
   const stale =
     scan && "failure" in scan && (scan.failure === "changed" || scan.failure === "missing");
   const savedKeys = new Set(
-    Array.from(savedFaces.values(), (face) => portraitFaceKey(face.coefficients)),
+    Array.from(
+      savedFaces.values(),
+      (face) => face.primaryKey ?? portraitFaceKey(face.coefficients),
+    ),
   );
   const matchedInScan = found
     ? scan.faces.filter((face) => savedKeys.has(portraitFaceKey(face.coefficients))).length
     : 0;
   const hasCurrentSaved = person !== undefined && savedFaces.has(person.id);
   const busy = reading || saving;
+  const remove = person && hasCurrentSaved && (
+    <MatchAction
+      key={person.id}
+      person={person}
+      action="remove"
+      disabled={busy}
+      saving={saving && save.variables?.kind === "remove"}
+      commit={(patch) => save.mutate({ kind: "remove", personId: person.id, patch })}
+    />
+  );
 
   return (
     <section aria-label="Portrait match" className="grid gap-2 rounded-lg border border-rush p-3">
       <h3 className={GROUP_HEADING}>Face from portrait</h3>
       <p className={HELP}>
         {scan === null && savedFaces.size === 0
-          ? "Find faces in full-body portraits. A scan downloads about 33 MB and saves the face with this character."
+          ? "Find faces in full-body portraits. A scan downloads about 34 MB and saves the face with this character."
           : "Reconstructed faces stay saved with this character."}{" "}
         No portrait upload.
       </p>
@@ -259,11 +289,7 @@ export function PortraitPanel({
               {scan ? "Try again" : "Reconstruct face"}
             </Button>
           )}
-          {person && hasCurrentSaved && (
-            <Button variant="quiet" disabled={busy} onClick={() => removeMatch(person.id)}>
-              {saving ? "Saving…" : "Remove match"}
-            </Button>
-          )}
+          {remove}
         </div>
       ) : (
         <>
@@ -271,12 +297,14 @@ export function PortraitPanel({
             <Choose
               key={person.id}
               person={person}
+              characterId={characterId}
+              version={version}
               faces={scan.faces}
               savedFaces={savedFaces}
               busy={busy}
-              saving={saving}
-              onApply={(next) => applyMatch(person, next)}
-              onRemove={() => removeMatch(person.id)}
+              saving={saving && save.variables?.kind === "apply"}
+              onApply={(next, patch) => applyMatch(person, next, patch)}
+              remove={remove}
             />
           )}
           {scan.colourFailure && (
@@ -332,22 +360,168 @@ function Sample({
   );
 }
 
+interface Pair {
+  crop: string;
+  reply: Reply;
+  selected?: Face;
+}
+
+/** The alternate photo is read once on this device. A new primary
+ * selection, a page exit or discarding the crops also ends the worker. */
+function useReference(characterId: string, version: number | null, chosen: Face | undefined) {
+  const [pair, setPair] = useState<Pair | null>(null);
+  const life = useRef<AbortController | null>(null);
+  const crop = chosen?.id;
+  useEffect(() => {
+    // A group assignment in another tab can displace the chosen crop.
+    setPair((previous) => (previous?.crop === crop ? previous : null));
+    if (crop === undefined) return;
+    const clear = clearOnPageHide(() => {
+      life.current?.abort();
+      setPair(null);
+    });
+    return () => {
+      clear();
+      life.current?.abort();
+    };
+  }, [crop]);
+  const discard = () => {
+    life.current?.abort();
+    setPair(null);
+  };
+  const pick = async (image: File | undefined) => {
+    if (!image || !chosen || version === null) return;
+    life.current?.abort();
+    const next = new AbortController();
+    life.current = next;
+    const crop = chosen.id;
+    const stage = (stage: Stage) => {
+      if (!next.signal.aborted) setPair({ crop, reply: { stage } });
+    };
+    stage("loading");
+    const reply = await scanPortrait(characterId, version, next.signal, stage, {
+      image,
+      primaryKey: portraitFaceKey(chosen.coefficients),
+    });
+    if (!next.signal.aborted) {
+      const only = "faces" in reply && reply.faces.length === 1 ? reply.faces[0] : undefined;
+      setPair({ crop, reply, ...(only ? { selected: only } : {}) });
+    }
+  };
+  const current = pair?.crop === crop ? pair : null;
+  return {
+    pair: current,
+    discard,
+    pick,
+    select: (selected: Face) => {
+      if (current) setPair({ ...current, selected });
+    },
+  };
+}
+
+/** Use the clearer view for each available detail and retain reliable
+ * evidence from the other. The geometry is already a shared solution. */
+function combined(primary: Face, second: Face): Face {
+  const [low, high] =
+    primary.size >= second.size
+      ? [second.colours, primary.colours]
+      : [primary.colours, second.colours];
+  const colours = { ...low, ...high };
+  if (low.details && high.details)
+    colours.details = {
+      ...low.details,
+      ...high.details,
+      traits: { ...low.details.traits, ...high.details.traits },
+    };
+  return { ...second, size: Math.max(primary.size, second.size), colours };
+}
+
+/** Shape edits can change meaning when moving between a generated head
+ * and a portrait. Retain them unless the user resets them in the same save. */
+function MatchAction({
+  person,
+  action,
+  disabled,
+  saving,
+  commit,
+}: {
+  person: FigurePerson;
+  action: "apply" | "update" | "remove";
+  disabled: boolean;
+  saving: boolean;
+  commit: (patch: FigureUserOverrides) => void;
+}) {
+  const edits = person.profileSubject?.overrides?.face;
+  const shapeLocks =
+    action !== "update" && edits
+      ? FACE_TRAITS.filter((key) => isFaceShape(key) && edits[key] != null)
+      : [];
+  // A new profile or a different subject must never inherit a pending reset.
+  const [resetFor, setResetFor] = useState<FigurePerson["profileSubject"]>();
+  const reset = shapeLocks.length > 0 && resetFor === person.profileSubject;
+  const removing = action === "remove";
+  return (
+    <>
+      {shapeLocks.length > 0 && (
+        <div className="w-full">
+          <label className="flex min-h-9 cursor-pointer items-center gap-2.5 text-ink text-note touch:min-h-11">
+            <Checkbox
+              checked={reset}
+              disabled={disabled}
+              onCheckedChange={(checked) =>
+                setResetFor(checked ? person.profileSubject : undefined)
+              }
+            />
+            {removing ? "Reset shape edits on removal" : "Reset shape edits on apply"}
+          </label>
+          <p className={HELP}>
+            {reset
+              ? "Only your locked face shape settings will be cleared."
+              : removing
+                ? "Without the portrait, a locked shift can replace a generated feature’s original setting."
+                : "Your locked shape settings will shift the features of the matched face."}
+          </p>
+        </div>
+      )}
+      <Button
+        variant={removing ? "quiet" : "primary"}
+        disabled={disabled}
+        onClick={() =>
+          commit(reset ? { face: Object.fromEntries(shapeLocks.map((key) => [key, null])) } : {})
+        }
+      >
+        {saving
+          ? "Saving…"
+          : removing
+            ? "Remove match"
+            : action === "apply"
+              ? "Apply face"
+              : "Update face"}
+      </Button>
+    </>
+  );
+}
+
 function Choose({
+  characterId,
+  version,
   person,
   faces,
   savedFaces,
   busy,
   saving,
   onApply,
-  onRemove,
+  remove,
 }: {
   person: FigurePerson;
+  characterId: string;
+  version: number | null;
   faces: Face[];
   savedFaces: SavedFaces;
   busy: boolean;
   saving: boolean;
-  onApply: (match: Match) => void;
-  onRemove: () => void;
+  onApply: (match: Match, patch: FigureUserOverrides) => void;
+  remove: ReactNode;
 }) {
   const applied = savedFaces.get(person.id);
   const appliedKey = applied ? portraitFaceKey(applied.coefficients) : undefined;
@@ -356,8 +530,14 @@ function Choose({
     reconcileChosenFace(faces, undefined, savedFaces, person.id),
   );
   // Reconcile on every render and persist invalidation so a later release cannot resurrect a displaced crop.
-  const chosen = reconcileChosenFace(faces, selected, savedFaces, person.id);
-  if (chosen !== selected) setSelected(chosen);
+  const primary = reconcileChosenFace(faces, selected, savedFaces, person.id);
+  if (primary !== selected) setSelected(primary);
+  const picker = useRef<HTMLInputElement>(null);
+  const { pair, discard, pick, select } = useReference(characterId, version, primary);
+  const chosen = primary && pair?.selected ? combined(primary, pair.selected) : primary;
+  const pairing = !!pair && "stage" in pair.reply;
+  const awaitingChoice = !!pair && !pair.selected;
+  const [details, setDetails] = useState(applied ? !!applied.details : true);
   const [skin, setSkin] = useState(applied ? applied.skin !== undefined : true);
   const [hair, setHair] = useState(applied ? applied.hair !== undefined : true);
   const allowed = chosen && canMatch(person, chosen);
@@ -368,6 +548,7 @@ function Choose({
     chosen !== undefined &&
     allowed !== undefined &&
     chosenKey === appliedKey &&
+    (!chosen.colours.details || !!applied.details === details) &&
     (allowed.skin && applied.skin !== undefined) === (allowed.skin && skin) &&
     (allowed.hair && applied.hair !== undefined) === (allowed.hair && hair);
   return (
@@ -378,13 +559,16 @@ function Choose({
             type="button"
             key={face.id}
             disabled={taken(face)}
-            aria-pressed={face === chosen}
+            aria-pressed={face === primary}
             aria-label={`Face ${i + 1}${taken(face) ? ", already matched" : ""}`}
             className={cn(
               "aspect-square w-20 max-w-full rounded-lg border-2 border-transparent p-0.5 disabled:opacity-40 aria-pressed:border-ink",
               faces.length <= 2 && "w-[min(8rem,calc(50%-0.25rem))]",
             )}
-            onClick={() => setSelected(face)}
+            onClick={() => {
+              if (face !== primary) discard();
+              setSelected(face);
+            }}
           >
             <Crop face={face} />
           </button>
@@ -395,7 +579,85 @@ function Choose({
           {chosen.size < 135 && (
             <p className={HELP}>This face is small. Fine details may differ.</p>
           )}
+          <div className="grid gap-1 border-rush border-y py-2">
+            <input
+              ref={picker}
+              type="file"
+              className="hidden"
+              aria-hidden="true"
+              tabIndex={-1}
+              accept={PORTRAIT_MIME_TYPES.join(",")}
+              onChange={(event) => {
+                void pick(event.currentTarget.files?.[0]);
+                event.currentTarget.value = "";
+              }}
+            />
+            {pair && "faces" in pair.reply && (
+              <>
+                <span className={HELP}>
+                  {pair.selected
+                    ? "Using both views."
+                    : "Pick the same person in the second photo."}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {pair.reply.faces.map((face, i) => (
+                    <button
+                      type="button"
+                      key={face.id}
+                      disabled={busy}
+                      aria-pressed={face === pair.selected}
+                      aria-label={`Second photo, face ${i + 1}`}
+                      onClick={() => select(face)}
+                      className="aspect-square w-16 max-w-full rounded-lg border-2 border-transparent p-0.5 aria-pressed:border-ink"
+                    >
+                      <Crop face={face} />
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {pair && "stage" in pair.reply && (
+              <p role="status" className={HELP}>
+                {STAGE[pair.reply.stage]}
+              </p>
+            )}
+            {pair && "failure" in pair.reply && (
+              <p role="status" className={HELP}>
+                {FAILURE[pair.reply.failure]}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {!pairing && (
+                <Button
+                  variant="link"
+                  size="inline"
+                  disabled={busy || version === null}
+                  onClick={() => picker.current?.click()}
+                >
+                  {pair ? "Choose another photo" : "Add a second photo"}
+                </Button>
+              )}
+              {pair && (
+                <Button variant="quiet" size="inline" disabled={busy} onClick={discard}>
+                  {pairing ? "Cancel" : "Use portrait only"}
+                </Button>
+              )}
+            </div>
+            {!pair && (
+              <p className={HELP}>
+                {applied?.primaryKey
+                  ? "Saved from two views. Updating with the portrait alone replaces that fit."
+                  : "A three-quarter view helps estimate depth. The extra photo stays on this device."}
+              </p>
+            )}
+          </div>
           <div>
+            {chosen.colours.details && (
+              <label className="flex min-h-9 cursor-pointer items-center gap-2.5 text-ink text-note touch:min-h-11">
+                <Checkbox checked={details} onCheckedChange={setDetails} />
+                Match facial details
+              </label>
+            )}
             {allowed.skin && chosen.colours.skin && (
               <Sample
                 label={locked?.tone !== undefined ? "Match skin undertone" : "Match skin tone"}
@@ -420,28 +682,20 @@ function Choose({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="primary"
-              disabled={busy || same || taken(chosen)}
-              onClick={() => onApply({ face: chosen, skin, hair })}
-            >
-              {saving ? "Saving…" : applied ? "Update face" : "Apply face"}
-            </Button>
-            {applied && (
-              <Button variant="quiet" disabled={busy} onClick={onRemove}>
-                Remove match
-              </Button>
-            )}
+            <MatchAction
+              person={person}
+              action={applied ? "update" : "apply"}
+              disabled={busy || awaitingChoice || same || !primary || taken(primary)}
+              saving={saving}
+              commit={(patch) => onApply({ face: chosen, skin, hair, details }, patch)}
+            />
+            {remove}
           </div>
         </>
       ) : (
         <div className="grid gap-2">
           <p className={HELP}>Every face is already matched to someone else.</p>
-          {applied && (
-            <Button variant="quiet" disabled={busy} onClick={onRemove}>
-              Remove match
-            </Button>
-          )}
+          {remove}
         </div>
       )}
     </>

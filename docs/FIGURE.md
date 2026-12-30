@@ -76,14 +76,18 @@ values.
 - A per-subject `version` tracks the sculpt separately. Increment
   `FIGURE_PROFILE_VERSION` for a major change to saved fits. The first
   eligible visit resolves older subjects again using their saved measurements,
-  seeds, portrait and edits. GET flags `needsSave`, then a non-forced
+  seeds and edits. GET flags `needsSave`, then a non-forced
   analysis persists the upgrade. A fit-only change costs no model calls.
+  After the [face data upgrade](STORAGE.md#startup-verification-and-upgrades),
+  `facePending` survives local refits. The next successful analysis with
+  a configured model reads facial traits and facial hair once, then clears
+  the flag even if the answer names neither. The saved body and edits still apply.
 - Each subject has a stable `seed` and a sparse model extraction
   snapshot (`extracted`, including the saved card fingerprint `ageSource`
   for an age read before fitting), canonical resolved `spec` + `facts`, user-locked
   manual `overrides`, and optional locally reconstructed `portraitFace`
-  (100 GNM Head v4 identity coefficients plus optional portrait-sampled skin
-  and hair colours).
+  (170 GNM Head identity coefficients, optional colour and feature samples,
+  the portrait version when known and, for two views, the source crop key).
 
 Choose **Figure extraction model** and **Figure reasoning effort** under
 **Settings > Memory & cast > 3D figures**. Each follows its cast setting until
@@ -99,10 +103,20 @@ the same endpoint saves the local fit once the sheet establishes eligibility.
 Subsequent visits reuse the stored values. Configuring a model later allows
 a local fit to gain an extraction. **Refresh anatomy** re-runs extraction
 while keeping each subject's seed, portrait and edits. **Adjust anatomy**
-lets you change measurements, regional proportions, bust volume and shape,
-butt shape, vulva shape where applicable, skin tone, undertone, freckles and grooming via
-`PATCH /api/figure/:characterId/subjects/:subjectId` with optimistic concurrency
-and **Reset to card** (zero tokens).
+includes measurements, regional proportions, facial features, bust volume
+and shape, butt shape, vulva shape where applicable, skin tone, undertone,
+freckles and grooming.
+**Apply** sends only your changes to
+`PATCH /api/figure/:characterId/subjects/:subjectId` with the profile revision.
+Under **Facial features**, moving a slider locks it. **Shift** measures a
+change from the generated shape or the portrait. Locking a shift at zero
+keeps that shape. A first portrait match treats existing shape locks as
+shifts. Removing a match can turn a shift back into an absolute setting.
+**Reset shape edits on apply** and **Reset shape edits on removal** clear
+only shape locks in the same save as the match change.
+**Reset** on a row clears just that lock. **Reset to card**
+clears all manual edits while keeping a matched portrait. Neither reset uses
+tokens.
 
 The studio loads its device and assets while the measurements resolve. It waits
 for the saved profile and any automatic extraction before building the selected
@@ -258,10 +272,10 @@ abdominal adjustment that prevents growth.
   plus nipple and areola shape, size, and tone (`intimate.ts`).
 - `ethnicity` divides proportions across the four ancestry groups in the face
   model and sets baseline skin tone and undertone.
-- `face` and `eyes` extract twenty facial traits in standard deviations
-  (including forehead height, brow ridge, eye spacing/depth, nose bridge, chin
-  projection, lip ratio, and cheek fullness, matching each adjective to the
-  nearby noun with negation filtering) plus iris colours.
+- [Facial features](../packages/core/src/figure/features.ts) cover 84 controls
+  across eight regions. The reader pairs adjectives with nearby nouns and
+  checks negations. Brow hair, brow ridge, lid folds and eye opening have
+  separate controls. Iris colours come from the eye description.
 - `skin` parses tone, warm/cool undertone (`-1..+1`), freckles (respecting
   negations), and non-human colours when stated.
 - `hair` reads [named cuts and conditions](#hair), crown and side length,
@@ -325,13 +339,26 @@ fitter holds the stated measurements.
    volume target and checks the result after settling.
    `Shape.chest` reports the measured result in cm.
    Incompatible measurements can still miss their targets.
-3. Face (`Faces`) blends the ancestry group averages, adds the seeded
-   variation, and moves toward any of the twenty stated facial features.
-   The original 48 directions, random sequence and fitted anchors stay
-   fixed. The remaining 52 GNM face directions use a separate seeded stream
-   for up to 0.18 mm of normal relief away from the anchors, lips and eyes.
-   The final displacement of each globe moves its pivot with it, including
-   any changes from a fitted portrait.
+3. [Faces](../apps/web/src/figure/body/face.ts) draws one identity from
+   GNM Shape's conditional decoder using the person's stable seed. The bake
+   projects the head onto 100 Body face directions and retains the three eye
+   and 80 dental directions. It removes the group means before sampling so
+   the body adds them once. In the absence of a stated group the facial
+   prior mixes the four groups equally. This leaves the skin and hair
+   defaults alone.
+   Twenty measurements constrain all 100 face directions. If the card
+   leaves one open, its slider adds a shift along the measurement's
+   normalised direction before fitting the stated measurements. For a
+   matched portrait, the viewer applies shape edits once after registration.
+   Smooth local offsets refine the eyelids, nose tip, lips and ears.
+   The nose wings retain the fitted width. Two rings of neighbours at
+   radii of 5 and 11.5 mm sharpen the resting cheek, jaw and nasal planes
+   by at most 0.68 mm. The measurement anchors, lips, eye sockets and
+   inner lining stay fixed in this pass. Before animation, a signed area
+   check on the resting skin corrects near-folds along the jaw, eyelids
+   and lip corners in generated and reconstructed heads. Each eye pivot
+   follows the final displacement of its globe. Head volume changes are
+   excluded from the feedback that corrects the body's girths.
 4. Tissue estimates the unloaded shape that would settle into the standing
    scan under gravity. The engine adds the breast and gluteal contours,
    adjusts the inner wall and skin to keep the tissue cells open, then
@@ -539,22 +566,28 @@ and state changes.
 
 ### Local portrait fitting
 
-**Reconstruct face** in Figure reads the current full-size card PNG and
-downloads about 18 MB of models and runtime from Ephemera (`prediction.gnm`,
-`head.gnm`, and WebAssembly). Only a usable face triggers the 15 MB colour
-model (`parts.gnm`). No scan runs on opening the viewer. Check the crop,
-choose a person in a group, then use **Apply face**. A crop can belong to one
-person at a time. Applying saves the 100 neutral GNM Head v4 identity
-coefficients and chosen colour samples (~1 KB JSON) in the character's
-encrypted `figure_profiles` row so revisits, reloads, anatomy edits, resets,
-and refreshes keep the reconstructed face without re-running inference.
-Revisits load only the 1.8 MB `head.gnm` basis once per tab (cached in tab
-memory alongside `body.gnm` and the tab's build cache). **Remove match**
-clears the saved face and restores the card's figure. **Discard crops** clears
-the temporary crop thumbnails without removing saved faces, and `pagehide`
-drops temporary crop thumbnails automatically. Face reconstruction works in
-bare mode across all physiological states (**Relaxed / Cold / Semi /
-Aroused**). No portrait images leave the device or enter an inference API.
+**Reconstruct face** reads the full-size card PNG in a dedicated local worker.
+It downloads the detector, landmark model, head basis and WebAssembly runtime
+from Ephemera. Only a usable face triggers the 15 MB colour model
+(`parts.gnm`). Opening the viewer never starts a scan.
+
+Choose a person and check the crop. **Add a second photo** accepts a local
+PNG, JPEG or WebP up to 32 MB and 25 megapixels. A three-quarter view can help with
+depth. If the second picture contains multiple faces, pick the same person
+there too. The worker remeasures the selected crop from the same portrait
+version. It decodes one image at a time and releases the first before
+opening the second. **Use portrait only** drops the second view.
+
+**Apply face** saves 170 neutral identity coefficients and the chosen
+appearance measurements in the character's encrypted `figure_profiles` row.
+A two-view fit stores the digest of the original single-view coefficients
+so a group crop remains assigned to one person. Reloads and edits use the
+2.70 MB `head.gnm` basis, cached in tab memory. Changing a joint fit with
+the primary portrait alone replaces it with a single-view fit.
+**Remove match** returns to the generated face with any retained edits.
+**Discard crops** and `pagehide` clear temporary crops. The worker keeps the second photo,
+landmarks, camera and expression estimates off the network. All physiological
+states share the fit.
 
 1. [BlazeFace](../apps/web/src/figure/body/prediction/detect.ts) searches the whole picture and overlapping
    windows for small, off-centre heads. It ranks up to eight distinct
@@ -563,29 +596,45 @@ Aroused**). No portrait images leave the device or enter an inference API.
    landmark regressor (GLR) predicts 729 positions and their uncertainty
    on a 448 × 448 crop. Following [PhotoHuman](https://github.com/super3/photohuman/blob/fdcc34f76512f52f04f68a2f833ccf0905864f4a/docs/PHOTO.md),
    the worker refines the crop and checks mirrored and wider views. Disagreement
-   reduces a point's weight. The fit uses 383 facial surface points that
-   correspond to vertices on the shipped head. Faces below roughly 80 pixels
+   reduces a point's weight. The worker uses 383 central skin points for
+   quality checks, up to 151 additional surface points for the outline and
+   16 iris points for colour and scale. Faces below roughly 80 pixels
    across, strong profiles and unreliable detections are rejected.
-3. [The worker](../apps/web/src/figure/body/prediction/solve.ts) solves for
-   perspective, position, orientation and expression alongside the first 100
-   identity directions of GNM Head v4 using robust weighted least squares.
-   The [studio](../apps/web/src/figure/body/dense.ts) aligns the neutral result
-   to the standing body with one scale and translation. It moves the eyes
-   with their pivots, blends into the scalp and neck and caps displacement
-   at 8 mm. The camera, expression and raw observations stay in the worker.
-   This uses the GLR with a local mesh fitter. It does not ship the separate
-   GNM mesh regressor (GMR) or copy a photo onto the skin.
+3. [The fitter](../apps/web/src/figure/body/prediction/solve.ts) solves
+   for a shared neutral identity in all 170 Head face directions. Each
+   view has its own perspective, position, orientation and 48 expression
+   directions. A robust weighted least-squares fit first aligns the camera,
+   then releases the strongest identity modes and finally the full set.
+   The more oblique view carries less weight. When the cameras point
+   in nearly the same direction, the fitter discounts repeated evidence
+   so adding the same photo twice leaves the shape unchanged.
+   The [studio](../apps/web/src/figure/body/dense.ts) aligns the fitted head
+   to the body with one scale and translation. Manual shape offsets build
+   on that surface. The fit blends into the scalp and neck and caps
+   displacement at 8 mm. A smooth local limit keeps an outlier inside the
+   mouth from weakening the fit elsewhere. Both eyes use a common scale.
+   Hair and eyes follow the fitted head. Body measurements still come
+   from the character.
 4. [Colour sampling](../apps/web/src/figure/body/prediction/colour.ts) uses
-   Google's six-class Selfie Multiclass segmenter on a larger crop. Confident
-   cheek and forehead pixels inform the whole body's tone and undertone.
-   Hair samples drive root and tip colours. The cut, facial hair style and
-   body shape still come from the card. Existing skin edits, fantasy tints
-   and baldness take priority. Missing samples keep the corresponding card
-   values. Both colour choices are optional.
+   the six-class Selfie Multiclass segmenter on a larger crop. Confident
+   cheek and forehead pixels inform skin tone and undertone. Hair samples
+   drive root and tip colours. [Facial details](../apps/web/src/figure/body/prediction/appearance.ts)
+   use local contrast and chromaticity to reduce the effect of lighting.
+   When there is enough evidence, they describe iris colours, brow shape
+   and colour, hairline, lip pigment, cheek warmth, orbital shadow,
+   pore contrast, sheen, creases, freckles, a cheek mark and facial hair.
+   The brow fit follows the curve that places the hairs. Freckles retain
+   up to 16 positions, sizes and strengths on the cheeks and nose bridge.
+   With two views, the larger face supplies each available sample. The
+   smaller one fills gaps.
+   Manual locks, fantasy skin tints and baldness take priority. All three
+   matching options are independent. Unavailable samples leave the card
+   values in place.
 
-A single view cannot reveal hidden depth, separate all lighting from pigment
-or guarantee an exact likeness. Clear, evenly lit faces with both eyes visible
-work best. A close crop can improve framing but cannot restore lost detail.
+One view cannot reveal hidden depth. A second angle helps constrain shape
+but cannot recover obscured features or separate all lighting from pigment.
+Use clear, evenly lit pictures with both eyes visible. Enlarging a small
+crop cannot restore lost detail.
 
 #### Supplying landmarks directly
 
@@ -647,12 +696,14 @@ frame before subdivision.
   rolls onto its toes. The solver uses the fitted soles and leg lengths
   to place both ankles before it bends the knees. This keeps a change of
   support from jolting the torso and driving a false impact into the skin.
-- **Face.** The offline bake fits cheek and lip-corner lift, brow lift and
-  jaw opening to GNM expression directions. Existing motion drives these
-  actions and binocular gaze. Lids meet on each fitted head, with the same
-  movement applied to lashes and tear rims. Beard roots follow the skin.
-  The teeth, gums and tongue sit inside the fitted arch, where lip separation
-  controls illumination.
+- **Face.** The bake fits seven actions to GNM expression directions.
+  Idle and movement drive asymmetric smiles, independent brow lifts, jaw
+  opening, lip pursing and compression, nostril flare and cheek tension.
+  A seeded resting expression, gaze and pupil changes give each person
+  a distinct rhythm. Lids meet on each fitted head. Lashes and tear rims
+  follow them. Brow hairs lie along the fitted skin and beard roots follow
+  the same actions as the face. The teeth, gums and tongue sit inside
+  the fitted arch, where lip separation controls illumination.
 
 - **88-joint hybrid DQS-LBS + swing-twist + correctives.** The
   [GNM Body release](https://google.github.io/GNM/body/index.html) supplies
@@ -687,8 +738,9 @@ frame before subdivision.
   Deep overhangs have broad cells whose volume ratio changes slowly
   with displacement. Recovery scales its reference length with unloaded
   tissue depth. Each live correction can move a node by up to 3.5 mm,
-  or 5 mm when repairing an inverted cell. The solver checks the
-  neighbouring cells before accepting a correction.
+  or 5 mm when repairing an inverted cell. Only nodes next to a reversed
+  cell get extra passes to resolve a fold against the floor and the inner
+  wall. The solver checks neighbouring cells before accepting a correction.
   Each layer damps velocity relative to its own moving attachment.
   The shoulder attachment tapers to zero before the mobile breast and arm.
   Its springs act in two half steps around the elastic solve.
@@ -832,7 +884,9 @@ gives it.
    arch over the ear and a nape, a whorl at the crown, and a part that bends
    on its way back to it. Roots are planted by area. They thin out over the
    last millimetres and stand closer around the whorl, where hair turns away
-   on all sides. The skin shader reads the same line to tint the scalp.
+   on all sides. The portrait fit or **Hairline height** adjustment shifts the
+   front and temples within the cut. The skin shader reads the same line
+   as the roots to tint the scalp.
 2. **About 1,500 guides** grow from an even scatter of those roots
    (`body/groom.ts`). Long hair leaves the skin the way it is combed, rides on
    the hair already below it, and gives in to gravity where the skull turns
@@ -960,8 +1014,12 @@ are linear data. The person's seed places the detail before shaping or motion.
   (`face.avif`). The bake measures distance along both chart axes to set
   slope strength. The pore maps soften over eyelids and give way to lip
   furrows. `face-age.avif` adds broken folds around the eyes, brow, cheeks
-  and mouth. Age and expression control their depth. Forehead shading
-  follows the same seeded bends as the mesh.
+  and mouth. Age, expression and the individual's crease strength control
+  their depth. Forehead shading follows the same seeded bends as the mesh.
+  A [256 × 256 layer](../apps/web/src/figure/render/complexion.ts) per
+  person adds local pigment, warmth, oil and relief from the recipe and
+  optional measurements. These marks follow the resting surface through
+  movement. No photograph is used as a texture.
 - **Light.** The renderer carries height gradients into the posed tangent
   plane. The fitted muscle relief and local fat depth control the width and
   strength of highlights, the visibility of veins and the shade between
@@ -971,7 +1029,9 @@ are linear data. The person's seed places the detail before shaping or motion.
   highlight filtering adapt techniques from humanLab to the GNM mesh.
 
 The separate areola and intimate maps use their own local coordinates.
-Each iris has its own texture orientation and a reflection of the sun.
+Each iris has its own texture orientation. The cornea reflects the sun,
+the window and the cooler ceiling above the warm floor. The moving lids
+shade the reflection.
 The eye shader traces a ray through a spherical surface to the recessed
 iris using a [reduced eye model](https://opg.optica.org/ao/abstract.cfm?uri=AO-46-26-6595).
 
@@ -1087,7 +1147,9 @@ most of the work is in not shading what nobody sees:
 The page's current theme colours (`render/tone.ts`) tint the room finishes
 and the backdrop beyond the cutaway. The camera faces the row from the
 front and can tilt, pan and zoom. People stay side by side at true relative
-heights, with space for a sideways stride even in profile.
+heights, with space for a sideways stride even in profile. The solo Face
+view frames the fitted chin, crown and ears once, then follows the live
+head without zooming as the person moves.
 
 ## Where it runs
 
@@ -1095,7 +1157,7 @@ All simulation and rendering run in the browser tab. Meshes, hair buffers
 and textures stay there. The encrypted library stores only the compact
 [profile](#from-words-to-numbers).
 
-Opening a figure loads three.js, the simulation engine, the 9.03 MB
+Opening a figure loads three.js, the simulation engine, the 10.10 MB
 `assets/body.gnm` model and 3.13 MB of AVIF surface textures through
 `loader.ts`. `app/preload.ts` never prefetches them.
 
@@ -1170,24 +1232,20 @@ pair of synthetic characters in Chromium.
   before using any of these estimates.
 - The source scans come mostly from North American and European adults, and
   the face model defines four base groups; other ancestries blend those four.
-- Tattoos, scars, piercings, glasses, horns, tails, and custom outfits are not
-  drawn. In bare mode, sculpted five-toe forefeet replace the scan mesh's
-  smooth toe caps.
+- The face can show a scar and a beauty mark. The viewer omits body scars,
+  tattoos, piercings, glasses, horns, tails and custom outfits. In bare mode,
+  sculpted five-toe forefeet replace the scan mesh's smooth toe caps.
 - The extraction model can read cards in any language. The local fallback
   recognises numeric measurements but uses English vocabulary for descriptions.
 
 ## Rebuilding the data
 
-To rebuild `head.gnm`, `prediction.gnm`, and `parts.gnm` from the repository
-root, run `bun scripts/figure/prediction.ts` after building or checking out
-`body.gnm`.
-The script checks SHA-256 digests of the pinned ONNX models, weights, point
-data and licence files. It checks every selected landmark against the body
-mesh within 10 micrometres and maps 10,891 shared vertices of the quantised
-Head template within 14 micrometres. It stores identity displacements in
-2 micrometre steps and tapers their influence over 22 mm at the boundary
-of the shared surface. Normal builds use the
-checked-in files and need no model downloads.
+The normal build uses the checked-in assets. To rebuild the prediction
+assets, keep the same `facial.npz` used for the body. The packer checks
+SHA-256 digests of the pinned networks, weights, point data and notices.
+It verifies the selected landmarks against the body within 10 micrometres.
+The bake maps 10,891 shared vertices between Head and Body. The identity
+field uses 2 micrometre steps and fades over 22 mm at its boundary.
 
 `apps/web/src/figure/assets/body.gnm` is derived from GNM Body and GNM Head
 (Apache-2.0; see `apps/web/src/figure/assets/NOTICE`). Rebuilding requires a
@@ -1200,8 +1258,9 @@ export GNM_CACHE_DIR="${GNM_CACHE_DIR:-.gnm}"
 uv run --no-project scripts/figure/pack.py "$GNM" raw.npz
 blender -b --factory-startup -P scripts/figure/openness.py -- raw.npz openness.npy
 uv run --no-project scripts/figure/pack.py "$GNM" raw.npz openness.npy
-uv run --no-project scripts/figure/facial.py "$GNM_CACHE_DIR" "$GNM/gnm/shape/data/landmarks/head_sparse_68.txt" facial.npz
+uv run --no-project scripts/figure/facial.py "$GNM_CACHE_DIR" "$GNM/gnm/shape/data/landmarks/head_sparse_68.txt" "$GNM/gnm/shape/data/semantic_sampler/identity_decoder_model.npz" facial.npz
 bun scripts/figure/pack.ts raw.npz facial.npz apps/web/src/figure/assets/body.gnm
+bun scripts/figure/prediction.ts facial.npz
 ```
 
 `body/packing.ts` quantizes shape directions to 2 or 4 micrometre steps and
@@ -1213,7 +1272,8 @@ nearby triangle with a compatible surface normal.
 
 For a face-only rebuild, run `facial.py` against the cached models, then
 pass the existing `body.gnm` in place of `raw.npz` to preserve the original
-body arrays, rig, eyelid basis and simulation cage.
+body arrays, rig, eyelid basis and simulation cage. Rebuild the prediction
+assets from the same data.
 
 Rebuild the seven skin maps from the shipped `body.gnm` with `avifenc` on
 the path. The script encodes full-range 4:4:4 data with identity matrix

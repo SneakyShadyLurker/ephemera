@@ -63,7 +63,7 @@ export function* readHeadBasis(file: ModelFile): Work<HeadBasis> {
   return { local, seam, step, identity, directions };
 }
 
-/** Reconstructs the neutral head displacement field from the 100 persisted identity coefficients. */
+/** Reconstructs the neutral head displacement field from the 170 persisted identity coefficients. */
 export function synthesizeHead(basis: HeadBasis, coefficients: readonly number[]): DensePortrait {
   if (
     coefficients.length !== basis.identity ||

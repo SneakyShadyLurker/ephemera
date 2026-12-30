@@ -480,7 +480,7 @@ export const TIE_WORDS: Words<HairTie> = [
 const more = (words: string, step: number) =>
   [new RegExp(`\\b(?:${words})\\b`, "i"), step] as const;
 /** By the noun a clause is about: what its adjectives do to which measures. */
-export const FACE_WORDS: readonly {
+const MEASURES: readonly {
   noun: RegExp;
   traits: readonly { trait: FaceTrait; words: Words<number> }[];
 }[] = [
@@ -490,7 +490,7 @@ export const FACE_WORDS: readonly {
       {
         trait: "noseWidth",
         words: [
-          more("wide|broad|flat|large|big|bulbous", 1.8),
+          more("wide|broad|flat|large|big", 1.8),
           more("narrow|slim|thin|small|petite|button|delicate|straight|aquiline|dainty|fine", -1.3),
         ],
       },
@@ -523,8 +523,11 @@ export const FACE_WORDS: readonly {
       {
         trait: "lips",
         words: [
-          more("full|plump|thick|pouty|lush|big|voluptuous|pillowy", 1.8),
-          more("thin|narrow|small", -1.7),
+          more(
+            "(?:full|plump|thick|pouty|lush|big|voluptuous|pillowy)(?! (?:upper|lower) lip)",
+            1.8,
+          ),
+          more("(?:thin|narrow|small)(?! (?:upper|lower) lip)", -1.7),
         ],
       },
       {
@@ -562,7 +565,7 @@ export const FACE_WORDS: readonly {
         trait: "chinWidth",
         words: [
           more("pointed|narrow|small|delicate|sharp", -1.7),
-          more("wide|square|strong|broad|cleft", 1.4),
+          more("wide|square|strong|broad", 1.4),
         ],
       },
       {
@@ -604,7 +607,7 @@ export const FACE_WORDS: readonly {
     ],
   },
   {
-    noun: /\bbrow(?:s|[- ]?ridge)?\b/i,
+    noun: /\b(?:brow[- ]?ridge|heavy brow)\b/i,
     traits: [
       {
         trait: "browRidge",
@@ -653,14 +656,14 @@ export const FACE_WORDS: readonly {
         trait: "eyeSize",
         words: [
           more("large|big|wide(?![- ]set)|round|doe", 1.7),
-          more("small|narrow(?![- ]set)|hooded|heavy-lidded|deep-set|sleepy", -1.4),
+          more("small|narrow(?![- ]set)|sleepy", -1.4),
         ],
       },
       {
         trait: "eyeTilt",
         words: [
-          more("almond(?:-shaped)?|upturned|cat-?like|slanted|fox|feline", 1.4),
           more("downturned|droopy|sad", -1.6),
+          more("almond(?:-shaped)?|upturned|cat-?like|slanted|fox|feline", 1.4),
         ],
       },
       {
@@ -677,6 +680,160 @@ export const FACE_WORDS: readonly {
           more("prominent|protruding|shallow", -1.4),
         ],
       },
+    ],
+  },
+];
+
+function detail(trait: FaceTrait, high: string, low?: string, strength = 1.45) {
+  return {
+    trait,
+    words: low ? [more(high, strength), more(low, -strength)] : [more(high, strength)],
+  };
+}
+
+/** The local reader and the appearance-block reader share the same descriptors. */
+export const FACE_WORDS: typeof MEASURES = [
+  ...MEASURES,
+  {
+    noun: /\b(?:skull|head)\b/i,
+    traits: [
+      detail("skullWidth", "wide|broad", "narrow"),
+      detail("skullDepth", "long|deep", "short|flat"),
+    ],
+  },
+  {
+    noun: /\bforehead\b/i,
+    traits: [detail("foreheadSlope", "sloping|receding|slanted", "vertical|straight")],
+  },
+  { noun: /\btemples?\b/i, traits: [detail("hollowTemples", "sunken|hollow", "full|round")] },
+  {
+    noun: /\bmid[- ]?face\b/i,
+    traits: [detail("midfaceLength", "long|elongated", "short|compact")],
+  },
+  {
+    noun: /\b(?:eyes?|(?:eye|mono)?lids?)\b/i,
+    traits: [
+      detail("hooding", "hooded|heavy[- ]?lidded|overhanging", "unhooded|exposed"),
+      detail("eyeWidth", "wide(?![- ]?set)|elongated", "narrow(?![- ]?set)|short"),
+      detail("almond", "almond(?:[- ]shaped)?|feline|cat[- ]?like", "round|doe"),
+      detail("innerFold", "epicanthic|monolids?|single[- ]lidded"),
+      detail("lidCrease", "high crease|double[- ]?lidded", "low crease|monolids?"),
+      detail("lowerLid", "baggy|puffy|bags", "taut"),
+      detail("underEye", "dark circles|shadows|sunken"),
+      detail("lidBalance", "higher left|drooping right", "higher right|drooping left"),
+    ],
+  },
+  {
+    noun: /\b(?:eye)?lashes\b/i,
+    traits: [detail("lashLength", "long|sweeping|lush", "short|sparse")],
+  },
+  {
+    noun: /\b(?:eye)?brows?\b/i,
+    traits: [
+      detail("browThickness", "thick|bushy|broad|heavy", "thin|fine|pencil[- ]thin"),
+      detail("browDensity", "dense|bushy|full|dark|bold", "sparse|wispy|faint"),
+      detail("browArch", "arched|angular|curved|sweeping", "straight|flat"),
+      detail("browHeight", "high|raised", "low|lowered"),
+      detail("browGap", "wide[- ]set|far apart", "close[- ]set|joined|meeting"),
+      detail("browTail", "upswept|upturned", "downturned|drooping"),
+      detail("browBalance", "raised left|higher left", "raised right|higher right"),
+    ],
+  },
+  {
+    noun: /\b(?:nose|nasal|nostrils?)\b/i,
+    traits: [
+      detail("noseBend", "crooked|broken|bent|leftward|deviated", "rightward"),
+      detail("noseCurve", "convex|aquiline|hooked|roman|hump", "concave|scooped|ski[- ]slope"),
+      detail("noseProjection", "projecting|prominent|protruding", "flat|recessed"),
+      detail("noseRoot", "deep root|deep nasal root", "shallow root"),
+      detail(
+        "tipWidth",
+        "bulbous|round[- ]tipped|broad tip|fleshy",
+        "pointed|pinched|sharp|sharp[- ]tipped",
+      ),
+      detail("nostrilTilt", "upturned|flared", "downturned|drooping"),
+      detail("wingThickness", "flared|fleshy|thick", "pinched|thin"),
+    ],
+  },
+  {
+    noun: /\b(?:cheeks?|cheekbones?|dimples?)\b/i,
+    traits: [
+      detail("malarHeight", "high|raised", "low"),
+      detail("malarDepth", "projecting|prominent|sharp", "flat|shallow"),
+      detail("dimples", "dimples?|dimpled"),
+      detail("flush", "rosy|flushed|ruddy", "pale|ashen"),
+    ],
+  },
+  {
+    noun: /\b(?:lips?|mouth|smile|cupid['’]s bow)\b/i,
+    traits: [
+      detail("lipProjection", "pouty|pouting|protruding", "recessed|inverted"),
+      detail("upperLip", "full upper|plump upper|thick upper", "thin upper|narrow upper"),
+      detail("lowerLip", "full lower|plump lower|thick lower", "thin lower|narrow lower"),
+      detail("cupidsBow", "cupid['’]s bow|heart[- ]shaped|bow[- ]shaped", "flat|straight"),
+      detail("mouthCorners", "upturned|smiling|cheerful", "downturned|frowning|sad"),
+      detail("smileBalance", "wry|crooked|asymmetric|lopsided|left smirk", "right smirk"),
+      detail("lipColour", "red|rose|rosy|pink|crimson|dark", "pale|light|colourless"),
+      detail("lipContrast", "two[- ]tone|darker upper|dark upper", "evenly pigmented"),
+    ],
+  },
+  {
+    noun: /\bphiltrum\b/i,
+    traits: [
+      detail("philtrumLength", "long", "short"),
+      detail("philtrumDepth", "deep|pronounced", "shallow|flat"),
+    ],
+  },
+  {
+    noun: /\b(?:teeth|incisors?)\b/i,
+    traits: [
+      detail("toothSize", "big|large|long", "small|short"),
+      detail("toothGap", "gap|gapped|spaced"),
+    ],
+  },
+  {
+    noun: /\b(?:face|features|jaw(?:line)?)\b/i,
+    traits: [
+      detail("definition", "defined|chiseled|chiselled|sharp|angular|sculpted", "soft|round"),
+    ],
+  },
+  {
+    noun: /\bjaw(?:line)?\b/i,
+    traits: [
+      detail("jawAngle", "angular|square|sharp", "sloping|round"),
+      detail("ramus", "tall|long", "short"),
+    ],
+  },
+  {
+    noun: /\bchin\b/i,
+    traits: [
+      detail("chinCleft", "cleft|dimpled|split"),
+      detail("chinHeight", "long|tall", "short|small"),
+    ],
+  },
+  {
+    noun: /\bears?\b/i,
+    traits: [
+      detail("earHeight", "large|long|tall", "small|tiny"),
+      detail("earProjection", "prominent|sticking out|protruding", "flat|close"),
+      detail("earTilt", "tilted|slanted", "upright"),
+    ],
+  },
+  {
+    noun: /\b(?:ear)?lobes?\b/i,
+    traits: [
+      detail("earlobe", "large|long|pendulous", "small|short"),
+      detail("lobeAttachment", "attached|fused", "free|detached"),
+    ],
+  },
+  { noun: /\bhairline\b/i, traits: [detail("hairline", "receding|high", "low")] },
+  {
+    noun: /\b(?:face|cheeks?|skin|forehead)\b/i,
+    traits: [
+      detail("lines", "wrinkled|lined|weathered|creased", "smooth|unlined"),
+      detail("blemishes", "acne|blemishes|blemished|pimples", "clear|unblemished"),
+      detail("skinGrain", "rough|coarse|large pores|prominent pores", "silky|smooth|poreless"),
+      detail("sheen", "oily|glossy|dewy|shiny", "dry|matte"),
     ],
   },
 ];
