@@ -59,8 +59,9 @@ eye movements, breathing and soft-tissue dynamics. In local development builds
 (`import.meta.env.DEV`), a **Bare / Clothed** switch is also available to
 toggle plain training shorts, socks, and (for female or unspecified body types
 with a bust) a sports top (`render/garment.ts`) while keeping the same
-animation and pose; live production builds always render bare and do not
-expose the clothing switch.
+animation and pose. The matte **Clay** view, a tool for judging the sculpture
+while working on it, is there too. Production builds always render the figure
+bare in its own skin and offer neither control.
 
 ## From words to numbers
 
@@ -1014,8 +1015,9 @@ Switching **State** updates the relief buffers in place. **Clothed** adds
 knit training clothes and 2×2 ribbed cotton crew socks with elastic bands
 and flatlock seams.
 
-**Clay** uses the same fit and motion with a matte blue-grey finish and
-soft fill light. It skips skin textures, skin scattering and pubic strands.
+**Clay**, a development-only view, uses the same fit and motion with a matte
+blue-grey finish and soft fill light. It skips skin textures, skin scattering
+and pubic strands.
 The camera can tilt lower and magnify up to 3× without crossing the floor
 or body. A view preset resets magnification.
 
@@ -1223,7 +1225,8 @@ Once the scalp is fitted, it compiles the selected hairstyle's materials and
 compute passes with the same directional light before drawing the first frame.
 Only small shadow shaders are left to the frames. A new material belongs
 among the stand-ins or the fitted meshes. `e2e/figure-studio.spec.ts` fails
-if a frame has to compile a large shader itself.
+if a frame has to compile a large shader itself. It drives the production
+build, so Clay's shaders are not covered.
 
 Only the on-demand portrait worker runs WebAssembly. The page passes it
 the image and model bytes and terminates it on completion, cancellation or

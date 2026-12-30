@@ -10,7 +10,7 @@ import {
 } from "@ephemera/core";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Face } from "./body/prediction/types.ts";
 import { FigurePlate } from "./FigurePlate.tsx";
 import { applyPortraitFace, canMatch, type Match, type Sitter, toPortraitFace } from "./match.ts";
@@ -240,8 +240,10 @@ describe("portrait face matching and persistence helpers", () => {
   });
 });
 
-describe("FigurePlate bare default and development-only clothing toggle", () => {
-  it("hides Bare/Clothed in live mode and keeps State controls available for matched faces", () => {
+describe("FigurePlate bare default and development-only controls", () => {
+  it("leaves Clothing and Clay out of production and keeps State available for matched faces", () => {
+    onTestFinished(() => void vi.unstubAllEnvs());
+    vi.stubEnv("DEV", false);
     const matched = applyScanMatch(sitter(), match);
     const unverified = { ...matched, spec: { ...matched.spec, statedAdult: false } };
     expect(
@@ -259,7 +261,6 @@ describe("FigurePlate bare default and development-only clothing toggle", () => 
       createElement(FigurePlate, {
         sitters: [matched],
         reading: false,
-        allowClothed: false,
         onAvailable: () => {},
         label: "Figure of Mara",
         onBuilt: () => {},
@@ -267,15 +268,17 @@ describe("FigurePlate bare default and development-only clothing toggle", () => 
     );
     expect(liveHtml).not.toContain('aria-label="Clothing"');
     expect(liveHtml).not.toContain(">Clothed<");
+    expect(liveHtml).not.toContain(">Clay<");
+    expect(liveHtml).toContain(">Path tracing<");
     expect(liveHtml).toContain('aria-label="State"');
     expect(liveHtml).toContain(">Relaxed<");
     expect(liveHtml).toContain(">Aroused<");
 
+    vi.stubEnv("DEV", true);
     const devHtml = renderToStaticMarkup(
       createElement(FigurePlate, {
         sitters: [matched],
         reading: false,
-        allowClothed: true,
         onAvailable: () => {},
         label: "Figure of Mara",
         onBuilt: () => {},
@@ -284,6 +287,7 @@ describe("FigurePlate bare default and development-only clothing toggle", () => 
     expect(devHtml).toContain('aria-label="Clothing"');
     expect(devHtml).toContain(">Bare<");
     expect(devHtml).toContain(">Clothed<");
+    expect(devHtml).toContain(">Clay<");
     // Development mode still defaults to Bare so State controls remain visible.
     expect(devHtml).toContain('aria-label="State"');
   });

@@ -367,14 +367,8 @@ Choose **Turn**, **Walk**, or **Bend**
 to change the movement. **Path tracing** starts on and adds indirect light
 while the figure moves. Switch it off to reduce GPU load.
 
-Turn on **Clay** to inspect the figure in one matte colour. Clay hides
-pubic hair and shows a more detailed vulva. Tilt lower to see beneath
-folds or keep zooming at the closest distance for up to 3× magnification.
-Switching back restores the usual skin and grooming.
-
 In **Adjust anatomy**, **Nipple shape** offers ten profiles and **Vulva shape**
-offers eight profiles for figures with a vulva. **Apply** saves the shape. Clay
-only changes the current view.
+offers eight profiles for figures with a vulva. **Apply** saves the shape.
 You can also change the [hairstyle and hair condition](FIGURE.md#hair).
 Choose **From card** to restore either hair setting independently.
 
@@ -384,10 +378,10 @@ A shift of zero keeps that shape. Choose **Reset** next to a feature to
 let it follow the face again. Choose **Apply** to save.
 
 Figures open bare, including cards with portraits or reconstructed faces, and
-offer **Relaxed / Cold / Semi / Aroused** live physiological states. (A
-development-only **Bare / Clothed** switch is available in local dev builds
-and omitted from live deployments.) The face can carry a scar and a beauty
-mark. Body scars and tattoos are omitted.
+offer **Relaxed / Cold / Semi / Aroused** live physiological states. (Local
+development builds add two tools that production builds leave out: a
+**Bare / Clothed** switch and a matte **Clay** view.) The face can carry a
+scar and a beauty mark. Body scars and tattoos are omitted.
 
 With a complete, eligible cast sheet, Figure saves each person's measurements,
 individual variation and edits in your encrypted library. It uses the card
