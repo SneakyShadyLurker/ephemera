@@ -58,7 +58,7 @@ export class Darkroom {
   private target: THREE.RenderTarget | null = null;
   private across: THREE.RenderTarget | null = null;
   private light: THREE.RenderTarget | null = null;
-  private readonly transport: Transport;
+  readonly transport: Transport;
   readonly tracing: Uniform<number>;
   /** Linear radiance and signed view depth, alternating read and write targets. */
   private sums: THREE.RenderTarget[] = [];
@@ -386,10 +386,8 @@ export class Darkroom {
     transport.sample.value.set(...spread(sample, 2));
     transport.advanced.value = Number(advanced);
     transport.history.value = Math.min(sample / (sample + 1), this.tracing.value ? 0.94 : 0.88);
-    if (this.tracing.value) {
-      transport.scene.reset();
-      for (const figure of figures) figure.addTo(transport.scene);
-    }
+    transport.scene.reset();
+    for (const figure of figures) figure.addTo(transport.scene);
     this.projection.value = this.height / (2 * Math.tan((camera.fov * Math.PI) / 360));
     this.near.value = camera.near;
     this.far.value = camera.far;

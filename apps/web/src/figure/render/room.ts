@@ -1,19 +1,17 @@
 import * as THREE from "three/webgpu";
 import type { Work } from "../body/work.ts";
-import { CASTERS } from "./figure.ts";
+import { HEIGHT, ROOM_YAW, WALL, WINDOW } from "./daylight.ts";
 import { Footprints, finishes, SWATCH } from "./finishes.ts";
 import { library, listening, walnut, writing } from "./furniture.ts";
 import { Joinery } from "./joinery.ts";
-import { StudioLighting } from "./light.ts";
+import { RoomLighting } from "./light.ts";
 import { MOTION, motionOutput, type N, tsl } from "./nodes.ts";
-import { ROOM_YAW, SUN, sunlight } from "./sunlight.ts";
+import type { RayScene } from "./rays.ts";
+import { SET, type Stage, Sunlight } from "./sunlight.ts";
 import { marks } from "./visible.ts";
 
 const { attribute, float, mix, output, positionWorld, smoothstep, texture, uniform, vec3, vec4 } =
   tsl;
-const WALL = 3.35;
-const HEIGHT = 4.82;
-const WINDOW = 5.94;
 const PARQUET = -0.006;
 const halfPi = Math.PI / 2;
 const plaster = 0x84978d;
@@ -207,7 +205,7 @@ function finish(map: THREE.Texture, centre: N, { floor: ground, extensions: shel
     ? edge.greaterThan(WALL + 0.001).select(surface.mul(0.12), output.rgb)
     : output.rgb;
   nodes.outputNode = vec4(mix(lit.mul(falloff), vec3(0.009, 0.007, 0.006), fade), 1);
-  material.setupLightingModel = () => new StudioLighting(null, false) as never;
+  material.setupLightingModel = () => new RoomLighting() as never;
   material.mrtNode = ground ? motionOutput(vec3(0), "floor") : roomOutput();
   marks(material);
   return material;
@@ -228,15 +226,19 @@ export class Room {
   private map?: THREE.CanvasTexture<OffscreenCanvas>;
   private readonly footprints = new Footprints(2 * WALL + 2);
   private readonly sides: { wall: THREE.Mesh; furniture?: THREE.Mesh }[] = [];
-  private readonly span = uniform(9);
   private readonly extensions = uniform(1);
-  readonly light: THREE.DirectionalLight;
+  private readonly sunlight: Sunlight;
   private readonly local = new THREE.Vector3();
 
-  constructor(scene: THREE.Scene, sample: N) {
+  constructor(scene: THREE.Scene, sample: N, people: RayScene) {
     this.set.rotation.y = ROOM_YAW;
-    this.light = sunlight(sample, this.span, CASTERS);
+    this.sunlight = new Sunlight(sample);
+    this.light.userData.people = people;
     scene.add(this.set, this.light, this.light.target);
+  }
+
+  get light(): THREE.DirectionalLight {
+    return this.sunlight.light;
   }
 
   *furnish(centre: N): Work<void> {
@@ -248,7 +250,7 @@ export class Room {
       const mesh = new THREE.Mesh(b.geometry(), shared);
       mesh.receiveShadow = true;
       mesh.castShadow = shared !== ground;
-      if (mesh.castShadow) mesh.layers.enable(CASTERS);
+      if (mesh.castShadow) mesh.layers.enable(SET);
       mesh.frustumCulled = false;
       this.set.add(mesh);
       return mesh;
@@ -301,24 +303,13 @@ export class Room {
   }
 
   /** Room dimensions and the sun's frustum change only with the cast, never with zoom. */
-  arrange(half: number): void {
+  arrange(half: number, people: readonly Stage[]): void {
     const scale = Math.max(1, (half + 0.52) / 1.82);
     this.set.scale.setScalar(scale);
     // Let the walls recede from a wider row without resizing a single chair.
     for (const { furniture } of this.sides) furniture?.scale.setScalar(1 / scale);
     this.footprints.arrange(scale);
-    const { light } = this;
-    const span = 9.25 * scale;
-    this.span.value = span;
-    light.target.position.set(0, (HEIGHT * scale) / 2, 0);
-    light.position.copy(light.target.position).addScaledVector(SUN, span);
-    const projection = light.shadow.camera;
-    projection.left = projection.bottom = -span / 2;
-    projection.right = projection.top = span / 2;
-    projection.near = 0.1;
-    projection.far = 2 * span + projection.near;
-    projection.updateProjectionMatrix();
-    light.shadow.needsUpdate = true;
+    this.sunlight.arrange(scale, HEIGHT, people);
   }
 
   frame(camera: THREE.PerspectiveCamera): void {
@@ -347,6 +338,6 @@ export class Room {
     for (const material of materials) material.dispose();
     this.map?.dispose();
     this.footprints.map.dispose();
-    this.light.dispose();
+    this.sunlight.dispose();
   }
 }

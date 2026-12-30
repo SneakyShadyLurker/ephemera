@@ -13,9 +13,9 @@ import { paced } from "../body/work.ts";
 import { MOTION_HZ } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { backdrop, Darkroom } from "./darkroom.ts";
+import { skyTexture } from "./daylight.ts";
 import { DynamicTopology } from "./dynamics.ts";
 import { type Build, buildFigure, Figure } from "./figure.ts";
-import { skyTexture } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { clearRayIntervals, NEAR, Orbit, type Pose, type View } from "./orbit.ts";
 import { Room } from "./room.ts";
@@ -23,6 +23,7 @@ import { spread } from "./samples.ts";
 import { LARGEST } from "./sieve.ts";
 import { FaceAtlas, loadScans, type Scans, uploadScans, wanted } from "./skin.ts";
 import { releaseHairBufferPool } from "./strands.ts";
+import { stageOf } from "./sunlight.ts";
 import { Weave, type WeaveTopology } from "./surface.ts";
 import { backdropAt } from "./tone.ts";
 import { canCount } from "./visible.ts";
@@ -180,7 +181,7 @@ export class Studio {
     this.darkroom = new Darkroom(renderer, counting, floor);
     this.scene.environment = map;
     (this.scene as unknown as Record<string, N>).backgroundNode = backdrop(this.centre, this.edge);
-    this.room = new Room(this.scene, this.lightSample);
+    this.room = new Room(this.scene, this.lightSample, this.darkroom.transport.scene);
     this.orbit = new Orbit(this.camera, canvas, () => this.wake(false), this.life.signal);
     this.orbit.clearance = (view, direction, floor) => this.viewClearance(view, direction, floor);
     const size = new ResizeObserver(() => this.wake(false));
@@ -294,8 +295,8 @@ export class Studio {
     // If the calculation fails before the scans arrive, cancel the other branch too.
     const pending = new AbortController();
     const alive = AbortSignal.any([signal, this.life.signal, pending.signal]);
-    // Whoever comes later finds the shaders of the first.
-    const first = cached === undefined && this.figures.size === 0;
+    // Whoever comes later finds the shaders of the first. A kept body brings none to a new device.
+    const first = this.figures.size === 0;
     let figure = null as Figure | null;
     const describe = async () => {
       const scans = await wanted(this.scans, alive);
@@ -437,7 +438,12 @@ export class Studio {
       x += 2 * halves[i]! + ROOM;
     });
     this.orbit.reach = Math.max(0.4, this.half);
-    this.room.arrange(this.orbit.reach);
+    this.room.arrange(
+      this.orbit.reach,
+      row.map(({ group, rowHalf, shape }) =>
+        stageOf(group.position.x, rowHalf, shape.height / 100),
+      ),
+    );
     if (anew) this.look(this.pose, false);
     else if (this.orbit.framed) this.frameView(false);
     else {

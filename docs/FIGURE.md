@@ -955,12 +955,24 @@ parts of the furniture onto a separate floor occlusion map
 (`render/finishes.ts`). Neither needs an asset request.
 
 One directional light shines through the window. It stays fixed as the
-camera moves. The window frame, furniture, hair and bodies share one
-orthographic shadow map (`render/sunlight.ts`). The distance to the blocker
-controls the softness of the shadow edge (PCSS). The centre depth also
-estimates how far light travels through thin skin, where blue attenuates
-faster than red. A smooth environment map approximates light reflected
-from the plaster and textiles. The lamps are unlit.
+camera moves. It has two orthographic shadow maps (`render/sunlight.ts`).
+One holds the people alone and is fitted to the row, with room for a squat
+and raised hands (`stageOf`). What reaches further casts no shadow, so check
+a new clip against it. One person gets about 0.8 mm a texel, and a wider row
+shares the same seven million texels. The other holds the room, which never
+moves, so it is drawn once for each cast. Every surface reads both. Nobody
+appears in the coarse map, which would draw stripes on skin and cloth.
+The distance to the blocker controls the softness of the shadow edge (PCSS).
+Skin follows its own slope between samples, so that a tilted surface does not
+shade itself. The depth of a point behind the first surface also estimates
+how far light travels through thin skin, where blue attenuates faster than red.
+
+`render/daylight.ts` computes what a chest-high eye sees of the unfurnished
+room: the bright window, the plaster and textiles, and the sunlit part of the
+far wall. This environment map gives the diffuse fill and the reflections.
+It knows nothing of the people, so skin and cloth subtract what the limb
+ellipsoids of `render/rays.ts` hide of the window, by an analytic cone test
+without noise. The lamps are unlit.
 
 ### How a frame is drawn
 
@@ -1027,8 +1039,8 @@ most of the work is in not shading what nobody sees:
 - **Nothing for nothing.** Buffers that only shaders write are made by the
   graphics chip itself (`render/blank.ts`), and not filled with zeros from the
   page.
-- **Frame pacing.** The renderer queues at most two frames and reuses the shadow
-  map until the pose or scene changes. It suspends drawing when the tab is
+- **Frame pacing.** The renderer queues at most two frames and reuses the people's
+  shadow map until the pose or scene changes. It suspends drawing when the tab is
   hidden or the canvas has zero width.
 
 The page's current theme colours (`render/tone.ts`) tint the room finishes
@@ -1054,7 +1066,8 @@ remains available while loading or if decoding fails.
 
 The decoded model, static Catmull-Clark `WeaveTopology`, packed scans
 and a small LRU of built figures stay in tab memory until `pagehide`.
-Reopening a cached fit skips subdivision and simulation setup. Figures
+Reopening a cached fit skips subdivision and simulation setup, but the new
+device compiles its shaders again. Figures
 with live chat changes bypass the LRU. The studio releases the GPU device
 when you leave the page and the figure's buffers when another takes its place.
 Device and model load side by side. The scans follow the model, while the

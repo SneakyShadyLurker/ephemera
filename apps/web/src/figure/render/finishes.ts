@@ -204,6 +204,8 @@ export function* finishes(): Work<THREE.CanvasTexture<OffscreenCanvas>> {
  * the sun move independently of the diffuse occlusion under feet and seats. */
 export class Footprints {
   private readonly sheet = new OffscreenCanvas(512, 512);
+  /** Made with the sheet: a canvas without a context cannot be copied to the graphics chip. */
+  private readonly brush = this.sheet.getContext("2d")!;
   private readonly marks: { bounds: THREE.Box3; wall: THREE.Vector3 }[] = [];
   private scale = 0;
   readonly map = new THREE.CanvasTexture(this.sheet);
@@ -224,7 +226,7 @@ export class Footprints {
   arrange(scale: number): void {
     if (scale === this.scale) return;
     this.scale = scale;
-    const c = this.sheet.getContext("2d")!;
+    const c = this.brush;
     c.resetTransform();
     c.fillStyle = "white";
     c.fillRect(0, 0, this.sheet.width, this.sheet.height);

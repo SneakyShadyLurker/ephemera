@@ -18,6 +18,7 @@ import { garment } from "./garment.ts";
 import { StudioLighting } from "./light.ts";
 import { motionOutput, type N, tangentBasis, tsl, type Uniform } from "./nodes.ts";
 import { OFF_NAIL } from "./paint.ts";
+import { facet } from "./sunlight.ts";
 import { areolaPlane, lowerBreastFold, personal, type Relief } from "./surface.ts";
 import type { AttachedKind, AttachedSite, Site } from "./visible.ts";
 
@@ -630,6 +631,7 @@ function settle(
     // derivatives here so the shader evaluates them across whole pixel quads.
     for (const derivative of site.derivatives ?? []) derivative.toStack();
     const colour = paint().toVar();
+    facet.assign(transformNormalToView(site.normal));
     settled.root.assign(sqrt(colour.max(0.0004)));
     return vec4(colour, 1);
   })();

@@ -1,8 +1,8 @@
 import * as THREE from "three/webgpu";
+import { SUN, SUNLIGHT } from "./daylight.ts";
 import { MOTION, type N, tangentBasis, tsl } from "./nodes.ts";
 import { RayScene } from "./rays.ts";
 import { baseMelanin, kitBase, skinColour } from "./skin.ts";
-import { SUN, SUNLIGHT } from "./sunlight.ts";
 
 const {
   abs,
@@ -107,7 +107,10 @@ export class Transport {
     const to = vec3(SUN);
     Loop(2, () => {
       const { distance, normal, material } = this.scene.intersect(point, ray, 1.5);
-      If(distance.greaterThanEqual(1.5), () => Break());
+      // A branch that hands a node back would write it a second time.
+      If(distance.greaterThanEqual(1.5), () => {
+        Break();
+      });
       point.addAssign(ray.mul(distance).add(normal.mul(0.002)));
       const skin = skinColour(baseMelanin(material.max(0)), float(0.39), float(0));
       weight.mulAssign(
@@ -162,7 +165,9 @@ export class Transport {
             const distance = s.mul(s).mul(length).toVar();
             const clip = this.clip.mul(vec4(origin.add(ray.mul(distance)), 1)).toVar();
             const q = project(clip).toVar();
-            If(inside(q).equal(false).or(clip.w.lessThanEqual(0)), () => Break());
+            If(inside(q).equal(false).or(clip.w.lessThanEqual(0)), () => {
+              Break();
+            });
             const dz = clip.w.sub(viewDepth(q)).toVar();
             If(dz.greaterThan(0.0006).and(dz.lessThan(distance.mul(0.32).add(0.003))), () => {
               const role = at(film.motion, q).w;

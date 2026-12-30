@@ -5,7 +5,7 @@ import type { DynamicRigData } from "../sim/dynamic.ts";
 import { type N, tsl } from "./nodes.ts";
 import type { Look } from "./skin.ts";
 
-const { float, If, Loop, uniform, uniformArray, vec3 } = tsl;
+const { float, If, Loop, smoothstep, uniform, uniformArray, vec3 } = tsl;
 
 /** Only secondary rays use these ellipsoids. The primary hit always comes from the full mesh. */
 const LIMBS = [
@@ -20,10 +20,11 @@ const LIMBS = [
 ] as const;
 const VOLUMES = LIMBS.length + 2;
 
-/** Two vec4s per volume. For local p the shell is p.p - (p.axis)^2 = radius^2. */
+/** Three vec4s per volume. For local p the shell is p.p - (p.axis)^2 = radius^2.
+ * The third holds the way the volume lies and how far its core reaches. */
 export class RayScene {
   private readonly data = Array.from(
-    { length: 2 * VOLUMES * CAST_LIMITS.sheetEntries },
+    { length: 3 * VOLUMES * CAST_LIMITS.sheetEntries },
     () => new THREE.Vector4(),
   );
   private readonly shapes = uniformArray(this.data);
@@ -48,11 +49,13 @@ export class RayScene {
     const ellipsoid = (from: string, to: string, r: number, material: number) => {
       a.fromArray(joints, 3 * names.indexOf(from));
       b.fromArray(joints, 3 * names.indexOf(to));
-      const i = 2 * count.value++;
+      const i = 3 * count.value++;
       data[i]!.set(x + (a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2, r);
       b.sub(a);
       const half = Math.max(r, b.length() / 2 + r * 0.68);
-      b.normalize().multiplyScalar(Math.sqrt(1 - (r / half) ** 2));
+      b.normalize();
+      data[i + 2]!.set(b.x, b.y, b.z, half - r);
+      b.multiplyScalar(Math.sqrt(1 - (r / half) ** 2));
       data[i + 1]!.set(b.x, b.y, b.z, material);
     };
     for (const [from, to, part] of LIMBS) {
@@ -67,6 +70,41 @@ export class RayScene {
     ellipsoid("head", "head", 0.086, tone);
   }
 
+  /**
+   * How much of a cone around `towards`, `half` radians wide each way, the
+   * people leave open: smooth, and without a sample's noise. A point's own
+   * limb lies behind the way `n` its skin faces, which already tells its share.
+   */
+  open(point: N, n: N, towards: N, half: N): N {
+    const seen = float(1).toVar();
+    const wide = half.toVar();
+    Loop({ start: 0, end: this.count, type: "int", condition: "<" }, ({ i }: { i: N }) => {
+      const centre = this.shapes.element(i.mul(3)).toVar();
+      const core = this.shapes.element(i.mul(3).add(2)).toVar();
+      const p = centre.xyz.sub(point).toVar();
+      const ahead = p.dot(towards).toVar();
+      // Nothing behind the point stands before the source.
+      If(ahead.add(core.w).add(centre.w).greaterThan(0), () => {
+        // The place on the limb's axis nearest to the line of sight.
+        const a = core.xyz.dot(towards).toVar();
+        const s = a
+          .mul(ahead)
+          .sub(p.dot(core.xyz))
+          .div(a.mul(a).oneMinus().max(0.02))
+          .clamp(core.w.negate(), core.w);
+        const to = p.add(core.xyz.mul(s)).toVar();
+        const away = to.length().max(1e-4).toVar();
+        const off = tsl.acos(to.dot(towards).div(away).clamp(-1, 1));
+        const size = tsl.asin(centre.w.div(away).min(0.98)).toVar();
+        const cover = smoothstep(wide.add(size), wide.sub(size).abs(), off)
+          .mul(size.div(wide).min(1))
+          .mul(smoothstep(-0.25, 0.25, to.dot(n).div(away)));
+        seen.mulAssign(cover.oneMinus());
+      });
+    });
+    return seen;
+  }
+
   /** Analytic nearest positive entry, with a plane for the studio floor. */
   intersect(origin: N, ray: N, limit: number): { distance: N; normal: N; material: N } {
     const distance = float(limit).toVar();
@@ -77,8 +115,8 @@ export class RayScene {
       distance.assign(floor);
     });
     Loop({ start: 0, end: this.count, type: "int", condition: "<" }, ({ i }: { i: N }) => {
-      const centre = this.shapes.element(i.mul(2)).toVar();
-      const axis = this.shapes.element(i.mul(2).add(1)).toVar();
+      const centre = this.shapes.element(i.mul(3)).toVar();
+      const axis = this.shapes.element(i.mul(3).add(1)).toVar();
       const p = origin.sub(centre.xyz).toVar();
       const s = p.dot(axis.xyz).toVar();
       const t = ray.dot(axis.xyz).toVar();

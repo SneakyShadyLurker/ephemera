@@ -1045,6 +1045,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       group: { position: { x: 0 } },
       half: 0.2,
       rowHalf,
+      shape: { height: 170 },
       sync() {},
       stand(x: number, mark: number) {
         this.group.position.x = x;
