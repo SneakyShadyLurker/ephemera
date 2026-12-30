@@ -16,6 +16,8 @@ import {
   type HairCondition,
   type HairStyle,
   isFaceShift,
+  NIPPLE_SHAPES,
+  type NippleShape,
   VULVA_SHAPES,
   type VulvaShape,
 } from "@ephemera/core";
@@ -44,6 +46,7 @@ interface Draft extends Record<FaceTrait, number | null> {
   belly: number;
   breast: number;
   breastShape: BreastShape;
+  nippleShape: NippleShape;
   buttShape: ButtShape;
   vulvaShape: VulvaShape;
   skinTone: number;
@@ -83,6 +86,19 @@ const BUTT_LABELS: Record<ButtShape, string> = {
   flat: "Flat",
 };
 
+const NIPPLE_LABELS: Record<NippleShape, string> = {
+  classic: "Classic",
+  petite: "Petite / Button",
+  puffy: "Puffy",
+  prominent: "Prominent",
+  broad: "Broad",
+  conical: "Conical",
+  flat: "Flat",
+  inverted: "Inverted",
+  bumpy: "Bumpy",
+  saucer: "Wide areola",
+};
+
 const VULVA_LABELS: Record<VulvaShape, string> = {
   closed: "Closed",
   tulip: "Tulip",
@@ -119,6 +135,7 @@ export function draftFromSpec(spec: FigureSpec, overrides?: FigureUserOverrides)
     belly: Number(spec.proportions.belly.toFixed(1)),
     breast: spec.breast,
     breastShape: spec.intimate.breasts.shape,
+    nippleShape: spec.intimate.nipples.shape,
     buttShape: spec.intimate.butt.shape,
     vulvaShape: spec.intimate.vulva.shape,
     skinTone: Number(spec.skin.tone.toFixed(2)),
@@ -173,6 +190,7 @@ export function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides |
   }
   const intPatch: NonNullable<FigureUserOverrides["intimate"]> = {};
   if (next.breastShape !== base.breastShape) intPatch.breastShape = next.breastShape;
+  if (next.nippleShape !== base.nippleShape) intPatch.nippleShape = next.nippleShape;
   if (next.buttShape !== base.buttShape) intPatch.buttShape = next.buttShape;
   if (next.vulvaShape !== base.vulvaShape) intPatch.vulvaShape = next.vulvaShape;
   if (Object.keys(intPatch).length) patch.intimate = intPatch;
@@ -460,6 +478,7 @@ export function FigureEditor({
   const [pendingFields, setPendingFields] = useState<ReadonlySet<keyof Draft> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const breastLabelId = useId();
+  const nippleLabelId = useId();
   const buttLabelId = useId();
   const vulvaLabelId = useId();
   const pubicLabelId = useId();
@@ -707,6 +726,27 @@ export function FigureEditor({
                   {BREAST_SHAPES.map((shape) => (
                     <SelectItem key={shape} value={shape}>
                       {BREAST_LABELS[shape]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="col-span-2 grid gap-1">
+              <span id={nippleLabelId} className={COMPACT_LABEL}>
+                Nipple shape
+              </span>
+              <Select
+                value={draft.nippleShape}
+                items={NIPPLE_LABELS}
+                onValueChange={(value) => {
+                  if (value !== null) edit("nippleShape", value);
+                }}
+              >
+                <SelectTrigger aria-labelledby={nippleLabelId} placeholder="Shape" />
+                <SelectContent label="Nipple shape">
+                  {NIPPLE_SHAPES.map((shape) => (
+                    <SelectItem key={shape} value={shape}>
+                      {NIPPLE_LABELS[shape]}
                     </SelectItem>
                   ))}
                 </SelectContent>

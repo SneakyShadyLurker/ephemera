@@ -21,6 +21,8 @@ import {
   breastShapePreset,
   buttShapePreset,
   DEFAULT_BUTT,
+  DEFAULT_NIPPLE_EXTRAS,
+  nippleShapePreset,
   vulvaShapeAsymmetry,
   vulvaShapePreset,
 } from "./intimate.ts";
@@ -33,6 +35,7 @@ import {
   figureExtractInstructionsV1,
   figureExtractInstructionsV2,
   figureExtractInstructionsV3,
+  figureExtractInstructionsV4,
 } from "./prompt.ts";
 import {
   deniesFreckles,
@@ -57,6 +60,7 @@ import {
   type FigureIntimate,
   type FigureProportions,
   type FigureSpec,
+  NIPPLE_SHAPES,
   type Rgb,
   VULVA_SHAPES,
 } from "./spec.ts";
@@ -244,8 +248,12 @@ export function figureSource(
     (storedHash !== undefined &&
       (storedHash ===
         sha256Hex(
-          figureAppearanceInput(entries, tags, appearance, figureExtractInstructionsV3()),
+          figureAppearanceInput(entries, tags, appearance, figureExtractInstructionsV4()),
         ) ||
+        storedHash ===
+          sha256Hex(
+            figureAppearanceInput(entries, tags, appearance, figureExtractInstructionsV3()),
+          ) ||
         storedHash === figureAppearanceHashV2(entries, tags)));
   // Only older prompts could have clipped the saved measurements. Promoting a
   // current extraction to the block-aware digest must leave its numbers alone.
@@ -343,13 +351,19 @@ const intimateSchema = z.strictObject({
   }),
   butt: buttIntimateSchema.default(() => ({ ...DEFAULT_BUTT })),
   nipples: z.strictObject({
-    areolaScale: finite(0.62, 1.62),
-    papillaScale: finite(0.65, 1.65),
-    papillaWidth: finite(0.72, 1.45),
-    shape: z.enum(["classic", "puffy", "prominent", "flat", "inverted"]),
+    areolaScale: finite(0.55, 1.75),
+    papillaScale: finite(0.55, 1.75),
+    papillaWidth: finite(0.65, 1.55),
+    shape: z.enum(NIPPLE_SHAPES),
     pigmentShift: finite(-1, 1),
     roseShift: finite(-0.5, 1),
-    montgomery: finite(0.15, 1),
+    montgomery: finite(0.1, 1),
+    puffiness: finite(0, 1).default(DEFAULT_NIPPLE_EXTRAS.puffiness),
+    borderSoftness: finite(0.1, 1).default(DEFAULT_NIPPLE_EXTRAS.borderSoftness),
+    firmness: finite(0.1, 1).default(DEFAULT_NIPPLE_EXTRAS.firmness),
+    asymmetry: finite(-0.35, 0.35).default(DEFAULT_NIPPLE_EXTRAS.asymmetry),
+    texture: finite(0.15, 1).default(DEFAULT_NIPPLE_EXTRAS.texture),
+    inversion: finite(0, 1).default(DEFAULT_NIPPLE_EXTRAS.inversion),
   }),
   penis: z.strictObject({
     flaccidLength: finite(6, 13.5),
@@ -488,7 +502,7 @@ export const figureUserOverridesSchema = z.strictObject({
       breastShape: z.enum(BREAST_SHAPES).exactOptional(),
       breastPtosis: finite(0.08, 1.0).exactOptional(),
       buttShape: z.enum(BUTT_SHAPES).exactOptional(),
-      nippleShape: z.enum(["classic", "puffy", "prominent", "flat", "inverted"]).exactOptional(),
+      nippleShape: z.enum(NIPPLE_SHAPES).exactOptional(),
       vulvaShape: z.enum(VULVA_SHAPES).exactOptional(),
       penisErectLength: finite(11, 24).exactOptional(),
       penisErectGirth: finite(10, 16.5).exactOptional(),
@@ -597,9 +611,9 @@ export const figureSubjectProfileSchema = z.strictObject({
 });
 export type FigureSubjectProfile = z.infer<typeof figureSubjectProfileSchema>;
 
-/** Local edits and profile rebinding must not certify a missing face reading. */
+/** Local edits and profile rebinding must not certify a missing face or nipple reading. */
 export function hasFigureExtraction({ extracted }: FigureSubjectProfile): boolean {
-  return extracted !== undefined && !extracted.facePending;
+  return extracted !== undefined && !extracted.facePending && !extracted.nipplesPending;
 }
 
 /** Persisted per-character anatomical profile row. */
@@ -740,13 +754,19 @@ const extractedIntimateSchema = z.strictObject({
     .exactOptional(),
   nipples: z
     .strictObject({
-      shape: z.enum(["classic", "puffy", "prominent", "flat", "inverted"]).exactOptional(),
-      areolaScale: finite(0.62, 1.62).exactOptional(),
-      papillaScale: finite(0.65, 1.65).exactOptional(),
-      papillaWidth: finite(0.72, 1.45).exactOptional(),
+      shape: z.enum(NIPPLE_SHAPES).exactOptional(),
+      areolaScale: finite(0.55, 1.75).exactOptional(),
+      papillaScale: finite(0.55, 1.75).exactOptional(),
+      papillaWidth: finite(0.65, 1.55).exactOptional(),
       pigmentShift: finite(-1, 1).exactOptional(),
       roseShift: finite(-0.5, 1).exactOptional(),
-      montgomery: finite(0.15, 1).exactOptional(),
+      montgomery: finite(0.1, 1).exactOptional(),
+      puffiness: finite(0, 1).exactOptional(),
+      borderSoftness: finite(0.1, 1).exactOptional(),
+      firmness: finite(0.1, 1).exactOptional(),
+      asymmetry: finite(-0.35, 0.35).exactOptional(),
+      texture: finite(0.15, 1).exactOptional(),
+      inversion: finite(0, 1).exactOptional(),
     })
     .exactOptional(),
   penis: z
@@ -795,6 +815,8 @@ export const figureExtractSubjectSchema = z.strictObject({
   ageSource: z.string().length(64).exactOptional(),
   /** Upgrade marker on an existing body reading. Never supplied by the model. */
   facePending: z.literal(true).exactOptional(),
+  /** Upgrade marker on a pre-v5 reading so the 10-shape nipple pass runs once on visit. */
+  nipplesPending: z.literal(true).exactOptional(),
   heightCm: finite(FIGURE_RANGE.height[0], FIGURE_RANGE.height[1]).exactOptional(),
   weightKg: finite(25, 240).exactOptional(),
   bmi: finite(FIGURE_RANGE.bmi[0], FIGURE_RANGE.bmi[1]).exactOptional(),
@@ -979,19 +1001,19 @@ export function clampFigureExtractAnswer(value: unknown): unknown {
             : undefined,
           nipples: isRecord(intRaw.nipples)
             ? cleanObj({
-                shape: clampEnum(intRaw.nipples.shape, [
-                  "classic",
-                  "puffy",
-                  "prominent",
-                  "flat",
-                  "inverted",
-                ]),
-                areolaScale: clampNum(intRaw.nipples.areolaScale, 0.62, 1.62),
-                papillaScale: clampNum(intRaw.nipples.papillaScale, 0.65, 1.65),
-                papillaWidth: clampNum(intRaw.nipples.papillaWidth, 0.72, 1.45),
+                shape: clampEnum(intRaw.nipples.shape, NIPPLE_SHAPES),
+                areolaScale: clampNum(intRaw.nipples.areolaScale, 0.55, 1.75),
+                papillaScale: clampNum(intRaw.nipples.papillaScale, 0.55, 1.75),
+                papillaWidth: clampNum(intRaw.nipples.papillaWidth, 0.65, 1.55),
                 pigmentShift: clampNum(intRaw.nipples.pigmentShift, -1, 1),
                 roseShift: clampNum(intRaw.nipples.roseShift, -0.5, 1),
-                montgomery: clampNum(intRaw.nipples.montgomery, 0.15, 1),
+                montgomery: clampNum(intRaw.nipples.montgomery, 0.1, 1),
+                puffiness: clampNum(intRaw.nipples.puffiness, 0, 1),
+                borderSoftness: clampNum(intRaw.nipples.borderSoftness, 0.1, 1),
+                firmness: clampNum(intRaw.nipples.firmness, 0.1, 1),
+                asymmetry: clampNum(intRaw.nipples.asymmetry, -0.35, 0.35),
+                texture: clampNum(intRaw.nipples.texture, 0.15, 1),
+                inversion: clampNum(intRaw.nipples.inversion, 0, 1),
               })
             : undefined,
           penis: isRecord(intRaw.penis)
@@ -1250,6 +1272,7 @@ export function applyUserOverrides(
   overrides: FigureUserOverrides | undefined,
   seed = 0,
   portrait = false,
+  extractedNipples?: NonNullable<FigureExtractSubject["intimate"]>["nipples"],
 ): { spec: FigureSpecData; facts: FigureFact[] } {
   if (overrides === undefined) return { spec, facts: [...facts] };
   const nextFacts = facts.map((f) => ({ ...f }));
@@ -1317,6 +1340,36 @@ export function applyUserOverrides(
           shape: nextVulvaShape,
         }
       : spec.intimate.vulva;
+  const nextNippleShape = overrides.intimate?.nippleShape;
+  const nippleBase = (() => {
+    if (nextNippleShape === undefined || nextNippleShape === spec.intimate.nipples.shape) {
+      return spec.intimate.nipples;
+    }
+    const nextNipplePreset = nippleShapePreset(nextNippleShape);
+    const preservedExtractedNipples =
+      extractedNipples === undefined
+        ? undefined
+        : {
+            ...extractedNipples,
+            ...(nextNippleShape !== "inverted"
+              ? { inversion: 0 }
+              : extractedNipples.inversion === undefined || extractedNipples.inversion <= 0.05
+                ? {
+                    inversion:
+                      spec.intimate.nipples.inversion > 0.05
+                        ? spec.intimate.nipples.inversion
+                        : nextNipplePreset.inversion,
+                  }
+                : {}),
+          };
+    return {
+      ...spec.intimate.nipples,
+      ...nextNipplePreset,
+      // Retain explicitly extracted nipple dimensions and traits when only nippleShape is overridden.
+      ...(preservedExtractedNipples ?? {}),
+      shape: nextNippleShape,
+    };
+  })();
   const intimate: FigureIntimate = {
     ...spec.intimate,
     ...(overrides.intimate?.anatomy === undefined ? {} : { anatomy: overrides.intimate.anatomy }),
@@ -1327,12 +1380,7 @@ export function applyUserOverrides(
         : { ptosis: overrides.intimate.breastPtosis }),
     },
     butt: buttBase,
-    nipples: {
-      ...spec.intimate.nipples,
-      ...(overrides.intimate?.nippleShape === undefined
-        ? {}
-        : { shape: overrides.intimate.nippleShape }),
-    },
+    nipples: nippleBase,
     penis: {
       ...spec.intimate.penis,
       ...(overrides.intimate?.penisErectLength === undefined
@@ -1613,11 +1661,44 @@ export function resolveFigureSubject(input: {
             asymmetry: vulvaShapeAsymmetry(extractedVulvaShape, seed),
           }
         : spec.intimate.vulva;
+    const lockedNippleShape = effectiveOverrides?.intimate?.nippleShape;
+    const extractedNippleShape =
+      extracted.intimate?.nipples?.shape ??
+      ((extracted.intimate?.nipples?.inversion ?? 0) > 0.05 ? "inverted" : undefined);
+    const effectiveNippleShape =
+      lockedNippleShape ?? extractedNippleShape ?? spec.intimate.nipples.shape;
+    const nipplePresetBase =
+      lockedNippleShape === undefined &&
+      extractedNippleShape !== undefined &&
+      extractedNippleShape !== spec.intimate.nipples.shape
+        ? {
+            ...spec.intimate.nipples,
+            ...nippleShapePreset(extractedNippleShape),
+          }
+        : spec.intimate.nipples;
+    const extractedNipplesOverlay =
+      extracted.intimate?.nipples === undefined
+        ? undefined
+        : {
+            ...extracted.intimate.nipples,
+            shape: effectiveNippleShape,
+            ...(effectiveNippleShape !== "inverted"
+              ? { inversion: 0 }
+              : extracted.intimate.nipples.inversion === undefined ||
+                  extracted.intimate.nipples.inversion <= 0.05
+                ? {
+                    inversion:
+                      nipplePresetBase.inversion > 0.05
+                        ? nipplePresetBase.inversion
+                        : nippleShapePreset("inverted").inversion,
+                  }
+                : {}),
+          };
     const intimate: FigureIntimate = {
       anatomy: extracted.intimate?.anatomy ?? spec.intimate.anatomy,
       breasts: { ...breastPresetBase, ...breastDetails },
       butt: { ...buttPresetBase, ...extracted.intimate?.butt },
-      nipples: { ...spec.intimate.nipples, ...extracted.intimate?.nipples },
+      nipples: { ...nipplePresetBase, ...(extractedNipplesOverlay ?? {}) },
       penis: {
         ...spec.intimate.penis,
         ...extracted.intimate?.penis,
@@ -1659,6 +1740,7 @@ export function resolveFigureSubject(input: {
     effectiveOverrides,
     seed,
     !!effectivePortraitFace,
+    extracted?.intimate?.nipples,
   );
 
   return {

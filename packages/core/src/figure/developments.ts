@@ -5,7 +5,7 @@ import type { CastAnchor, CastSheetEntry } from "../cast/register.ts";
 import { readMemoryCastLine } from "../memory/cast.ts";
 import type { MemoryNotebook } from "../memory/memory.ts";
 import { boundWeightForHeight } from "./anthropometry.ts";
-import { appearanceCues } from "./appearance.ts";
+import { appearanceCues, isNippleAppearanceNoun } from "./appearance.ts";
 import {
   beforePhysicalChange,
   DEFAULT_IMPLANT_ML,
@@ -163,7 +163,7 @@ function readChange(
           measures.bustGirth === null
             ? bustInWords(
                 appearanceCues(destination)
-                  .filter(({ field }) => field === "breasts")
+                  .filter(({ field, noun }) => field === "breasts" && !isNippleAppearanceNoun(noun))
                   .map(({ phrase }) => phrase)
                   .join(", "),
               )

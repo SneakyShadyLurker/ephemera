@@ -9,7 +9,7 @@ import type { HairCondition, HairStyle } from "./hair.ts";
  */
 
 /** Bump for a new fit. Retain the source reading, seed, portrait and edits when rebuilding. */
-export const FIGURE_PROFILE_VERSION = 4;
+export const FIGURE_PROFILE_VERSION = 5;
 
 /** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
 export const FIGURE_APPEARANCE_FIELDS = [
@@ -117,7 +117,19 @@ export type FigurePubic = "natural" | "trimmed" | "none";
 export const FIGURE_STATES = ["relaxed", "cold", "semi", "aroused"] as const;
 export type FigureState = (typeof FIGURE_STATES)[number];
 
-export type NippleShape = "classic" | "puffy" | "prominent" | "flat" | "inverted";
+export const NIPPLE_SHAPES = [
+  "classic",
+  "petite",
+  "puffy",
+  "prominent",
+  "broad",
+  "conical",
+  "flat",
+  "inverted",
+  "bumpy",
+  "saucer",
+] as const;
+export type NippleShape = (typeof NIPPLE_SHAPES)[number];
 export type ForeskinKind = "intact" | "partial" | "circumcised";
 export type LabiaMinoraKind = "tucked" | "flush" | "prominent";
 
@@ -213,19 +225,31 @@ export interface FigureIntimate {
     dimples: number;
   };
   nipples: {
-    /** Areola diameter multiplier relative to typical for bust/sex (0.62 small to 1.62 broad). */
+    /** Areola diameter multiplier relative to typical for bust/sex (0.55 petite to 1.75 expansive saucer). */
     areolaScale: number;
-    /** Papilla projection scale (0.65 petite to 1.65 prominent/long). */
+    /** Papilla projection scale (0.55 low/petite to 1.75 long/prominent). */
     papillaScale: number;
-    /** Papilla diameter scale (0.72 slender to 1.45 broad). */
+    /** Papilla diameter scale (0.65 slender/button to 1.55 broad/bulbous). */
     papillaWidth: number;
     shape: NippleShape;
     /** Melanin shift relative to phenotype baseline (-1 pale/pink to +1 deep dark brown). */
     pigmentShift: number;
     /** Vascular rose warmth shift (-0.5 brown/earthy to +1 rosy/pink/berry). */
     roseShift: number;
-    /** Prominence of Montgomery's tubercles (0.15 subtle to 1.0 pronounced). */
+    /** Prominence of Montgomery's tubercles (0.10 smooth to 1.0 abundant/raised). */
     montgomery: number;
+    /** Subareolar dome cushion puffiness at rest (0.0 flat planar to 1.0 full puffy dome). */
+    puffiness: number;
+    /** Areola edge transition softness (0.10 crisp tidy rim to 1.0 softly feathered mottled halo). */
+    borderSoftness: number;
+    /** Resting smooth-muscle turgor & tissue firmness for physics (0.10 very soft supple to 1.0 firm resilient). */
+    firmness: number;
+    /** Natural bilateral size/shape asymmetry (-0.35 anatomical right fuller to +0.35 anatomical left fuller). */
+    asymmetry: number;
+    /** Epidermal lobulation, areolar rugae, and micro-pebbling depth (0.15 sleek to 1.0 richly textured). */
+    texture: number;
+    /** Retraction depth grade for inverted/retractile nipples (0.0 everted, 0.4 Grade I, 0.72 Grade II, 0.95 Grade III). */
+    inversion: number;
   };
   penis: {
     /** Flaccid shaft length in centimetres (6.0 to 13.5). */

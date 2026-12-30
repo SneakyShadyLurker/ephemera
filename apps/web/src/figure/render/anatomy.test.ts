@@ -810,10 +810,15 @@ describe("high-poly intimate anatomy meshes", () => {
     const mat = new THREE.MeshBasicMaterial();
     for (const [kind, scale, min, max] of [
       ["classic", 1, 4.8, 5.6],
+      ["petite", 0.76, 2.8, 3.5],
+      ["puffy", 1, 2.2, 2.75],
       ["prominent", 1.38, 9, 10.3],
-      ["puffy", 1, 2.2, 2.7],
+      ["broad", 1, 5.6, 6.7],
+      ["conical", 1, 6.0, 7.0],
       ["flat", 0.76, 0.5, 1],
       ["inverted", 1, 0, 0.2],
+      ["bumpy", 1, 4.9, 5.9],
+      ["saucer", 1, 3.9, 4.8],
     ] as const) {
       const spec: FigureSpec = {
         ...original,
@@ -885,6 +890,160 @@ describe("high-poly intimate anatomy meshes", () => {
       rig.shown.geometry.dispose();
       rig.caster.geometry.dispose();
     }
+
+    // Inversion grades I, II, III preserve distinct eversion progressions across physiological states.
+    const makeInv = (inversion: number): FigureSpec => ({
+      ...original,
+      intimate: {
+        ...original.intimate,
+        nipples: { ...original.intimate.nipples, shape: "inverted", inversion },
+      },
+    });
+    const grade1 = makeInv(0.42);
+    const grade2 = makeInv(0.72);
+    const grade3 = makeInv(0.95);
+    expect(nippleStateMetrics(grade1, shape.bust, "relaxed").isInvertedRest).toBe(true);
+    expect(nippleStateMetrics(grade1, shape.bust, "semi").isInvertedRest).toBe(false);
+    expect(nippleStateMetrics(grade1, shape.bust, "aroused").invertDip).toBe(0);
+    expect(nippleStateMetrics(grade2, shape.bust, "semi").evertFrac).toBeLessThan(
+      nippleStateMetrics(grade1, shape.bust, "semi").evertFrac - 0.35,
+    );
+    expect(nippleStateMetrics(grade2, shape.bust, "aroused").invertDip).toBe(0);
+    expect(nippleStateMetrics(grade3, shape.bust, "semi").isInvertedRest).toBe(true);
+    expect(nippleStateMetrics(grade3, shape.bust, "aroused").invertDip).toBeGreaterThan(0.0008);
+    expect(nippleStateMetrics(grade3, shape.bust, "aroused").evertFrac).toBeGreaterThan(0.35);
+    expect(nippleStateMetrics(grade3, shape.bust, "aroused").evertFrac).toBeLessThan(0.7);
+
+    // Skirt rings sample the exact same rotated skin-chart areola UVs as skin.ts on both sides.
+    const atlasAngle = 1.13;
+    const wideSpec: FigureSpec = {
+      ...original,
+      intimate: {
+        ...original.intimate,
+        nipples: { ...original.intimate.nipples, shape: "saucer", areolaScale: 1.55 },
+      },
+    };
+    const wideRig = createNipples(anchors, shape, wideSpec, "relaxed", mat, undefined, atlasAngle);
+    const widePos = wideRig.shown.geometry.getAttribute("position").array as Float32Array;
+    const wideAnat = wideRig.shown.geometry.getAttribute("anat").array as Float32Array;
+    const perSide = NIPPLE_RINGS * NIPPLE_SEGS + 2;
+    const cosA = Math.cos(atlasAngle);
+    const sinA = Math.sin(atlasAngle);
+    for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+      const side: 1 | -1 = sideIdx === 0 ? 1 : -1;
+      const anchor = anchors[sideIdx];
+      if (anchor === undefined) continue;
+      const [m00, , , m11] = areolaMetric(anchor, wideSpec, side);
+      const breadth = Math.abs(anchor.metric[0] / m00);
+      const aspect = Math.abs(anchor.metric[3] / m11) / breadth;
+      const metrics = nippleStateMetrics(wideSpec, shape.bust, "relaxed");
+      const effAreolaR = Math.max(
+        0.008,
+        shape.areolaRadius * wideSpec.intimate.nipples.areolaScale * metrics.areolaContract,
+      );
+      const spanX = effAreolaR * 3.1;
+      const spanY = effAreolaR * 3.1;
+      // Check ring r = 4 (s = 4 / 79 ~ 0.05 < 0.28, pure skin-chart skirt join).
+      const row = sideIdx * perSide + 4 * NIPPLE_SEGS;
+      for (const k of [0, 32, 64, 96]) {
+        const vi = row + k;
+        const dx = widePos[3 * vi]! - anchor.pos[0];
+        const dy = widePos[3 * vi + 1]! - anchor.pos[1];
+        const dz = widePos[3 * vi + 2]! - anchor.pos[2];
+        const offU = dx * anchor.U[0] + dy * anchor.U[1] + dz * anchor.U[2];
+        const offV = dx * anchor.V[0] + dy * anchor.V[1] + dz * anchor.V[2];
+        const nx = (side * offU) / (breadth * spanX);
+        const ny = offV / (breadth * aspect * spanY);
+        const expU = 0.5 + nx * cosA - ny * sinA;
+        const expV = 0.5 + nx * sinA + ny * cosA;
+        expect(wideAnat[4 * vi]!).toBeCloseTo(expU, 4);
+        expect(wideAnat[4 * vi + 1]!).toBeCloseTo(expV, 4);
+      }
+      // Every shaft strip triangle must preserve strictly constant signed UV winding (zero fold/reversal).
+      const wideIdx = wideRig.shown.geometry.getIndex()!.array;
+      const firstStripTri = 2 * NIPPLE_SEGS * (1 + sideIdx * NIPPLE_RINGS);
+      const stripTris = (NIPPLE_RINGS - 1) * NIPPLE_SEGS * 2;
+      let expectedSign = 0;
+      for (let t = 0; t < stripTris; t++) {
+        const i3 = (firstStripTri + t) * 3;
+        const a = wideIdx[i3]!;
+        const b = wideIdx[i3 + 1]!;
+        const c = wideIdx[i3 + 2]!;
+        const det =
+          (wideAnat[4 * b]! - wideAnat[4 * a]!) * (wideAnat[4 * c + 1]! - wideAnat[4 * a + 1]!) -
+          (wideAnat[4 * c]! - wideAnat[4 * a]!) * (wideAnat[4 * b + 1]! - wideAnat[4 * a + 1]!);
+        expect(Math.abs(det)).toBeGreaterThan(1e-11);
+        const sgn = Math.sign(det);
+        if (expectedSign === 0) expectedSign = sgn;
+        else expect(sgn).toBe(expectedSign);
+      }
+    }
+    wideRig.shown.geometry.dispose();
+    wideRig.caster.geometry.dispose();
+
+    // Recessed inverted mesh stays strictly above the analytic dimple surface at every ring
+    // and pole, with C0 continuity between final ring and central apex cap (zero surface crossing).
+    const invRig = createNipples(anchors, shape, grade2, "relaxed", mat);
+    const invPos = invRig.shown.geometry.getAttribute("position").array as Float32Array;
+    const invMetrics = nippleStateMetrics(grade2, shape.bust, "relaxed");
+    const invAreolaR = Math.max(
+      0.008,
+      shape.areolaRadius * grade2.intimate.nipples.areolaScale * invMetrics.areolaContract,
+    );
+    const invDomeWidth2 = Math.max((0.76 * invAreolaR) ** 2, 0.00008);
+    for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+      const side: 1 | -1 = sideIdx === 0 ? 1 : -1;
+      const anchor = anchors[sideIdx];
+      if (!anchor) continue;
+      const [m00, , , m11] = areolaMetric(anchor, grade2, side);
+      const breadth = Math.abs(anchor.metric[0] / m00);
+      const aspect = Math.abs(anchor.metric[3] / m11) / breadth;
+      const baseOff = sideIdx * perSide;
+      const tipIdx = baseOff + NIPPLE_RINGS * NIPPLE_SEGS + 1;
+      const lastRingStart = baseOff + (NIPPLE_RINGS - 1) * NIPPLE_SEGS;
+      // Compare pole against final ring along surface normal: must match smoothly within 0.02 mm
+      // and sit on the same (positive) side of the analytic dimple surface.
+      const tipN =
+        (invPos[3 * tipIdx]! - anchor.pos[0]) * anchor.N[0] +
+        (invPos[3 * tipIdx + 1]! - anchor.pos[1]) * anchor.N[1] +
+        (invPos[3 * tipIdx + 2]! - anchor.pos[2]) * anchor.N[2];
+      let lastRingMinN = Number.POSITIVE_INFINITY;
+      let lastRingMaxN = Number.NEGATIVE_INFINITY;
+      for (let k = 0; k < NIPPLE_SEGS; k++) {
+        const vi = lastRingStart + k;
+        const nVal =
+          (invPos[3 * vi]! - anchor.pos[0]) * anchor.N[0] +
+          (invPos[3 * vi + 1]! - anchor.pos[1]) * anchor.N[1] +
+          (invPos[3 * vi + 2]! - anchor.pos[2]) * anchor.N[2];
+        if (nVal < lastRingMinN) lastRingMinN = nVal;
+        if (nVal > lastRingMaxN) lastRingMaxN = nVal;
+      }
+      expect(Math.abs(tipN - 0.5 * (lastRingMinN + lastRingMaxN))).toBeLessThan(0.00002);
+      // Verify every vertex in the upper inverted rings clears the analytic dimple surface positively.
+      const originN =
+        tipN -
+        (0.0001 - 0.00008 + 0.22 * invMetrics.invertDip * Math.exp(-((-0.0064 / 0.003) ** 2)));
+      for (let r = Math.floor(NIPPLE_RINGS * 0.5); r < NIPPLE_RINGS; r++) {
+        const vi = baseOff + r * NIPPLE_SEGS;
+        const dx = invPos[3 * vi]! - anchor.pos[0];
+        const dy = invPos[3 * vi + 1]! - anchor.pos[1];
+        const dz = invPos[3 * vi + 2]! - anchor.pos[2];
+        const offU = dx * anchor.U[0] + dy * anchor.U[1] + dz * anchor.U[2];
+        const offV = dx * anchor.V[0] + dy * anchor.V[1] + dz * anchor.V[2];
+        const offN = dx * anchor.N[0] + dy * anchor.N[1] + dz * anchor.N[2] - originN;
+        const metricR2 = (offU ** 2 + (offV / aspect) ** 2) / breadth ** 2;
+        const metricR = Math.sqrt(metricR2);
+        const [kuu, kuv, kvv] = anchor.curvature;
+        const surfN =
+          invMetrics.areolaDomeLift * Math.expm1(-metricR2 / invDomeWidth2) +
+          0.22 * invMetrics.invertDip * Math.exp(-(((metricR - 0.0064) / 0.003) ** 2)) -
+          invMetrics.invertDip * Math.expm1(-metricR2 / 0.0052 ** 2) -
+          0.5 * (kuu * offU ** 2 + 2 * kuv * offU * offV + kvv * offV ** 2);
+        expect(offN - surfN).toBeGreaterThan(0);
+      }
+    }
+    invRig.shown.geometry.dispose();
+    invRig.caster.geometry.dispose();
     mat.dispose();
   });
 

@@ -29,10 +29,12 @@ HEAD = 232
 def bake(directory, name, rgb, quality):
     """Identity matrix, full-range planar GBR. Preserve independent channels."""
     red, green, blue = rgb
-    size = red.shape[0]
-    raw = bytearray(f"YUV4MPEG2 W{size} H{size} F1:1 Ip A1:1 C444 XCOLORRANGE=FULL\nFRAME\n".encode())
+    height, width = red.shape
+    raw = bytearray(
+        f"YUV4MPEG2 W{width} H{height} F1:1 Ip A1:1 C444 XCOLORRANGE=FULL\nFRAME\n".encode()
+    )
     for plane in (green, blue, red):
-        if plane.shape != (size, size) or not np.isfinite(plane).all():
+        if plane.shape != (height, width) or not np.isfinite(plane).all():
             raise ValueError(f"Invalid material field for {name}")
         raw.extend(np.clip(plane * 255 + 0.5, 0, 255).astype(np.uint8).tobytes())
     target = directory / f"{name}.avif"
@@ -41,7 +43,7 @@ def bake(directory, name, rgb, quality):
          "-q", str(quality), "-j", "4", "--stdin", str(target)],
         input=raw, check=True, stdout=subprocess.DEVNULL, timeout=180,
     )
-    print(f"{name}: {size} x {size}, {target.stat().st_size} bytes", flush=True)
+    print(f"{name}: {width} x {height}, {target.stat().st_size} bytes", flush=True)
 
 
 def bell(x, width):
@@ -432,19 +434,212 @@ def head_relief():
     return relief(h, HEAD, (x, y, z), contrast=9)
 
 
-def main(directory):
+def areola():
+    """High-resolution 2-panel (4096 x 2048) linear areola & papilla micro-anatomy map.
+
+    Left panel (2048 x 2048): tangent-space slope (R=+dH/du, G=-dH/dv) and micro-cavity (B),
+    centred at (0.25, 0.5) with nominal areola radius at r_uv = 1 / 3.1 (~0.3226).
+    Right panel (2048 x 2048): organic feathered melanin ramp (R), subareolar capillary
+    perfusion (G), and smooth-muscle contraction/crepe pucker field (B).
+    Montgomery's tubercles are evaluated deterministically in 3D and shader space rather than
+    baked here so smooth and prominent phenotypes both match their clay silhouettes.
+    """
+    rng = np.random.default_rng(64219)
+    size = 2048
+    # Nominal panel span = 84 mm (~41 micrometres/texel), so r_uv = 0.3226 -> ~27 mm radius.
+    width = 84.0
+    step = width / size
+    # Row 0 is V=1 after flipY upload; match relief() convention where y_img grows downward.
+    axis = (np.arange(size, dtype=np.float32) + 0.5) / size - 0.5
+    ux = axis[None, :]
+    vy = -axis[:, None]
+    r = np.hypot(ux, vy)
+    theta = np.arctan2(vy, ux)
+
+    # Organic domain warp in UV units so no ring, lobe, or crease looks radial-synthetic.
+    wx = (0.013 * noise(rng, size, 12) + 0.0055 * noise(rng, size, 32)
+          + 0.002 * noise(rng, size, 96)).astype(np.float32)
+    wy = (0.013 * noise(rng, size, 12) + 0.0055 * noise(rng, size, 32)
+          + 0.002 * noise(rng, size, 96)).astype(np.float32)
+    x_mm = (ux + wx * 0.65) * width
+    y_mm = (vy + wy * 0.65) * width
+    rw = np.hypot(ux + wx * 0.85, vy + wy * 0.85)
+
+    def voronoi_cells(cell_mm, warp_scale):
+        """Return (edge_dist, cell_radius) in mm for rounded organic epidermal lobules."""
+        count = round((width / cell_mm) ** 2 * 1.15)
+        pts = rng.random((count, 2), dtype=np.float32) * width
+        tree = cKDTree(pts, boxsize=np.array([width, width], dtype=np.float32))
+        px = (ux + 0.5 + wx * warp_scale) * width
+        py = (0.5 - vy + wy * warp_scale) * width
+        px = np.mod(px, width)
+        py = np.mod(py, width)
+        edge = np.empty((size, size), dtype=np.float32)
+        d0_out = np.empty((size, size), dtype=np.float32)
+        for start in range(0, size, 64):
+            rows = slice(start, start + 64)
+            d, _ = tree.query(np.stack((px[rows], py[rows]), -1), k=2, workers=3)
+            d0_out[rows] = d[..., 0]
+            edge[rows] = d[..., 1] - d[..., 0]
+        return edge, d0_out
+
+    # 1. Soft rounded epidermal lobules on papilla crown/shaft (two organic Voronoi scales)
+    edge_coarse, d0_coarse = voronoi_cells(1.85, 0.55)
+    edge_fine, _ = voronoi_cells(0.82, 0.35)
+    # Soft pillowy biological domes with rounded valleys (zero cracked-tile clipping).
+    lobule_coarse = (1.0 - bell(edge_coarse, 0.42)) * np.clip(1.0 - 0.42 * (d0_coarse / 1.5) ** 2, 0.25, 1.0)
+    lobule_fine = 1.0 - bell(edge_fine, 0.22)
+    lobule_coarse = gaussian_filter(lobule_coarse, 2.2, mode="nearest")
+    lobule_fine = gaussian_filter(lobule_fine, 1.2, mode="nearest")
+
+    # 2. Irregular organic lactiferous duct crevices near the papilla apex (no cross/grid).
+    duct_h = np.zeros((size, size), dtype=np.float32)
+    apex_mask = smooth(0.11, 0.015, rw)
+    # 7 asymmetric curved branching micro-clefts & subtle terminal ductal pores around the crown.
+    for i in range(7):
+        ang = (2.0 * np.pi * i / 7.0) + rng.uniform(-0.28, 0.28)
+        ca, sa = np.cos(ang), np.sin(ang)
+        ox = rng.uniform(-0.85, 0.85)
+        oy = rng.uniform(-0.85, 0.85)
+        along = (x_mm - ox) * ca + (y_mm - oy) * sa
+        across = -(x_mm - ox) * sa + (y_mm - oy) * ca
+        bend = 0.26 * np.sin(along * 0.9 + rng.uniform(0, 6.28)) + 0.14 * along * rng.uniform(-0.5, 0.5)
+        span_lo = rng.uniform(-0.5, 0.4)
+        span_hi = rng.uniform(2.0, 4.1)
+        seg_env = smooth(span_lo - 0.7, span_lo + 0.4, along) * smooth(span_hi + 1.0, span_hi - 0.5, along)
+        w_cleft = rng.uniform(0.28, 0.44)
+        duct_h -= rng.uniform(0.022, 0.038) * seg_env * bell(across + bend, w_cleft)
+        # Tiny terminal lactiferous pore pit along each duct cleft.
+        px_p = ox + ca * rng.uniform(0.6, 2.4)
+        py_p = oy + sa * rng.uniform(0.6, 2.4)
+        duct_h -= rng.uniform(0.014, 0.026) * bell(np.hypot(x_mm - px_p, y_mm - py_p), rng.uniform(0.32, 0.48))
+    duct_h *= apex_mask
+
+    # 3. Radiating basal stalk folds & fine areolar crepe striations (smoothly fading at apex pole).
+    pole_safe = smooth(0.03, 0.095, r)
+    ang_warp = theta + 0.18 * noise(rng, size, 16) + 0.08 * noise(rng, size, 48)
+    rad_warp = r + 0.009 * noise(rng, size, 20) + 0.0035 * noise(rng, size, 64)
+    radiating = (
+        0.55 * np.sin(ang_warp * 19.0 + rad_warp * 11.0)
+        + 0.35 * np.cos(ang_warp * 31.0 - rad_warp * 17.0 + 1.3)
+        + 0.22 * np.sin(ang_warp * 47.0 + rad_warp * 23.0 + 2.4)
+    )
+    rad_break = np.clip(0.58 + 0.5 * noise(rng, size, 40), 0.1, 1.2)
+    basal_band = smooth(0.045, 0.14, r) * smooth(0.40, 0.23, r)
+    radiating_h = 0.016 * radiating * rad_break * basal_band * pole_safe
+
+    # 4. Concentric smooth-muscle areolar micro-striae (fine wavy rings around the papilla).
+    ring_phase = rad_warp * 125.0 + 1.45 * noise(rng, size, 24) + 0.55 * noise(rng, size, 72)
+    ring_wave = 0.62 * np.sin(ring_phase) + 0.38 * np.cos(ring_phase * 1.85 + 0.9)
+    ring_break = np.clip(0.64 + 0.48 * noise(rng, size, 32), 0.15, 1.2)
+    areola_ring_band = smooth(0.09, 0.17, r) * smooth(0.415, 0.30, r)
+    concentric_h = 0.018 * ring_wave * ring_break * areola_ring_band
+
+    # 5. Fine epidermal skin grain across the whole areola & peri-areolar zone.
+    micro_grain = grain(rng, size, width * 0.62)
+    fine_pebble = 0.008 * noise(rng, size, 180) + 0.0035 * noise(rng, size, 420, order=1)
+
+    # Combine height field (in mm) with zone envelopes and clean outer fade well inside panel edges.
+    papilla_zone = smooth(0.20, 0.085, rw)
+    areola_zone = smooth(0.425, 0.325, rw)
+    edge_fade = smooth(0.462, 0.40, r)
+    h = (
+        papilla_zone * (0.054 * lobule_coarse + 0.022 * lobule_fine)
+        + duct_h
+        + areola_zone * (1.0 - 0.65 * papilla_zone) * (0.015 * lobule_fine + 0.008 * lobule_coarse)
+        + radiating_h
+        + concentric_h
+        + micro_grain * (0.95 + 0.45 * areola_zone)
+        + fine_pebble * areola_zone
+    ) * edge_fade
+
+    # Gentle anti-aliasing filter so tangent-space slopes stay cleanly inside [0.1, 0.9] without clipping.
+    h = gaussian_filter(h, 1.15, mode="nearest")
+    left_u, left_v, left_cav = relief(h, width, spread=0.65, contrast=7.5)
+    # Enforce exact neutral border (0.5) on outer margin for zero cross-panel mip bleed.
+    border_keep = smooth(0.478, 0.44, np.maximum(np.abs(ux), np.abs(vy)))
+    left_u = 0.5 + (left_u - 0.5) * border_keep
+    left_v = 0.5 + (left_v - 0.5) * border_keep
+    left_cav = 0.5 + (left_cav - 0.5) * border_keep
+
+    # ---- RIGHT PANEL: Physiological Melanin (R), Vascular Perfusion (G), Contraction Pucker (B) ----
+    # Natural gently imperfect circular/sub-elliptical areolar contour (never synthetic, never cloud-jagged).
+    edge_wobble = (
+        0.011 * noise(rng, size, 8)
+        + 0.006 * noise(rng, size, 22)
+        + 0.003 * noise(rng, size, 64)
+    )
+    r_contour = r + edge_wobble * smooth(0.16, 0.31, r)
+    # Smooth radial melanin ramp centred on nominal r_uv = 0.3226 so shader borderSoftness can
+    # cleanly sharpen crisp borders OR soften feathered secondary-areola halos.
+    mel_ramp = smooth(0.405, 0.255, r_contour)
+    # Natural internal melanin mottling + delicate peripheral stipple/freckling near the rim.
+    mottle_coarse = 0.52 * noise(rng, size, 16) + 0.30 * noise(rng, size, 48) + 0.18 * noise(rng, size, 128)
+    rim_band = bell(r_contour - 0.33, 0.036)
+    rim_stipple = np.clip(noise(rng, size, 96) * 0.55 + noise(rng, size, 220) * 0.35, -0.45, 0.65)
+    core_boost = 0.06 * smooth(0.18, 0.05, r_contour)
+    mel_tex = np.clip(
+        mel_ramp * (0.94 + 0.075 * mottle_coarse + core_boost)
+        + rim_band * np.maximum(0.0, rim_stipple) * 0.12 * smooth(0.435, 0.355, r),
+        0.0,
+        1.0,
+    ) * smooth(0.462, 0.422, r)
+
+    # Subareolar vascular perfusion: warm capillary core on papilla, soft radial plexus on areola,
+    # subtle peri-areolar flush ring for arousal (no artificial contour loops).
+    cap_soft = 0.5 * noise(rng, size, 24) + 0.32 * noise(rng, size, 68) + 0.18 * noise(rng, size, 160)
+    vasc_core = smooth(0.365, 0.11, r_contour) * (0.80 + 0.20 * smooth(0.16, 0.03, r_contour))
+    vasc_halo = 0.24 * smooth(0.44, 0.28, r_contour) * np.clip(0.82 + 0.22 * cap_soft, 0.45, 1.15)
+    vasc_tex = np.clip(
+        (vasc_core * np.clip(0.92 + 0.09 * cap_soft, 0.72, 1.12) + vasc_halo * (1.0 - vasc_core)),
+        0.0,
+        1.0,
+    ) * smooth(0.462, 0.422, r)
+
+    # Smooth-muscle contraction / puckering field (B): concentric + radial gather waves modulated
+    # organically so Cold & Aroused states produce realistic corrugated areolar puckering.
+    pucker_ring = (
+        0.62 * np.sin(rad_warp * 145.0 + 1.8 * noise(rng, size, 20))
+        + 0.38 * np.cos(rad_warp * 230.0 - 1.3 * noise(rng, size, 52))
+    )
+    pucker_rad = 0.42 * np.sin(ang_warp * 24.0 + rad_warp * 15.0) * pole_safe
+    pucker_env = smooth(0.05, 0.15, r) * smooth(0.405, 0.285, r)
+    pucker_signal = (0.70 * pucker_ring + 0.30 * pucker_rad) * ring_break * pucker_env
+    shaft_crinkle = 0.48 * (lobule_coarse - 0.55) * papilla_zone
+    pucker_tex = np.clip(0.5 + 0.40 * (pucker_signal + shaft_crinkle) * border_keep, 0.0, 1.0)
+
+    # Pack side-by-side into 4096 x 2048 (left = normal+cavity, right = melanin+vascular+pucker).
+    red = np.concatenate((left_u, mel_tex), axis=1).astype(np.float32)
+    green = np.concatenate((left_v, vasc_tex), axis=1).astype(np.float32)
+    blue = np.concatenate((left_cav, pucker_tex), axis=1).astype(np.float32)
+    return red, green, blue
+
+
+def main(directory, only=None):
     directory.mkdir(parents=True, exist_ok=True)
-    bake(directory, "body", decals(), 72)
-    bake(directory, "tint", pigment(), 66)
-    bake(directory, "detail", body_relief(), 60)
-    bake(directory, "face", face(), 81)
-    bake(directory, "face-age", folds(), 79)
-    hd = head_relief()
-    # Box filter slope and recess together, exactly like the first three mips.
-    base = tuple(t.reshape(512, 8, 512, 8).mean(axis=(1, 3)) for t in hd)
-    bake(directory, "pores", base, 75)
-    bake(directory, "face-hd", hd, 48)
+    want = set(only) if only else None
+    if want is None or "body" in want:
+        bake(directory, "body", decals(), 72)
+    if want is None or "tint" in want:
+        bake(directory, "tint", pigment(), 66)
+    if want is None or "detail" in want:
+        bake(directory, "detail", body_relief(), 60)
+    if want is None or "face" in want:
+        bake(directory, "face", face(), 81)
+    if want is None or "face-age" in want:
+        bake(directory, "face-age", folds(), 79)
+    if want is None or "pores" in want or "face-hd" in want:
+        hd = head_relief()
+        # Box filter slope and recess together, exactly like the first three mips.
+        base = tuple(t.reshape(512, 8, 512, 8).mean(axis=(1, 3)) for t in hd)
+        if want is None or "pores" in want:
+            bake(directory, "pores", base, 75)
+        if want is None or "face-hd" in want:
+            bake(directory, "face-hd", hd, 48)
+    if want is None or "areola" in want:
+        bake(directory, "areola", areola(), 58)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]) if len(sys.argv) > 1 else ASSETS)
+    out = Path(sys.argv[1]) if len(sys.argv) > 1 else ASSETS
+    main(out, sys.argv[2:] or None)

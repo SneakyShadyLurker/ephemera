@@ -11,7 +11,7 @@ import {
   upgradeLegacyPromptPreset,
 } from "@ephemera/core";
 
-const NATIVE_DATA_VERSION = 6;
+const NATIVE_DATA_VERSION = 7;
 
 export class NativeDataError extends Error {
   override name = "NativeDataError";
@@ -260,6 +260,41 @@ function upgradeToSix(client: Database): void {
   }
 }
 
+/** Mark pre-v5 extracted figure readings for a one-time 10-shape nipple pass.
+ * Keep saved body measurements, facial fits, portraits, seeds and user edits. */
+function upgradeToSeven(client: Database): void {
+  if (!client.query("SELECT 1 FROM sqlite_schema WHERE name = 'figure_profiles'").get()) return;
+  for (const row of client
+    .query<{ id: string; subjects: string }, []>(
+      "SELECT character_id AS id, subjects FROM figure_profiles",
+    )
+    .all()) {
+    const subjects: unknown = JSON.parse(row.subjects);
+    if (!Array.isArray(subjects)) throw new NativeDataError();
+    let changed = false;
+    for (const subject of subjects as unknown[]) {
+      if (!subject || typeof subject !== "object") throw new NativeDataError();
+      if ("version" in subject && typeof subject.version === "number" && subject.version >= 5)
+        continue;
+      if (
+        "extracted" in subject &&
+        subject.extracted &&
+        typeof subject.extracted === "object" &&
+        !("nipplesPending" in subject.extracted && subject.extracted.nipplesPending === true)
+      ) {
+        Object.assign(subject.extracted, { nipplesPending: true });
+        changed = true;
+      }
+    }
+    if (changed)
+      client
+        .query(
+          "UPDATE figure_profiles SET subjects = ?, revision = revision + 1 WHERE character_id = ?",
+        )
+        .run(JSON.stringify(subjects), row.id);
+  }
+}
+
 /** At index `n`, the step from version `n` to `n + 1`. */
 const STEPS: readonly ((client: Database) => void)[] = [
   upgradeToOne,
@@ -268,6 +303,7 @@ const STEPS: readonly ((client: Database) => void)[] = [
   upgradeToFour,
   upgradeToFive,
   upgradeToSix,
+  upgradeToSeven,
 ];
 
 /** One synchronous transaction, before any native store sees the rows. */

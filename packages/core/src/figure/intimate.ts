@@ -31,14 +31,14 @@ function prng(seed: number): () => number {
 }
 
 const PAREN_PART_CONTENT =
-  /\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?|nipples?|nips?|areolas?|areolae|balls?|scrotum|testes|testicles|sac|foreskin|prepuce|head|glans|tip|hair|pubic|pubes|bush|patch|strip|penis|cock|dick|phallus|shaft|vulva|vagina|pussy|labia|majora|minora|clit(?:oris)?|hood|mound|mons|vestibule|fourchette)\b/i;
+  /\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?|nipples?|nips?|areolas?|areolae|(?:montgomery(?:['’]s)?|areolar)\s*(?:glands?|tubercles?|bumps?)|balls?|scrotum|testes|testicles|sac|foreskin|prepuce|head|glans|tip|hair|pubic|pubes|bush|patch|strip|penis|cock|dick|phallus|shaft|vulva|vagina|pussy|labia|majora|minora|clit(?:oris)?|hood|mound|mons|vestibule|fourchette)\b/i;
 const PAREN_CLAUSE_CONTENT = new RegExp(`\\d|${PAREN_PART_CONTENT.source}`, "i");
 
 const AND_BOUNDARY_NOUN =
-  /\d|\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?|nipples?|nips?|areolas?|areolae|buds?|tips?|penis|cock|dick|phallus|shaft|member|scrotum|testes|testicles|balls?|sac|foreskin|prepuce|head|glans|vulva|vagina|pussy|labia|majora|minora|lips?|clit(?:oris)?|hood|mound|mons|vestibule|fourchette|hair|pubic|pubes|bush|patch|strip)\b/i;
+  /\d|\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?|nipples?|nips?|areolas?|areolae|(?:montgomery(?:['’]s)?|areolar)\s*(?:glands?|tubercles?|bumps?)|buds?|tips?|penis|cock|dick|phallus|shaft|member|scrotum|testes|testicles|balls?|sac|foreskin|prepuce|head|glans|vulva|vagina|pussy|labia|majora|minora|lips?|clit(?:oris)?|hood|mound|mons|vestibule|fourchette|hair|pubic|pubes|bush|patch|strip)\b/i;
 
 const PRENOMINAL_MOD_WORD =
-  "(?:not|never|very|quite|slightly|fairly|moderately|deeply|lightly|softly|darkly|pale|light|dark|deep|soft|baby|dusty|bright|shell|small|tiny|petite|delicate|dainty|little|modest|medium|ample|large|big|huge|wide|broad|narrow|slim|slender|thin|thick|fat|heavy|full|plump|puffy|puffed|pillowy|fleshy|round(?:ed)?|circular|oval|flat|flush|prominent|protruding|pronounced|noticeable|subtle|defined|distinct|long|short|tall|perky|pert|firm|tender|supple|sensitive|responsive|erectable|shy|bold|pointed|conical|button|pebble|inverted|recessed|inward|swollen|domed|stubby|erect|hard|classic|normal|regular|typical|standard|pink|rosy|rose|mauve|berry|plum|peach(?:y)?|coral|blush|brown|tan|caramel|cinnamon|tawny|honey|chocolate|mocha|cocoa|espresso|ebony|black|red|blonde?|auburn|ginger|grey|gray|white|smooth|sleek|textured|bumpy|pebbled|ridged|wrinkled|crinkled|freckled|mottled|ruffled|scalloped|frilly|winged|flared|draping|hanging|curly|wavy|straight|coarse|sparse|bushy|dense|neat|cropped|fluffy|wispy|silky|saucer|silver|dollar|dime|generous)";
+  "(?:not|never|very|too|really|quite|rather|slightly|somewhat|fairly|moderately|extremely|remarkably|strikingly|particularly|overly|deeply|lightly|softly|darkly|pale|light|dark|deep|soft|baby|dusty|bright|shell|small|tiny|petite|delicate|dainty|little|modest|medium|ample|large|big|huge|oversized|wide|broad|narrow|slim|slender|thin|thick|fat|stout|chunky|heavy|full|plump|puffy|puffed|poofy|mounded|raised|pillowy|fleshy|round(?:ed)?|circular|oval|flat|flush|low[- ]?profile|barely[- ]?raised|prominent|protruding|projecting|elongated|pronounced|visible|extra|noticeable|subtle|defined|distinct|crisp|sharp|feathered|blended|blurred|soft[- ]?edged|long|short|tall|perky|pert|firm|taut|tight|stiff|jutting|pebble[- ]?hard|pencil[- ]?eraser|resilient|tender|supple|yielding|squishy|sensitive|responsive|erectable|retractile|shy|bold|pointed|pointy|conical|cone[- ]?shaped|bullet[- ]?shaped|tapered|bulbous|mushroom|wide[- ]?based|button|pebble|inverted|recessed|inward|dimpled|innie|sunken|indented|swollen|domed|stubby|erect|hard|classic|normal|regular|typical|standard|pink|rosy|rose|mauve|berry|plum|peach(?:y)?|coral|blush|brown|tan|caramel|cinnamon|tawny|honey|chocolate|mocha|cocoa|espresso|ebony|black|red|blonde?|auburn|ginger|grey|gray|white|smooth|sleek|unblemished|textured|bumpy|pebbled|ridged|wrinkled|crinkled|freckled|mottled|ruffled|scalloped|frilly|winged|flared|draping|hanging|asymmetric(?:al)?|uneven|curly|wavy|straight|coarse|sparse|bushy|dense|neat|cropped|fluffy|wispy|silky|saucer|silver[- ]?dollar|dinner[- ]?plate|dime(?:[- ]?sized)?|generous|expansive)";
 const BARE_PRENOMINAL_MOD = new RegExp(
   `^${PRENOMINAL_MOD_WORD}(?:\\s+(?:and\\s+)?${PRENOMINAL_MOD_WORD})*$`,
   "i",
@@ -57,13 +57,17 @@ const CLAUSE_CONNECTOR_TAIL = new RegExp(
  * stay separate. Pass `splitNumericParens = false` for chest/skin filtering so numeric
  * local parentheticals (`nipples (large, 8 mm)`) remain attached to their owning noun.
  */
-export function splitClauses(text: string, splitNumericParens = true): string[] {
+export function normalizeModifierParens(text: string, splitNumericParens = true): string {
   const parenBreak = splitNumericParens ? PAREN_CLAUSE_CONTENT : PAREN_PART_CONTENT;
-  const normalized = text.replace(/[([]([^()[\]]*)[)\]]/g, (_m, inner: string) =>
+  return text.replace(/[([]([^()[\]]*)[)\]]/g, (_m, inner: string) =>
     parenBreak.test(inner)
       ? `, ${inner}, `
       : ` ${inner.replace(/[,;/]+|\b(?:and|with|but)\b/gi, " ")} `,
   );
+}
+
+export function splitClauses(text: string, splitNumericParens = true): string[] {
+  const normalized = normalizeModifierParens(text, splitNumericParens);
   const out: string[] = [];
   for (const seg of normalized.split(/[,;\n/]+|(?<!\d)\.(?!\d)|\bwith\b|\bbut\b/i)) {
     const rawParts = seg
@@ -124,7 +128,22 @@ function withoutHairText(text: string): string {
 }
 
 const NIPPLE_NOUN = /\b(?:nipples?|nips?|areolas?|areolae|buds?|tips?)\b/i;
+const GLAND_NOUN_SRC = "(?:montgomery(?:['’]s)?|areolar)\\s*(?:glands?|tubercles?|bumps?)";
+const GLAND_NOUN = new RegExp(`\\b${GLAND_NOUN_SRC}\\b`, "i");
+const NIPPLE_OR_GLAND_NOUN = new RegExp(
+  `\\b(?:nipples?|nips?|areolas?|areolae|buds?|tips?|${GLAND_NOUN_SRC})\\b`,
+  "i",
+);
 const AREOLA_NOUN = /\b(?:areolas?|areolae)\b/i;
+const GLAND_MOD =
+  "(?:an?|very|too|really|any|noticeable|visible|prominent|raised|large|pronounced|bumpy|pebbled|extra|distinct)";
+const NEG_GLAND_SRC =
+  `\\b(?:no|not|without|never|lack(?:s|ing)?|free\\s+of)\\s+${GLAND_MOD}?(?:\\s*(?:,|or|nor|and)?\\s*${GLAND_MOD}){0,5}\\s*${GLAND_NOUN_SRC}\\b` +
+  `|\\b${GLAND_NOUN_SRC}\\s+(?:are|is|look(?:s)?|seem(?:s)?|stay(?:s)?|remain(?:s)?)\\s+(?:not|never|hardly|barely|scarcely)(?:\\s*(?:,|or|nor|and)?\\s*${GLAND_MOD}){1,5}\\b`;
+const NEG_GLAND_RE = new RegExp(NEG_GLAND_SRC, "gi");
+const HAS_NEG_GLAND_RE = new RegExp(NEG_GLAND_SRC, "i");
+const OTHER_BODY_NOUN =
+  /\b(?:skin|complexion|freckles?|scars?|moles?|spots?|blemishes?|acne|breasts?|bust|chest|boobs?|tits?|cleavage|mounds?|globes?|orbs?|twins?|melons?)\b/i;
 
 const PRIMARY_MALE_NOUN =
   /\b(?:penis|cock|dick|phallus|shaft|scrotum|testes|testicles|balls|glans)\b/i;
@@ -347,8 +366,23 @@ export function breastShapeAsymmetry(shape: BreastShape, seed: number): number {
 }
 
 const BREAST_BODY_NOUN = /\b(?:breasts?|bust|chest|boobs?|tits?)\b/i;
-const BREAST_LOCAL_NIPPLE =
-  /\b(?:(?:bearing|having|showing|featuring)\s+)?(?:(?!\b(?:breasts?|bust|chest|boobs?|tits?)\b)[a-z-]+\s+){0,4}(?:nipples?|nips?|areolas?|areolae|buds?|tips?)\b/gi;
+const BREAST_LOCAL_NIPPLE = new RegExp(
+  `\\b(?:(?:bearing|having|showing|featuring)\\s+)?(?:(?!\\b(?:breasts?|bust|chest|boobs?|tits?)\\b)(?:and\\s+)?[a-z-]+\\s+){0,6}(?:nipples?|nips?|areolas?|areolae|buds?|tips?|${GLAND_NOUN_SRC})\\b`,
+  "gi",
+);
+// Only group comma-separated gland modifiers after an explicit introduction ("with firm, visible areolar glands")
+// so a preceding breast predicate ("breasts are asymmetric, prominent Montgomery glands") keeps its clause boundary.
+const WITH_GLAND_COMMA_GROUP = new RegExp(
+  `(\\b(?:with|bearing|featuring|having|has|have|showing)\\s+)((?:${PRENOMINAL_MOD_WORD}(?:\\s*,\\s*|\\s+and\\s+|\\s+)){1,6})(?=${GLAND_NOUN_SRC}\\b)`,
+  "gi",
+);
+const SINGLE_PRENOMINAL_MOD = new RegExp(
+  `^${PRENOMINAL_MOD_WORD}(?:\\s+${PRENOMINAL_MOD_WORD})*$`,
+  "i",
+);
+const BARE_GLAND_NP = new RegExp(`^(?:${PRENOMINAL_MOD_WORD}\\s+){0,4}${GLAND_NOUN_SRC}\\b`, "i");
+const GLAND_NP_REJECT =
+  /^(?:no|not|never|without|her|his|their|she|he|they|its|the|an?|some|many|few|several)\b|\b(?:is|are|was|were|be|been|have|has|had|looks?|seems?|appears?|sits?|stays?|remains?)\b/i;
 
 const BREAST_SHAPE_PATTERNS: readonly (readonly [BreastShape, RegExp])[] = [
   [
@@ -394,13 +428,43 @@ const NEG_BREAST_RE = new RegExp(
 );
 
 function breastDescriptorText(breastsText: string): string {
+  const grouped = normalizeModifierParens(
+    breastsText.replace(
+      WITH_GLAND_COMMA_GROUP,
+      (_, intro: string, mods: string) => intro + mods.replace(/,/g, " "),
+    ),
+    true,
+  );
   const kept: string[] = [];
-  for (const clause of splitClauses(breastsText)) {
-    if (!NIPPLE_NOUN.test(clause)) {
-      kept.push(clause);
-    } else if (BREAST_BODY_NOUN.test(clause)) {
-      const cleaned = clause.replace(BREAST_LOCAL_NIPPLE, " ").trim();
-      if (cleaned !== "") kept.push(cleaned);
+  // Keep hard boundaries intact so standalone gland lists starting a sentence or field
+  // ("EU 75C. Firm, visible areolar glands.") drop their leading modifiers while explicit
+  // breast predicates ("EU 75C. Round and firm, no visible Montgomery glands.") stay intact.
+  for (const segment of grouped.split(/[;!?\r\n]+|(?<!\d)\.(?!\d)|\b(?:with|but)\b/i)) {
+    const clauses = splitClauses(segment);
+    for (let i = 0; i < clauses.length; i++) {
+      const clause = clauses[i];
+      if (clause === undefined) continue;
+      if (!NIPPLE_OR_GLAND_NOUN.test(clause)) {
+        if (i === 0 && SINGLE_PRENOMINAL_MOD.test(clause)) {
+          let j = 1;
+          while (j < clauses.length && SINGLE_PRENOMINAL_MOD.test(clauses[j] ?? "")) j++;
+          const owner = clauses[j];
+          if (
+            owner !== undefined &&
+            GLAND_NOUN.test(owner) &&
+            !BREAST_BODY_NOUN.test(owner) &&
+            !GLAND_NP_REJECT.test(owner) &&
+            BARE_GLAND_NP.test(owner)
+          ) {
+            i = j;
+            continue;
+          }
+        }
+        kept.push(clause);
+      } else if (BREAST_BODY_NOUN.test(clause)) {
+        const cleaned = clause.replace(BREAST_LOCAL_NIPPLE, " ").trim();
+        if (cleaned !== "") kept.push(cleaned);
+      }
     }
   }
   return kept.join(", ");
@@ -950,6 +1014,146 @@ function readButt(
   };
 }
 
+export interface NipplePreset {
+  areolaScale: number;
+  papillaScale: number;
+  papillaWidth: number;
+  montgomery: number;
+  puffiness: number;
+  borderSoftness: number;
+  firmness: number;
+  texture: number;
+  inversion: number;
+}
+
+/** Canonical anatomical parameters for the 10 distinct human nipple & areola phenotypes. */
+const NIPPLE_PRESETS: Readonly<Record<NippleShape, NipplePreset>> = {
+  classic: {
+    areolaScale: 1.0,
+    papillaScale: 1.0,
+    papillaWidth: 1.0,
+    montgomery: 0.44,
+    puffiness: 0.22,
+    borderSoftness: 0.42,
+    firmness: 0.54,
+    texture: 0.48,
+    inversion: 0,
+  },
+  petite: {
+    areolaScale: 0.72,
+    papillaScale: 0.76,
+    papillaWidth: 0.78,
+    montgomery: 0.26,
+    puffiness: 0.14,
+    borderSoftness: 0.24,
+    firmness: 0.64,
+    texture: 0.34,
+    inversion: 0,
+  },
+  puffy: {
+    areolaScale: 1.18,
+    papillaScale: 0.92,
+    papillaWidth: 1.08,
+    montgomery: 0.42,
+    puffiness: 0.92,
+    borderSoftness: 0.52,
+    firmness: 0.28,
+    texture: 0.44,
+    inversion: 0,
+  },
+  prominent: {
+    areolaScale: 1.02,
+    papillaScale: 1.46,
+    papillaWidth: 1.04,
+    montgomery: 0.48,
+    puffiness: 0.2,
+    borderSoftness: 0.44,
+    firmness: 0.58,
+    texture: 0.62,
+    inversion: 0,
+  },
+  broad: {
+    areolaScale: 1.14,
+    papillaScale: 1.12,
+    papillaWidth: 1.4,
+    montgomery: 0.54,
+    puffiness: 0.32,
+    borderSoftness: 0.48,
+    firmness: 0.48,
+    texture: 0.72,
+    inversion: 0,
+  },
+  conical: {
+    areolaScale: 0.98,
+    papillaScale: 1.16,
+    papillaWidth: 1.06,
+    montgomery: 0.38,
+    puffiness: 0.5,
+    borderSoftness: 0.38,
+    firmness: 0.6,
+    texture: 0.46,
+    inversion: 0,
+  },
+  flat: {
+    areolaScale: 0.96,
+    papillaScale: 0.68,
+    papillaWidth: 0.94,
+    montgomery: 0.34,
+    puffiness: 0.06,
+    borderSoftness: 0.46,
+    firmness: 0.46,
+    texture: 0.36,
+    inversion: 0,
+  },
+  inverted: {
+    areolaScale: 0.98,
+    papillaScale: 0.78,
+    papillaWidth: 0.96,
+    montgomery: 0.4,
+    puffiness: 0.16,
+    borderSoftness: 0.44,
+    firmness: 0.42,
+    texture: 0.42,
+    inversion: 0.72,
+  },
+  bumpy: {
+    areolaScale: 1.12,
+    papillaScale: 1.02,
+    papillaWidth: 1.04,
+    montgomery: 0.92,
+    puffiness: 0.28,
+    borderSoftness: 0.52,
+    firmness: 0.54,
+    texture: 0.84,
+    inversion: 0,
+  },
+  saucer: {
+    areolaScale: 1.52,
+    papillaScale: 0.94,
+    papillaWidth: 1.02,
+    montgomery: 0.52,
+    puffiness: 0.18,
+    borderSoftness: 0.82,
+    firmness: 0.44,
+    texture: 0.56,
+    inversion: 0,
+  },
+};
+
+export function nippleShapePreset(shape: NippleShape): NipplePreset {
+  return { ...NIPPLE_PRESETS[shape] };
+}
+
+/** Backwards-compatible defaults for profiles saved before the v5 nipple expansion. */
+export const DEFAULT_NIPPLE_EXTRAS = {
+  puffiness: 0.22,
+  borderSoftness: 0.42,
+  firmness: 0.54,
+  asymmetry: 0,
+  texture: 0.48,
+  inversion: 0,
+} as const;
+
 function pickNippleFallback(
   roll: number,
   male: number,
@@ -965,10 +1169,15 @@ function pickNippleFallback(
           [1, "inverted"],
         ]
       : [
-          [0.48, "classic"],
-          [0.68, "puffy"],
-          [0.84, "prominent"],
-          [0.94, "flat"],
+          [0.28, "classic"],
+          [0.42, "puffy"],
+          [0.53, "petite"],
+          [0.63, "prominent"],
+          [0.71, "broad"],
+          [0.78, "conical"],
+          [0.84, "bumpy"],
+          [0.9, "saucer"],
+          [0.95, "flat"],
           [1, "inverted"],
         ];
   for (const [cut, shape] of table) {
@@ -982,21 +1191,56 @@ function pickNippleFallback(
 
 const MIXED_BREAST_PREFIX =
   /\b(?:(?!\b(?:nipples?|nips?|areolas?|areolae|buds?|tips?)\b)[a-z-]+\s+){0,3}(?:breasts?|bust|chest|boobs?|tits?)\b/gi;
-const NIP_COLOR_WORD =
-  "(?:(?:pale|baby|light|soft|shell|dusty|dark|deep|very\\s*dark)\\s+)?(?:pink|rosy|rose|mauve|berry|plum|peach(?:y)?|coral|blush|brown|tan|caramel|cinnamon|tawny|honey|chocolate|mocha|cocoa|espresso|ebony|black|dark)";
+const NIP_BASE_COLOR_WORD =
+  "(?:pink|rosy|rose|mauve|berry|plum|peach(?:y)?|coral|blush|brown|tan|caramel|cinnamon|tawny|honey|chocolate|mocha|cocoa|espresso|ebony|black|dark)";
+const NIP_COLOR_WORD = `(?:(?:pale|baby|light|soft|shell|dusty|dark|deep|very[-\\s]*dark)[-\\s]+)?${NIP_BASE_COLOR_WORD}`;
+const SOFT_SHADE_RE = new RegExp(`\\bsoft[-\\s]+${NIP_COLOR_WORD}\\b`, "gi");
 const NIP_TRAIT_WORD =
-  "(?:inverted|recessed|inward|puffy|puffed|swollen|domed|flat|flush|prominent|long|protruding|tall|perky|thick|stubby|erect|hard|classic|normal|regular|typical|standard|tiny|small|petite|delicate|little|large|big|fat|wide|broad|generous|huge|saucer|silver\\s*dollar|dime|narrow)";
+  "(?:inverted|recessed|inward|retractile|dimpled|innie|sunken|indented|grade[- ]?(?:1|2|3|iii|ii|i)|puffy|puffed|poofy|swollen|domed|mounded|plump|raised|pillowy|flat|flush|low[- ]?profile|barely[- ]?raised|prominent|long|protruding|projecting|elongated|pronounced|tall|perky|pert|erect|hard|stiff|jutting|pebble[- ]?hard|pencil[- ]?eraser|broad|bulbous|mushroom|thick|stubby|wide[- ]?based|stout|chunky|conical|pointed|pointy|tapered|cone[- ]?shaped|bullet[- ]?shaped|bumpy|pebbled|textured|crinkled|wrinkled|ridged|smooth|sleek|unblemished|feathered|blended|blurred|soft[- ]?edged?|mottled|faded|crisp|sharp|defined|distinct|neat|firm|taut|soft|supple|yielding|classic|normal|regular|typical|standard|tiny|small|petite|delicate|dainty|button|little|large|big|fat|wide|generous|huge|oversized|saucer|silver[- ]?dollar|dinner[- ]?plate|expansive|dime(?:[- ]?sized)?|narrow|asymmetric(?:al)?|uneven|montgomery(?:['’]s)?\\s*(?:glands?|tubercles?|bumps?))";
+const GRADE_NEG_PREFIX = "(?:not|never|no|without|neither)";
+const GRADE_TOKEN = "grade[- ]?(?:1|2|3|iii|ii|i)\\b";
+const NEG_GRADE_INV_SRC = `\\b${GRADE_NEG_PREFIX}\\s+(?:(?:an?|any)\\s+)?(?:very\\s+)?(?:${GRADE_TOKEN}(?:(?:\\s*,\\s*(?:(?:or|nor|and)\\s+)?|\\s+(?:or|nor|and)\\s+)(?:(?:an?|any)\\s+)?${GRADE_TOKEN}){0,3}(?:\\s+(?:inverted|recessed|sunken|indented))?|(?:deeply|permanently|severely|fully|strongly|slightly|mildly|partially|gently)(?:\\s+[a-z-]+)?\\s+(?:inverted|recessed|sunken|indented))\\b`;
+const NEG_GRADE_INV_RE = new RegExp(NEG_GRADE_INV_SRC, "gi");
+const HAS_NEG_GRADE_INV_RE = new RegExp(NEG_GRADE_INV_SRC, "i");
 const NIP_NEG_TERM = `(?:${NIP_COLOR_WORD}|${NIP_TRAIT_WORD})`;
-const NEG_NIP_RE = new RegExp(
-  `\\b(?:not|never|no|without|neither)\\s+(?:an?\\s+)?(?:(?:very|too|really)\\s+)?${NIP_NEG_TERM}(?:\\s+(?:or|nor)\\s+(?:an?\\s+)?(?:(?:very|too|really)\\s+)?${NIP_NEG_TERM})*\\b`,
-  "gi",
+const NEG_NIP_SRC = `\\b(?:not|never|no|without|neither)\\s+(?:an?\\s+)?(?:(?:very|too|really)\\s+)?${NIP_NEG_TERM}(?:\\s+(?:or|nor)\\s+(?:an?\\s+)?(?:(?:very|too|really)\\s+)?${NIP_NEG_TERM})*\\b`;
+const NEG_NIP_RE = new RegExp(NEG_NIP_SRC, "gi");
+const HAS_NEG_NIP_RE = new RegExp(NEG_NIP_SRC, "i");
+const SIDE_SIZE_COMP = "(?:larger|bigger|fuller)";
+const SIDE_COPULA =
+  "(?:(?:is|looks?|seems?|sits?|appears?)\\s+)?(?:(?:slightly|noticeably|a\\s+bit|a\\s+little|somewhat|visibly|much)\\s+)?";
+const NO_ACCESSORY_SUFFIX =
+  "(?!(?:[^\\S\\r\\n]|-)+(?:rings?|studs?|piercings?|barbells?|shields?|clamps?|pasties|covers?|tattoos?|chains?|belts?|jewell?ery)\\b)";
+const LEFT_LARGER_RE = new RegExp(
+  `\\b(?:left\\s+(?:nipple|areola)${NO_ACCESSORY_SUFFIX}\\s+${SIDE_COPULA}${SIDE_SIZE_COMP}|${SIDE_SIZE_COMP}\\s+left\\s+(?:nipple|areola)${NO_ACCESSORY_SUFFIX})\\b`,
+  "i",
+);
+const RIGHT_LARGER_RE = new RegExp(
+  `\\b(?:right\\s+(?:nipple|areola)${NO_ACCESSORY_SUFFIX}\\s+${SIDE_COPULA}${SIDE_SIZE_COMP}|${SIDE_SIZE_COMP}\\s+right\\s+(?:nipple|areola)${NO_ACCESSORY_SUFFIX})\\b`,
+  "i",
+);
+const LEFT_HIGHER_RE = new RegExp(
+  `\\b(?:left\\s+(?:nipple|areola)${NO_ACCESSORY_SUFFIX}\\s+${SIDE_COPULA}higher|higher\\s+left\\s+(?:nipple|areola)${NO_ACCESSORY_SUFFIX})\\b`,
+  "i",
+);
+const RIGHT_HIGHER_RE = new RegExp(
+  `\\b(?:right\\s+(?:nipple|areola)${NO_ACCESSORY_SUFFIX}\\s+${SIDE_COPULA}higher|higher\\s+right\\s+(?:nipple|areola)${NO_ACCESSORY_SUFFIX})\\b`,
+  "i",
 );
 const LOCAL_NIP_IN_AR = new RegExp(
   `\\b(?:(?:and\\s+)?${PRENOMINAL_MOD_WORD}\\s+){0,5}(?:nipples?|nips?)(?:\\s+(?:and\\s+)?(?!${PRENOMINAL_MOD_WORD}(?:\\s+(?:and\\s+)?${PRENOMINAL_MOD_WORD}){0,3}\\s+(?:areolas?|areolae)\\b)${PRENOMINAL_MOD_WORD}){0,4}\\b`,
   "gi",
 );
+const POST_DEGREE = "(?:a\\s+(?:little|bit)|[a-z]+ly)";
+const POST_MOD_ITEM = `(?:(?:${POST_DEGREE}\\s+){0,2}${PRENOMINAL_MOD_WORD})`;
+const NEXT_NIP_GUARD = `(?!${POST_MOD_ITEM}(?:\\s+(?:and\\s+)?${POST_MOD_ITEM}){0,3}\\s+(?:nipples?|nips?)\\b)`;
+const POST_PRED_MODS = `(?:\\s+(?:(?:that|which)\\s+)?(?:(?:are|is|look(?:s)?|seem(?:s)?|stay(?:s)?|remain(?:s)?)\\s+)?${NEXT_NIP_GUARD}${POST_MOD_ITEM}(?:\\s+(?:and\\s+)?${NEXT_NIP_GUARD}${POST_MOD_ITEM}){0,4})?`;
 const LOCAL_AR_IN_NIP = new RegExp(
-  `\\b(?:(?:and\\s+)?${PRENOMINAL_MOD_WORD}\\s+){0,5}(?:areolas?|areolae)(?:\\s+(?:and\\s+)?(?!${PRENOMINAL_MOD_WORD}(?:\\s+(?:and\\s+)?${PRENOMINAL_MOD_WORD}){0,3}\\s+(?:nipples?|nips?)\\b)${PRENOMINAL_MOD_WORD}){0,4}\\b`,
+  `\\b(?:(?:and\\s+)?${PRENOMINAL_MOD_WORD}\\s+){0,5}(?:areolas?|areolae)${POST_PRED_MODS}\\b`,
+  "gi",
+);
+const LOCAL_GLAND_IN_NIP = new RegExp(
+  `\\b(?:(?:and\\s+)?${PRENOMINAL_MOD_WORD}\\s+){0,5}${GLAND_NOUN_SRC}${POST_PRED_MODS}\\b`,
   "gi",
 );
 
@@ -1009,6 +1253,9 @@ function readNipples(
   groups: Readonly<Record<FigureGroup, number>>,
   age: number,
   rand: () => number,
+  nippleShapeOverride?: NippleShape,
+  excludeInverted?: boolean,
+  negativeAppearanceText = "",
 ): FigureIntimate["nipples"] {
   // Draw all baseline random variates unconditionally so card edits never shift unrelated traits.
   const rPig = rand();
@@ -1018,30 +1265,175 @@ function readNipples(
   const rPapH = rand();
   const rPapW = rand();
   const rMont = rand();
+  const rPuff = rand();
+  const rBorder = rand();
+  const rFirm = rand();
+  const rAsym = rand();
+  const rTex = rand();
+  const rInv = rand();
 
-  const chestClauses = [
-    ...splitClauses(breastsText, false),
-    ...splitClauses(skinText, false).filter((c) => NIPPLE_NOUN.test(c)),
-  ];
-  const nippleClauses = chestClauses
-    .filter((c) => NIPPLE_NOUN.test(c))
-    .map((c) => (BREAST_BODY_NOUN.test(c) ? c.replace(MIXED_BREAST_PREFIX, " ").trim() : c));
-  const areolaClauses = nippleClauses.filter((c) => AREOLA_NOUN.test(c));
-
-  // Strip negated nipple/areola colors, shapes, and sizes (including mixed coordinated "or"/"nor" lists)
-  // in one unified pass BEFORE color, shape, or numeric size matching.
   const excludedShapes = new Set<NippleShape>();
-  const stripNipNeg = (s: string): string =>
-    s.replace(NEG_NIP_RE, (full) => {
-      if (/\b(?:inverted|recessed|inward)\b/i.test(full)) excludedShapes.add("inverted");
-      if (/\b(?:puffy|puffed|swollen|domed)\b/i.test(full)) excludedShapes.add("puffy");
-      if (/\b(?:flat|flush)\b/i.test(full)) excludedShapes.add("flat");
-      if (/\b(?:prominent|long|protruding|tall|perky|thick|stubby|erect|hard)\b/i.test(full))
-        excludedShapes.add("prominent");
-      if (/\b(?:classic|normal|regular|typical|standard)\b/i.test(full))
-        excludedShapes.add("classic");
+  if (excludeInverted) excludedShapes.add("inverted");
+  let negatedBumpy = false;
+  let negatedAsym = false;
+  let negatedDeepInv = false;
+  let negatedMildInv = false;
+  // Consume negated modified gland phrases ("no prominent Montgomery glands") and negated
+  // degree-scoped inversion phrases ("not deeply inverted") before generic adjective negation.
+  const stripGlandNeg = (s: string): string =>
+    s.replace(NEG_GLAND_RE, () => {
+      excludedShapes.add("bumpy");
+      negatedBumpy = true;
       return " ";
     });
+  const stripDegreeInvNeg = (s: string): string =>
+    s.replace(NEG_GRADE_INV_RE, (full) => {
+      if (/\b(?:deeply|permanently|severely|fully|strongly|grade[- ]?(?:3|iii))\b/i.test(full)) {
+        negatedDeepInv = true;
+      }
+      if (/\b(?:slightly|mildly|partially|gently|grade[- ]?(?:1|i)\b)\b/i.test(full)) {
+        negatedMildInv = true;
+      }
+      if (
+        /\bgrade[- ]?(?:1|i)\b/i.test(full) &&
+        /\bgrade[- ]?(?:2|ii)\b/i.test(full) &&
+        /\bgrade[- ]?(?:3|iii)\b/i.test(full)
+      ) {
+        excludedShapes.add("inverted");
+      }
+      return " ";
+    });
+  const stripNipNeg = (s: string): string =>
+    stripDegreeInvNeg(stripGlandNeg(s)).replace(NEG_NIP_RE, (full) => {
+      if (
+        /\b(?:inverted|recessed|inward|retractile|dimpled|innie|sunken|indented|grade[- ]?(?:1|2|3|iii|ii|i))\b/i.test(
+          full,
+        )
+      )
+        excludedShapes.add("inverted");
+      if (/\b(?:puffy|puffed|poofy|swollen|domed|mounded|plump|raised|pillowy)\b/i.test(full))
+        excludedShapes.add("puffy");
+      if (/\b(?:flat|flush|low[- ]?profile|barely[- ]?raised)\b/i.test(full))
+        excludedShapes.add("flat");
+      if (
+        /\b(?:prominent|long|protruding|projecting|elongated|pronounced|tall|perky|pert|erect|hard|stiff|jutting|pebble[- ]?hard|pencil[- ]?eraser)\b/i.test(
+          full,
+        )
+      )
+        excludedShapes.add("prominent");
+      if (
+        /\b(?:broad|bulbous|mushroom|thick|stubby|wide[- ]?based|stout|chunky|wide|fat)\b/i.test(
+          full,
+        )
+      )
+        excludedShapes.add("broad");
+      if (/\b(?:conical|pointed|pointy|tapered|cone[- ]?shaped|bullet[- ]?shaped)\b/i.test(full))
+        excludedShapes.add("conical");
+      if (/\b(?:petite|tiny|small|delicate|dainty|button|little|dime(?:[- ]?sized)?)\b/i.test(full))
+        excludedShapes.add("petite");
+      if (/\b(?:bumpy|pebbled|montgomery)\b/i.test(full)) {
+        excludedShapes.add("bumpy");
+        negatedBumpy = true;
+      }
+      if (/\b(?:saucer|silver[- ]?dollar|dinner[- ]?plate|expansive|oversized)\b/i.test(full))
+        excludedShapes.add("saucer");
+      if (/\b(?:classic|normal|regular|typical|standard)\b/i.test(full))
+        excludedShapes.add("classic");
+      if (/\b(?:asymmetric(?:al)?|uneven)\b/i.test(full)) negatedAsym = true;
+      return " ";
+    });
+
+  let hasPositiveGland = false;
+  // Resolve coordinated exclusions within each field BEFORE filtering nounless clauses
+  // so lists in either `breasts` or `skin` ("not inverted, not bumpy, not conical, not saucer nipples") survive.
+  // Gland-only clauses (without a nipple/areola noun) are evaluated purely for gland polarity so surrounding
+  // body-skin prose ("pale pink skin without visible areolar glands") never overrides explicit nipple traits.
+  const hasAnyNipNeg = (c: string): boolean =>
+    HAS_NEG_NIP_RE.test(c) || HAS_NEG_GLAND_RE.test(c) || HAS_NEG_GRADE_INV_RE.test(c);
+  const UNRELATED_SUBJECT_RE =
+    /\b(?:she|he|they|her|his|their|eyes?|hair|face|nose|lips?|chin|jaw|shoulders?|waist|hips?|thighs?|legs?|arms?|belly|butt|ass|glutes|build|frame|height|weight|voice)\b/i;
+  const NEW_CLAUSE_SUBJECT_RE = /^(?:her|his|their|she|he|they|its|the)\b/i;
+  const CONTINUATION_PRED_RE =
+    /^(?:is|are|was|were|looks?|seems?|appears?|sits?|rests?|stays?|remains?|surrounded|framed|encircled|ringed|bordered|lined|edged|set|perched|placed|positioned|located|covered|dotted|dusted|sprinkled|speckled|marked|tinted|shaded|with|on|in|by|over|under|beneath|above|below|around|against|atop|across|along)\b/i;
+  const collectFieldNippleClauses = (text: string, negationsOnly = false): string[] => {
+    const kept: string[] = [];
+    for (const sentence of text.split(/[;!?\r\n]+|(?<!\d)\.(?!\d)/)) {
+      const protectedSentence = sentence.replace(NEG_GRADE_INV_RE, (m) =>
+        m.replace(/\s*,\s*(?:(?:or|nor|and)\s+)?|\s+\band\b\s+/gi, " or "),
+      );
+      const clauses = splitClauses(protectedSentence, false);
+      for (let i = 0; i < clauses.length; i++) {
+        const c = clauses[i];
+        if (
+          c === undefined ||
+          NIPPLE_OR_GLAND_NOUN.test(c) ||
+          OTHER_BODY_NOUN.test(c) ||
+          UNRELATED_SUBJECT_RE.test(c) ||
+          !hasAnyNipNeg(c)
+        ) {
+          continue;
+        }
+        let targetIsNipple = false;
+        let ownedByLaterBodyNoun = false;
+        for (let j = i + 1; j < clauses.length; j++) {
+          const next = clauses[j];
+          if (next === undefined) continue;
+          const nipIdx = next.search(NIPPLE_OR_GLAND_NOUN);
+          const otherIdx = next.search(OTHER_BODY_NOUN);
+          if (nipIdx >= 0 && (otherIdx < 0 || nipIdx < otherIdx)) {
+            targetIsNipple = true;
+            break;
+          }
+          if (otherIdx >= 0) {
+            // A bare following noun phrase ("no bumpy, raised scars surround her nipples") owns the
+            // negated modifier list forward; a new subject ("her skin is pale") or participial/
+            // prepositional continuation ("surrounded by smooth skin") does not.
+            if (!NEW_CLAUSE_SUBJECT_RE.test(next) && !CONTINUATION_PRED_RE.test(next)) {
+              ownedByLaterBodyNoun = true;
+            }
+            break;
+          }
+        }
+        // Bind trailing negated predicates ("Her nipples are pink, not inverted, and her skin is pale")
+        // backward to a preceding nipple noun in the same sentence, unless a determiner negation
+        // ("no bumpy, ...") or bare following body noun phrase owns it forward.
+        if (!targetIsNipple && !ownedByLaterBodyNoun && !/^(?:no|without)\b/i.test(c)) {
+          for (let j = i - 1; j >= 0; j--) {
+            const prev = clauses[j];
+            if (prev === undefined) continue;
+            if (NIPPLE_OR_GLAND_NOUN.test(prev)) {
+              targetIsNipple = true;
+              break;
+            }
+            if (OTHER_BODY_NOUN.test(prev) || UNRELATED_SUBJECT_RE.test(prev)) break;
+          }
+        }
+        if (targetIsNipple) stripNipNeg(c);
+      }
+      for (const c of clauses) {
+        if (!NIPPLE_OR_GLAND_NOUN.test(c)) continue;
+        if (negationsOnly) {
+          if (NIPPLE_NOUN.test(c)) stripNipNeg(c);
+          else stripGlandNeg(c);
+          continue;
+        }
+        if (NIPPLE_NOUN.test(c)) {
+          kept.push(BREAST_BODY_NOUN.test(c) ? c.replace(MIXED_BREAST_PREFIX, " ").trim() : c);
+        } else {
+          const afterNeg = stripGlandNeg(c);
+          if (GLAND_NOUN.test(afterNeg)) hasPositiveGland = true;
+        }
+      }
+    }
+    return kept;
+  };
+
+  if (negativeAppearanceText) collectFieldNippleClauses(negativeAppearanceText, true);
+  const nippleClauses = [
+    ...collectFieldNippleClauses(breastsText),
+    ...collectFieldNippleClauses(skinText),
+  ];
+  const areolaClauses = nippleClauses.filter((c) => AREOLA_NOUN.test(c));
   const cleanedNipClauses = nippleClauses.map(stripNipNeg);
   const cleanedArClauses = areolaClauses.map(stripNipNeg);
   const cleanedNip = cleanedNipClauses.join(", ");
@@ -1086,31 +1478,128 @@ function readNipples(
     roseShift = -0.25;
   }
 
-  let shape: NippleShape;
-  if (/\b(?:inverted|recessed|inward)\b/i.test(cleanedNip)) shape = "inverted";
-  else if (/\b(?:puffy|puffed|swollen|domed)\b/i.test(cleanedNip)) shape = "puffy";
-  else if (/\b(?:flat|flush)\b/i.test(cleanedNip)) shape = "flat";
-  else if (/\b(?:prominent|long|protruding|tall|perky|thick|stubby|erect|hard)\b/i.test(cleanedNip))
-    shape = "prominent";
-  else if (/\b(?:classic|normal|regular|typical|standard)\b/i.test(cleanedNip)) shape = "classic";
-  else shape = pickNippleFallback(rShape, male, excludedShapes);
-
-  // Areola diameter scale: scope out local nipple phrases in mixed clauses ("small nipples surrounded by large areolas").
-  const bustLift = breastMl > 0 ? clamp((breastMl - 280) / 1400, -0.08, 0.2) : 0;
-  let areolaScale = 0.84 + 0.34 * rAr + bustLift + ageDark * 0.4;
+  // Scope areola vs papilla clauses first so mixed phrases ("flat nipples with wide areolas",
+  // "petite button nipples with large areolas") keep papilla shape and areola scale independent.
   const arScoped = cleanedArClauses
     .map((c) => (/\bnipples?|nips?\b/i.test(c) ? c.replace(LOCAL_NIP_IN_AR, " ").trim() : c))
     .join(", ");
+  const nipOnly = cleanedNipClauses
+    .filter((c) => (!AREOLA_NOUN.test(c) && !GLAND_NOUN.test(c)) || /\bnipples?|nips?\b/i.test(c))
+    .map((c) => {
+      let s = c;
+      if (AREOLA_NOUN.test(s)) s = s.replace(LOCAL_AR_IN_NIP, " ");
+      if (GLAND_NOUN.test(s)) s = s.replace(LOCAL_GLAND_IN_NIP, " ");
+      return s.trim();
+    })
+    .join(", ");
+
+  const hasExplicitSmallAr =
+    /\b(?:tiny|small|petite|dime(?:[- ]?sized)?|narrow|little)\b/i.test(arScoped) &&
+    AREOLA_NOUN.test(arScoped);
+  const hasExplicitLargeAr =
+    /\b(?:large|wide|broad|big|generous|huge|oversized|very\s*large|saucer|silver[- ]?dollar|dinner[- ]?plate|expansive)\b/i.test(
+      arScoped,
+    ) && AREOLA_NOUN.test(arScoped);
+  const hasExplicitLargeNip = /\b(?:large|big|thick|fat|wide|broad|bulbous)\b/i.test(nipOnly);
+
+  // Tier 1: resolve explicit papilla shapes from nipOnly first so areola width, puffiness,
+  // or gland modifiers never override a stated papilla phenotype.
+  // Tier 2: fall back to areola-driven and gland-driven phenotypes when papilla shape is unstated.
+  let parsedShape: NippleShape;
   if (
-    /\b(?:tiny|small|petite|dime|narrow|little)\b/i.test(arScoped) &&
-    AREOLA_NOUN.test(arScoped)
-  ) {
-    areolaScale = 0.7 + 0.08 * rAr;
+    /\b(?:inverted|recessed|inward|retractile|dimpled|innie|sunken|indented|grade[- ]?(?:1|2|3|iii|ii|i))\b/i.test(
+      nipOnly,
+    )
+  )
+    parsedShape = "inverted";
+  else if (/\b(?:puffy|puffed|poofy|swollen|domed|mounded|pillowy)\b/i.test(nipOnly))
+    parsedShape = "puffy";
+  else if (
+    /\b(?:conical|pointed|pointy|tapered|cone[- ]?shaped|bullet[- ]?shaped)\b/i.test(nipOnly)
+  )
+    parsedShape = "conical";
+  else if (/\b(?:flat|flush|low[- ]?profile|barely[- ]?raised)\b/i.test(nipOnly))
+    parsedShape = "flat";
+  else if (
+    /\b(?:broad|bulbous|mushroom|thick|stubby|wide[- ]?based|stout|chunky|wide|fat)\b/i.test(
+      nipOnly,
+    )
+  )
+    parsedShape = "broad";
+  else if (
+    /\b(?:prominent|long|protruding|projecting|elongated|pronounced|tall|perky|pert|erect|hard|stiff|jutting|pebble[- ]?hard|pencil[- ]?eraser)\b/i.test(
+      nipOnly,
+    )
+  )
+    parsedShape = "prominent";
+  else if (/\b(?:petite|dainty|button)\b/i.test(nipOnly)) parsedShape = "petite";
+  else if (/\b(?:bumpy|pebbled)\b/i.test(nipOnly)) parsedShape = "bumpy";
+  else if (/\b(?:classic|normal|regular|typical|standard)\b/i.test(nipOnly))
+    parsedShape = "classic";
+  else if (!excludedShapes.has("petite") && /\b(?:tiny|small|delicate|little)\b/i.test(nipOnly))
+    parsedShape = "petite";
+  else if (
+    /\b(?:inverted|recessed|inward|retractile|dimpled|innie|sunken|indented|grade[- ]?(?:1|2|3|iii|ii|i))\b/i.test(
+      cleanedNip,
+    )
+  )
+    parsedShape = "inverted";
+  else if (
+    /\b(?:puffy|puffed|poofy|swollen|domed|mounded|pillowy)\b/i.test(cleanedNip) ||
+    (/\b(?:plump|raised)\b/i.test(arScoped) && AREOLA_NOUN.test(arScoped))
+  )
+    parsedShape = "puffy";
+  else if (
+    /\b(?:conical|pointed|pointy|tapered|cone[- ]?shaped|bullet[- ]?shaped)\b/i.test(cleanedNip)
+  )
+    parsedShape = "conical";
+  else if (/\b(?:flat|flush|low[- ]?profile|barely[- ]?raised)\b/i.test(cleanedNip))
+    parsedShape = "flat";
+  else if (
+    /\b(?:bumpy|pebbled)\b/i.test(cleanedNip) ||
+    (!negatedBumpy && (hasPositiveGland || GLAND_NOUN.test(cleanedNip)))
+  )
+    parsedShape = "bumpy";
+  else if (
+    /\b(?:saucer|silver[- ]?dollar|dinner[- ]?plate|expansive|oversized)\b/i.test(cleanedNip) ||
+    (/\b(?:wide|broad|huge|very\s*large|oversized)\b/i.test(arScoped) && AREOLA_NOUN.test(arScoped))
+  )
+    parsedShape = "saucer";
+  else if (/\b(?:classic|normal|regular|typical|standard)\b/i.test(cleanedNip))
+    parsedShape = "classic";
+  else if (!excludedShapes.has("petite") && hasExplicitSmallAr && !hasExplicitLargeNip)
+    parsedShape = "petite";
+  else {
+    const fallbackExcluded = new Set(excludedShapes);
+    if (hasExplicitLargeAr) fallbackExcluded.add("petite");
+    if (hasExplicitLargeNip) {
+      fallbackExcluded.add("petite");
+      fallbackExcluded.add("flat");
+    }
+    parsedShape = pickNippleFallback(rShape, male, fallbackExcluded);
+  }
+
+  if (excludeInverted && parsedShape === "inverted") {
+    parsedShape = pickNippleFallback(rShape, male, excludedShapes);
+  }
+
+  // When an explicit shape override/extraction selects the archetype, build from its preset BEFORE
+  // overlaying explicit local card dimensions so shape edits never overwrite local card measurements.
+  const shape: NippleShape = nippleShapeOverride ?? parsedShape;
+  const preset = NIPPLE_PRESETS[shape];
+
+  // Areola diameter scale: scope out local nipple phrases in mixed clauses ("small nipples surrounded by large areolas").
+  const bustLift = breastMl > 0 ? clamp((breastMl - 280) / 1400, -0.08, 0.2) : 0;
+  let areolaScale = preset.areolaScale + (rAr - 0.5) * 0.26 + bustLift + ageDark * 0.4;
+  if (hasExplicitSmallAr) {
+    areolaScale = 0.66 + 0.1 * rAr;
   } else if (
-    /\b(?:huge|very\s*large|saucer|silver\s*dollar)\b/i.test(arScoped) &&
+    /\b(?:huge|oversized|very\s*large|saucer|silver[- ]?dollar|dinner[- ]?plate|expansive)\b/i.test(
+      arScoped,
+    ) &&
     AREOLA_NOUN.test(arScoped)
   ) {
-    areolaScale = 1.46 + 0.12 * rAr;
+    areolaScale = 1.48 + 0.14 * rAr;
   } else if (
     /\b(?:large|wide|broad|big|generous)\b/i.test(arScoped) &&
     AREOLA_NOUN.test(arScoped)
@@ -1120,39 +1609,136 @@ function readNipples(
 
   // Papilla projection & width: strip local areola phrases in mixed clauses and match both prefix
   // ("tiny nipples", "large and dark nipples") and post-nominal/parenthesized ("nipples (tiny)") orders.
-  let papillaScale = 0.82 + 0.36 * rPapH;
-  let papillaWidth = 0.85 + 0.3 * rPapW;
-  const nipOnly = cleanedNipClauses
-    .filter((c) => !AREOLA_NOUN.test(c) || /\bnipples?|nips?\b/i.test(c))
-    .map((c) => (AREOLA_NOUN.test(c) ? c.replace(LOCAL_AR_IN_NIP, " ").trim() : c))
-    .join(", ");
+  let papillaScale = preset.papillaScale + (rPapH - 0.5) * 0.28;
+  let papillaWidth = preset.papillaWidth + (rPapW - 0.5) * 0.24;
   const hasNipSize = (words: string): boolean =>
     new RegExp(
       `\\b(?:${words})\\s+(?:(?:and\\s+)?${PRENOMINAL_MOD_WORD}\\s+){0,4}(?:nipples?|nips?)\\b|\\b(?:nipples?|nips?)\\s+(?:(?:are|is|look(?:s)?|seem(?:s)?|stay(?:s)?|remain(?:s)?)\\s+)?(?:(?:and\\s+)?${PRENOMINAL_MOD_WORD}\\s+){0,3}(?:${words})\\b`,
       "i",
     ).test(nipOnly);
-  if (hasNipSize("tiny|small|petite|delicate|little")) {
+  let explicitPapillaSize = false;
+  if (hasNipSize("tiny|small|petite|delicate|dainty|little")) {
     papillaScale = 0.72 + 0.08 * rPapH;
     papillaWidth = 0.78 + 0.08 * rPapW;
+    explicitPapillaSize = true;
   } else if (hasNipSize("long|tall|protruding|prominent")) {
     papillaScale = 1.38 + 0.18 * rPapH;
-  } else if (hasNipSize("large|big|thick|fat|wide")) {
+    explicitPapillaSize = true;
+  } else if (hasNipSize("large|big|thick|fat|wide|broad|bulbous")) {
     papillaScale = 1.28 + 0.16 * rPapH;
     papillaWidth = 1.28 + 0.14 * rPapW;
+    explicitPapillaSize = true;
   }
-  if (shape === "prominent") papillaScale = Math.max(papillaScale, 1.28);
-  if (shape === "flat") papillaScale = Math.min(papillaScale, 0.76);
+  if (!explicitPapillaSize) {
+    if (shape === "prominent") papillaScale = Math.max(papillaScale, 1.3);
+    if (shape === "flat") papillaScale = Math.min(papillaScale, 0.76);
+    if (shape === "broad") papillaWidth = Math.max(papillaWidth, 1.28);
+    if (shape === "petite") {
+      papillaScale = Math.min(papillaScale, 0.84);
+      papillaWidth = Math.min(papillaWidth, 0.88);
+    }
+  }
 
-  const montgomery = clamp(0.32 + 0.58 * rMont + (breastMl > 450 ? 0.1 : 0), 0.15, 1);
+  let montgomery = preset.montgomery + (rMont - 0.5) * 0.28 + (breastMl > 450 ? 0.08 : 0);
+  if (negatedBumpy || /\b(?:smooth|sleek|unblemished)\b/i.test(cleanedNip)) {
+    montgomery = Math.min(montgomery, 0.22 + 0.08 * rMont);
+  } else if (
+    shape === "bumpy" ||
+    hasPositiveGland ||
+    /\b(?:bumpy|pebbled)\b/i.test(cleanedNip) ||
+    GLAND_NOUN.test(cleanedNip)
+  ) {
+    montgomery = Math.max(montgomery, 0.84 + 0.14 * rMont);
+  }
+
+  let puffiness = preset.puffiness + (rPuff - 0.5) * 0.16;
+  const hasPuffyAreola =
+    /\b(?:puffy|puffed|poofy|swollen|domed|mounded|pillowy)\b/i.test(arScoped) ||
+    (/\b(?:plump|raised)\b/i.test(arScoped) && AREOLA_NOUN.test(arScoped));
+  if (shape === "puffy" || hasPuffyAreola) puffiness = Math.max(puffiness, 0.84 + 0.14 * rPuff);
+  else if (shape === "flat") puffiness = Math.min(puffiness, 0.12);
+
+  let borderSoftness =
+    preset.borderSoftness + (rBorder - 0.5) * 0.22 + tone * 0.14 + ageDark * 0.45;
+  if (/\b(?:crisp|sharp|defined|distinct|neat)\b/i.test(arScoped)) {
+    borderSoftness = 0.16 + 0.1 * rBorder;
+  } else if (
+    /\b(?:feathered|blended|blurred|soft[- ]?edged?|mottled|faded)\b|\bsoft\s+(?:at|around|along)\s+(?:the\s+|their\s+)?(?:edges?|borders?|margins?|rims?)\b/i.test(
+      cleanedNip,
+    )
+  ) {
+    borderSoftness = 0.78 + 0.18 * rBorder;
+  }
+
+  // Strip shade ("soft pink", "soft-pink", "soft dusty rose") and border ("soft-edged", "soft at the edges") idioms before reading mechanical softness.
+  const firmnessText = cleanedNip
+    .replace(SOFT_SHADE_RE, " ")
+    .replace(
+      /\bsoft(?:[- ]?(?:edged?|edges|borders?|margins?|rims?)|\s+(?:at|around|along)\s+(?:the\s+|their\s+)?(?:edges?|borders?|margins?|rims?))\b/gi,
+      " ",
+    );
+  let firmness = preset.firmness + (rFirm - 0.5) * 0.22 - ageDark * 0.3;
+  if (/\b(?:firm|taut|tight|hard|perky|resilient)\b/i.test(firmnessText)) {
+    firmness = Math.max(firmness, 0.74 + 0.18 * rFirm);
+  } else if (/\b(?:soft|supple|yielding|squishy|pillowy|tender)\b/i.test(firmnessText)) {
+    firmness = Math.min(firmness, 0.26 + 0.12 * rFirm);
+  }
+
+  let asymmetry = (rAsym - 0.5) * 0.12;
+  if (negatedAsym) {
+    asymmetry = 0;
+  } else if (LEFT_LARGER_RE.test(cleanedNip)) {
+    asymmetry = 0.2 + 0.1 * rAsym;
+  } else if (RIGHT_LARGER_RE.test(cleanedNip)) {
+    asymmetry = -(0.2 + 0.1 * rAsym);
+  } else if (LEFT_HIGHER_RE.test(cleanedNip)) {
+    asymmetry = 0.2 + 0.1 * rAsym;
+  } else if (RIGHT_HIGHER_RE.test(cleanedNip)) {
+    asymmetry = -(0.2 + 0.1 * rAsym);
+  } else if (/\b(?:asymmetric(?:al)?|uneven)\b/i.test(cleanedNip)) {
+    asymmetry = (rAsym < 0.5 ? -1 : 1) * (0.18 + 0.12 * Math.abs(rAsym - 0.5) * 2);
+  }
+
+  let texture = preset.texture + (rTex - 0.5) * 0.22 + ageDark * 0.35;
+  if (/\b(?:smooth|sleek)\b/i.test(cleanedNip)) {
+    texture = Math.min(texture, 0.24 + 0.1 * rTex);
+  } else if (/\b(?:textured|pebbled|crinkled|wrinkled|ridged|bumpy)\b/i.test(cleanedNip)) {
+    texture = Math.max(texture, 0.74 + 0.2 * rTex);
+  }
+
+  let inversion = shape === "inverted" ? preset.inversion + (rInv - 0.5) * 0.24 : 0;
+  if (shape === "inverted") {
+    if (
+      !negatedDeepInv &&
+      /\b(?:(?:deeply|permanently|severely|fully|strongly)(?:\s+[a-z-]+)?\s+(?:inverted|recessed|sunken|indented)|grade[- ]?(?:3|iii))\b/i.test(
+        cleanedNip,
+      )
+    ) {
+      inversion = 0.88 + 0.1 * rInv;
+    } else if (
+      !negatedMildInv &&
+      /\b(?:(?:slightly|mildly|partially|gently)(?:\s+[a-z-]+)?\s+(?:inverted|recessed|indented)|grade[- ]?(?:1|i)\b|shy|retractile)\b/i.test(
+        cleanedNip,
+      )
+    ) {
+      inversion = 0.38 + 0.14 * rInv;
+    }
+  }
 
   return {
-    areolaScale: clamp(areolaScale, 0.62, 1.62),
-    papillaScale: clamp(papillaScale, 0.65, 1.65),
-    papillaWidth: clamp(papillaWidth, 0.72, 1.45),
+    areolaScale: clamp(areolaScale, 0.55, 1.75),
+    papillaScale: clamp(papillaScale, 0.55, 1.75),
+    papillaWidth: clamp(papillaWidth, 0.65, 1.55),
     shape,
     pigmentShift: clamp(pigmentShift, -1, 1),
     roseShift: clamp(roseShift, -0.5, 1),
-    montgomery,
+    montgomery: clamp(montgomery, 0.1, 1),
+    puffiness: clamp(puffiness, 0, 1),
+    borderSoftness: clamp(borderSoftness, 0.1, 1),
+    firmness: clamp(firmness, 0.1, 1),
+    asymmetry: clamp(asymmetry, -0.35, 0.35),
+    texture: clamp(texture, 0.15, 1),
+    inversion: clamp(inversion, 0, 1),
   };
 }
 
@@ -2068,6 +2654,7 @@ export function readIntimate(input: {
   buildText?: string;
   genitalsText: string;
   skinText: string;
+  negativeAppearanceText?: string;
   male: number;
   breastMl: number;
   glutesSd?: number;
@@ -2078,6 +2665,8 @@ export function readIntimate(input: {
   age: number;
   activity: number;
   seed: number;
+  nippleShapeOverride?: NippleShape | undefined;
+  excludeInvertedNipple?: boolean;
 }): FigureIntimate {
   return {
     anatomy: resolveAnatomy(input.genitalsText, input.male),
@@ -2101,6 +2690,9 @@ export function readIntimate(input: {
       input.groups,
       input.age,
       prng(input.seed ^ 0x3b8c91d5),
+      input.nippleShapeOverride,
+      input.excludeInvertedNipple,
+      input.negativeAppearanceText ?? "",
     ),
     penis: readPenis(
       input.genitalsText,

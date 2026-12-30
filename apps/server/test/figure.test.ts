@@ -294,6 +294,196 @@ describe("figure profiles store and API", () => {
     expect(calls()).toBe(1);
   });
 
+  it("reads pending v5 nipples once even after a local refit and overlays sparse answers onto saved measurements", async () => {
+    const entry = makeEntry();
+    const name = entry.anchor.name;
+    // 1. Sparse shape-only pending reread overlays shape onto saved measurements without losing scale/width/pigment.
+    {
+      const { app, stores, characterId, calls } = setup([
+        answer({
+          subjects: [
+            {
+              name,
+              age: 46,
+              heightCm: 188,
+              face: { noseWidth: 1.8 },
+              intimate: { breasts: { shape: "round" }, nipples: { shape: "saucer" } },
+            },
+          ],
+        }),
+      ]);
+      stores.castSheets.put(characterId, { fingerprint: fingerprintOf(card), entries: [entry] });
+      const extracted = {
+        name,
+        age: 29,
+        ageSource: fingerprintOf(card),
+        heightCm: 169,
+        weightKg: 61,
+        face: { noseWidth: -0.4 },
+        intimate: {
+          breasts: { shape: "teardrop" as const },
+          nipples: {
+            shape: "classic" as const,
+            areolaScale: 1.6,
+            papillaWidth: 1.25,
+            pigmentShift: -0.4,
+          },
+        },
+      };
+      const overrides = { height: 171 };
+      const prior = resolveFigureSubject({
+        entry,
+        extracted: { ...extracted, nipplesPending: true },
+        overrides,
+        newSeed: () => 428,
+      });
+      stores.figureProfiles.put(characterId, {
+        appearanceHash: figureAppearanceHashV2([entry], card.tags),
+        subjects: [{ ...prior, version: FIGURE_PROFILE_VERSION - 1 }],
+      });
+      const analyze = async (model?: string, force?: boolean) => {
+        const response = await app.request(
+          `/api/figure/${characterId}/analyze`,
+          postJson({ model, ...(force ? { force } : {}) }),
+        );
+        return figureProfileResponseSchema.parse(await response.json()).profile;
+      };
+      expect((await analyze())?.subjects[0]?.extracted?.nipplesPending).toBe(true);
+      expect(calls()).toBe(0);
+      const fitted = await analyze("fake-model");
+      const subject = fitted?.subjects[0];
+      expect(subject?.extracted).toEqual({
+        ...extracted,
+        intimate: {
+          breasts: { shape: "teardrop" },
+          nipples: {
+            shape: "saucer",
+            areolaScale: 1.6,
+            papillaWidth: 1.25,
+            pigmentShift: -0.4,
+          },
+        },
+      });
+      expect(subject).toMatchObject({
+        seed: 428,
+        overrides,
+        spec: {
+          height: 171,
+          age: 29,
+          face: { noseWidth: -0.4 },
+          intimate: {
+            breasts: { shape: "teardrop" },
+            nipples: { shape: "saucer", areolaScale: 1.6, papillaWidth: 1.25, pigmentShift: -0.4 },
+          },
+        },
+      });
+      expect(await analyze("fake-model")).toEqual(fitted);
+      expect(calls()).toBe(1);
+    }
+
+    // 2. Pending reread that omits nipples keeps saved measurements intact, while explicit force refresh replaces them.
+    {
+      const { app, stores, characterId, calls } = setup([
+        answer({ subjects: [{ name, age: 29, heightCm: 169 }] }),
+        answer({
+          subjects: [
+            {
+              name,
+              age: 29,
+              heightCm: 169,
+              intimate: { nipples: { shape: "petite", areolaScale: 0.7 } },
+            },
+          ],
+        }),
+      ]);
+      stores.castSheets.put(characterId, { fingerprint: fingerprintOf(card), entries: [entry] });
+      const savedExtracted = {
+        name,
+        age: 29,
+        ageSource: fingerprintOf(card),
+        heightCm: 169,
+        intimate: { nipples: { shape: "classic" as const, areolaScale: 1.6, papillaWidth: 1.25 } },
+      };
+      const prior = resolveFigureSubject({
+        entry,
+        extracted: { ...savedExtracted, nipplesPending: true },
+        newSeed: () => 429,
+      });
+      stores.figureProfiles.put(characterId, {
+        appearanceHash: figureAppearanceHashV2([entry], card.tags),
+        subjects: [{ ...prior, version: FIGURE_PROFILE_VERSION - 1 }],
+      });
+      const analyze = async (model?: string, force?: boolean) => {
+        const response = await app.request(
+          `/api/figure/${characterId}/analyze`,
+          postJson({ model, ...(force ? { force } : {}) }),
+        );
+        return figureProfileResponseSchema.parse(await response.json()).profile;
+      };
+      const kept = await analyze("fake-model");
+      expect(kept?.subjects[0]?.extracted).toEqual(savedExtracted);
+      expect(await analyze("fake-model")).toEqual(kept);
+      expect(calls()).toBe(1);
+      const refreshed = await analyze("fake-model", true);
+      expect(refreshed?.subjects[0]?.extracted?.intimate?.nipples).toEqual({
+        shape: "petite",
+        areolaScale: 0.7,
+      });
+      expect(calls()).toBe(2);
+    }
+
+    // 3. Pending reread with inversion-only answer drops conflicting inherited shape (both 0 and >0.05).
+    for (const [savedShape, freshInv, expectInverted] of [
+      ["inverted", 0, false],
+      ["classic", 0.95, true],
+    ] as const) {
+      const { app, stores, characterId, calls } = setup([
+        answer({
+          subjects: [
+            { name, age: 29, heightCm: 169, intimate: { nipples: { inversion: freshInv } } },
+          ],
+        }),
+      ]);
+      stores.castSheets.put(characterId, { fingerprint: fingerprintOf(card), entries: [entry] });
+      const savedExtracted = {
+        name,
+        age: 29,
+        ageSource: fingerprintOf(card),
+        heightCm: 169,
+        intimate: {
+          nipples: {
+            shape: savedShape,
+            areolaScale: 1.45,
+            ...(savedShape === "inverted" ? { inversion: 0.8 } : {}),
+          },
+        },
+      };
+      const prior = resolveFigureSubject({
+        entry,
+        extracted: { ...savedExtracted, nipplesPending: true },
+        newSeed: () => 1,
+      });
+      stores.figureProfiles.put(characterId, {
+        appearanceHash: figureAppearanceHashV2([entry], card.tags),
+        subjects: [{ ...prior, version: FIGURE_PROFILE_VERSION - 1 }],
+      });
+      const response = await app.request(
+        `/api/figure/${characterId}/analyze`,
+        postJson({ model: "fake-model" }),
+      );
+      const subject = figureProfileResponseSchema.parse(await response.json()).profile?.subjects[0];
+      expect(calls()).toBe(1);
+      expect(subject?.spec.intimate.nipples.areolaScale).toBe(1.45);
+      if (expectInverted) {
+        expect(subject?.spec.intimate.nipples.shape).toBe("inverted");
+        expect(subject?.spec.intimate.nipples.inversion).toBeCloseTo(0.95, 5);
+      } else {
+        expect(subject?.spec.intimate.nipples.shape).not.toBe("inverted");
+        expect(subject?.spec.intimate.nipples.inversion).toBe(0);
+      }
+    }
+  });
+
   it("gives identical namesakes on separate cards distinct stable detail without moving measurements", async () => {
     const { app, stores, characterId } = setup();
     const entry = makeEntry();

@@ -5,6 +5,8 @@ import { taggedCardKind } from "../creator/saved-art-source.ts";
 import { resolveFrame, typicalGirths } from "./anthropometry.ts";
 import {
   appearanceCues,
+  isNippleAppearanceNoun,
+  nippleNegativeCues,
   noncurrent,
   withAppearanceCues,
   withoutDeniedMarks,
@@ -16,7 +18,12 @@ import {
   readPregnancy,
 } from "./conditions.ts";
 import { hairShape } from "./hair.ts";
-import { readIntimate, splitClauses, stripNegatedSeatText } from "./intimate.ts";
+import {
+  normalizeModifierParens,
+  readIntimate,
+  splitClauses,
+  stripNegatedSeatText,
+} from "./intimate.ts";
 import type { FigureExtractSubject, FigureUserOverrides } from "./profile.ts";
 import {
   DEFAULT_PROPORTIONS,
@@ -1758,7 +1765,8 @@ function readPubic(raw: string): { pubic: FigurePubic; stated: boolean } {
   return { pubic: "natural", stated: false };
 }
 
-const LOCAL_NIPPLE_NOUN = /\b(?:nipples?|nips?|areolas?|areolae)\b/i;
+const LOCAL_NIPPLE_NOUN =
+  /\b(?:nipples?|nips?|areolas?|areolae|(?:montgomery(?:['’]s)?|areolar)\s*(?:glands?|tubercles?|bumps?))\b/i;
 const BODY_OR_BUST_NOUN = /\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b/i;
 // Group adjectives after an explicit introduction such as "with tiny,
 // pale pink nipples". In a plain list each comma can start a new feature.
@@ -1767,19 +1775,52 @@ const NIPPLE_MODIFIERS = new RegExp(
   "gi",
 );
 const LOCAL_NIPPLE_PHRASE =
-  /\b(?:(?:bearing|having|showing|featuring|(?:topped|capped|tipped)\s+with)\s+(?:(?!\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b)[a-z0-9-]+\s+)*|(?:(?!\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b)[a-z0-9-]+\s+){0,8})(?:nipples?|nips?|areolas?|areolae)\b/gi;
+  /\b(?:(?:bearing|having|showing|featuring|(?:topped|capped|tipped)\s+with)\s+(?:(?!\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b)[a-z0-9-]+\s+)*|(?:(?!\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b)[a-z0-9-]+\s+){0,8})(?:nipples?|nips?|areolas?|areolae|(?:montgomery(?:['’]s)?|areolar)\s*(?:glands?|tubercles?|bumps?))\b/gi;
+// Standalone colour/shade or nipple-exclusive modifier clauses that belong to an immediately
+// following comma-connected nipple/areola clause ("Pale, very pink nipples", "Bright pink, erect nipples"),
+// excluding bust-size adjectives ("huge, dark nipples"), full predicates ("Her skin is dark, pink nipples"),
+// and separate sentences/with-clauses ("Dark. Pink nipples.", "Dark with pink nipples").
+const COLOR_PREFIX_WORD =
+  "(?:very|slightly|somewhat|fairly|quite|rather|extremely|remarkably|strikingly|particularly|overly|bright|rich|warm|cool|muted|faint|pale|baby|light|soft|shell|dusty|dark|deep|pink|rosy|rose|mauve|berry|plum|peach(?:y)?|coral|blush|brown|tan|caramel|cinnamon|tawny|honey|chocolate|mocha|cocoa|espresso|ebony|black|puffy|puffed|poofy|inverted|recessed|retractile|dimpled|innie|bumpy|pebbled|saucer|silver[- ]?dollar|dinner[- ]?plate|dime[- ]?sized|feathered|soft[- ]?edged)";
+const BARE_NIPPLE_COLOR_PREFIX = new RegExp(
+  `^${COLOR_PREFIX_WORD}(?:[-\\s]+${COLOR_PREFIX_WORD})*$`,
+  "i",
+);
+const NIPPLE_OWNER_CLAUSE_REJECT =
+  /^(?:her|his|their|she|he|they|its|the|an?|no|not|without|never)\b|\b(?:is|are|was|were|be|been|have|has|had|looks?|seems?|appears?|sits?|stays?|remains?|shows?|bears?|features?)\b/i;
 const LOCAL_BREAST_POLE_PHRASE =
   /\b(?:(?:full|heavy|flat|slight)[-\s]+(?:upper|lower|top|bottom)(?:[-\s]+(?:pole|half))?|(?:top|bottom)[-\s]+heavy|heavy[-\s]+hanging)\b/gi;
 
 /** Removes local nipple/areola phrases (including coordinated adjectives & parentheticals) while preserving body skin and bust words. */
 function withoutNippleClauses(text: string): string {
   const kept: string[] = [];
-  for (const part of splitClauses(text, false)) {
-    if (!LOCAL_NIPPLE_NOUN.test(part)) {
-      kept.push(part);
-    } else if (BODY_OR_BUST_NOUN.test(part)) {
-      const cleaned = part.replace(LOCAL_NIPPLE_PHRASE, " ").trim();
-      if (cleaned !== "") kept.push(cleaned);
+  const normalized = normalizeModifierParens(text, false);
+  // Keep hard boundaries (sentences, semicolons, "with", "but") intact so a standalone skin tone
+  // ("Dark. Pink nipples.", "Dark with pink nipples") never attaches to a later nipple phrase.
+  for (const segment of normalized.split(/[;!?\r\n]+|(?<!\d)\.(?!\d)|\b(?:with|but)\b/i)) {
+    const parts = splitClauses(segment, false);
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (part === undefined) continue;
+      if (!LOCAL_NIPPLE_NOUN.test(part)) {
+        if (BARE_NIPPLE_COLOR_PREFIX.test(part)) {
+          let j = i + 1;
+          while (j < parts.length && BARE_NIPPLE_COLOR_PREFIX.test(parts[j] ?? "")) j++;
+          const owner = parts[j];
+          if (
+            owner !== undefined &&
+            LOCAL_NIPPLE_NOUN.test(owner) &&
+            !BODY_OR_BUST_NOUN.test(owner) &&
+            !NIPPLE_OWNER_CLAUSE_REJECT.test(owner)
+          ) {
+            continue;
+          }
+        }
+        kept.push(part);
+      } else if (BODY_OR_BUST_NOUN.test(part)) {
+        const cleaned = part.replace(LOCAL_NIPPLE_PHRASE, " ").trim();
+        if (cleaned !== "") kept.push(cleaned);
+      }
     }
   }
   return kept.join(", ");
@@ -1833,7 +1874,9 @@ function readSkin(anchor: FigureSubject["anchor"], groups: Record<FigureGroup, n
 function readMale({ gender, breasts }: FigureSubject["anchor"]): number {
   if (gender === "male") return 1;
   if (gender === "female") return 0;
-  const b = breasts.trim();
+  if (readBust(breasts, 75) !== undefined || breastVolumes(breasts, "field").volume !== undefined)
+    return 0;
+  const b = withoutNippleClauses(breasts).trim();
   const flatOrMale =
     FLAT_CHEST.test(b) || /\b(?:masculine chest|male chest|pectorals?|pecs)\b/i.test(b);
   if (b === "" || (flatOrMale && readBust(b, 75) === undefined)) return 0.5;
@@ -1860,6 +1903,7 @@ type Measurements = Pick<
   | "cupSize"
   | "statedBreastMl"
   | "breastMl"
+  | "intimate"
 >;
 
 /** An inferred intensity can refine a named trait, but cannot turn narrow
@@ -1887,7 +1931,7 @@ export function readFigure(
   explicitSeed?: number,
   extracted?: Measurements,
   appearance = "",
-  edits?: Pick<FigureUserOverrides, "height" | "weight" | "male" | "age" | "activity">,
+  edits?: Pick<FigureUserOverrides, "height" | "weight" | "male" | "age" | "activity" | "intimate">,
 ): FigureSpec {
   const { anchor, cues, stated: card } = readAppearance(sheet, appearance);
   const localAge = readAge(anchor.age);
@@ -2029,17 +2073,40 @@ export function readFigure(
 
   const activity =
     edits?.activity ?? direct.activity ?? extracted?.activity ?? build.activity ?? 1.4;
+  const extraNippleCues = cues
+    .filter(
+      ({ field, noun, phrase }) =>
+        field === "breasts" &&
+        isNippleAppearanceNoun(noun) &&
+        !anchor.breasts.toLowerCase().includes(phrase),
+    )
+    .map(({ phrase }) => phrase)
+    .join(", ");
+  const breastsBase = extraNippleCues
+    ? anchor.breasts
+      ? `${anchor.breasts}, ${extraNippleCues}`
+      : extraNippleCues
+    : anchor.breasts;
+  const extractedNippleShape =
+    extracted?.intimate?.nipples?.shape ??
+    ((extracted?.intimate?.nipples?.inversion ?? 0) > 0.05 ? "inverted" : undefined);
+  const excludeInvertedNipple =
+    edits?.intimate?.nippleShape === undefined &&
+    extracted?.intimate?.nipples?.shape === undefined &&
+    extracted?.intimate?.nipples?.inversion !== undefined &&
+    extracted.intimate.nipples.inversion <= 0.05;
   const intimate = readIntimate({
     breastsText:
       measures.augmented === false
-        ? anchor.breasts.replace(/\b(?:silicone|augmented|implants?|boob job)\b/gi, "")
+        ? breastsBase.replace(/\b(?:silicone|augmented|implants?|boob job)\b/gi, "")
         : measures.augmented
-          ? `augmented, ${anchor.breasts}`
-          : anchor.breasts,
+          ? `augmented, ${breastsBase}`
+          : breastsBase,
     assText: anchor.ass,
     buildText: anchor.build,
     genitalsText: anchor.genitals,
     skinText: anchor.skin,
+    negativeAppearanceText: nippleNegativeCues(appearance),
     male,
     breastMl: breast,
     glutesSd: glutes,
@@ -2050,6 +2117,8 @@ export function readFigure(
     age,
     activity,
     seed,
+    nippleShapeOverride: edits?.intimate?.nippleShape ?? extractedNippleShape,
+    excludeInvertedNipple,
   });
 
   return {

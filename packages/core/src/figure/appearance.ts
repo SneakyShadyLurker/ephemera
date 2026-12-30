@@ -68,11 +68,25 @@ export function noncurrent(text: string, at: number): boolean {
   );
 }
 
+const NIPPLE_APPEARANCE_NOUN =
+  /^(?:nipples?|nips?|areolas?|areolae|(?:montgomery(?:['’]s)?|areolar)\s+(?:glands?|tubercles?|bumps?))$/i;
+
+export function isNippleAppearanceNoun(noun: string): boolean {
+  return NIPPLE_APPEARANCE_NOUN.test(noun);
+}
+
+const NIPPLE_CUE_MOD =
+  /^(?:classic|normal|regular|typical|standard|petite|tiny|small|delicate|dainty|little|button|dime|dime-sized|narrow|puffy|puffed|swollen|domed|pillowy|mounded|plump|raised|poofy|prominent|long|protruding|tall|perky|erect|hard|pronounced|projecting|elongated|pert|stiff|jutting|pebble-hard|pencil-eraser|broad|bulbous|mushroom|thick|stubby|wide-based|stout|chunky|wide|fat|large|big|generous|conical|pointed|pointy|tapered|cone-shaped|bullet-shaped|flat|flush|low-profile|barely-raised|inverted|recessed|inward|retractile|dimpled|innie|sunken|indented|grade-i|grade-ii|grade-iii|bumpy|pebbled|textured|crinkled|wrinkled|ridged|smooth|sleek|unblemished|saucer|silver-dollar|dinner-plate|expansive|huge|oversized|crisp|sharp|defined|distinct|neat|feathered|blended|blurred|soft-edged|mottled|faded|firm|taut|tight|resilient|soft|supple|yielding|squishy|tender|asymmetric|asymmetrical|uneven|visible|noticeable|extra|pink|rosy|rose|mauve|berry|plum|peach|peachy|coral|blush|brown|tan|caramel|cinnamon|tawny|honey|chocolate|mocha|cocoa|espresso|ebony|black|dark)$/;
+const NIPPLE_SHADE = /^(?:pale|baby|light|soft|shell|dusty|dark|deep)$/;
+const NIPPLE_DEGREE =
+  /^(?:deeply|permanently|severely|fully|strongly|mildly|partially|gently|softly)$/;
+
 const NOUNS = {
   build:
     /\b(?:build|frame|physique|figure|silhouette|body(?![- ](?:fat|hair|art|paint|language|weight|temperature|mass|piercings?)\b)|woman|man|person|shoulders|waist|hips|thighs|legs|arms|belly|tummy|stomach|abdomen|midriff|abs)\b/i,
   ass: /\b(?:buttocks?|butt|bottom|backside|glutes|ass|arse|rump)\b/i,
-  breasts: /\b(?:(?:breast|silicone|saline) implants?|breasts?|bust|chest)\b/i,
+  breasts:
+    /\b(?:(?:breast|silicone|saline) implants?|breasts?|bust|chest|(?:montgomery(?:['’]s)?|areolar)\s+(?:glands?|tubercles?|bumps?)|nipples?|nips?|areolas?|areolae)\b/i,
   face: /\b(?:face|features|nose|lips?|mouth|chin|jaw(?:line)?|cheek(?:bones?|s)?|forehead|(?:eye)?brows?|eyelids?|lashes|temples?|ears?|earlobes?|nostrils?|philtrum|hairline|dimples?|skull|teeth)\b/i,
   eyes: /\beyes?\b/i,
   skin: /\b(?:skin|complexion)\b/i,
@@ -153,6 +167,7 @@ function describes(field: Field, noun: string, word: string): boolean {
         /^(?:lifted|tight|high|low|soft|pert|sagging|athletic|compact)$/.test(word)
       );
     case "breasts":
+      if (NIPPLE_APPEARANCE_NOUN.test(noun)) return NIPPLE_CUE_MOD.test(word);
       return (
         bustInWords(word) !== undefined ||
         /^(?:round|shallow|teardrop|conical|bell-shaped|pear-shaped|perky|pendulous|sagging|asymmetric|uneven|wide-set|close-set|natural|augmented|firm|soft)$/.test(
@@ -201,7 +216,7 @@ export interface AppearanceCue {
 /** A partial colour match must not bring an unrelated hyphenated suffix into canon. */
 function compound(field: Field, noun: string, word: string) {
   return (
-    /^(?:(?:bell|pear|diamond|heart|almond|v)-shaped|(?:close|deep|wide|narrow)-set|nipped-in|high-bridged|heavy-lidded|sun-kissed)$/.test(
+    /^(?:(?:bell|pear|diamond|heart|almond|v|cone|bullet)-shaped|(?:close|deep|wide|narrow)-set|nipped-in|high-bridged|heavy-lidded|sun-kissed|dime-sized|silver-dollar|dinner-plate|low-profile|wide-based|soft-edged|barely-raised|pebble-hard|pencil-eraser|grade-i{1,3})$/.test(
       word,
     ) ||
     HAIR_LENGTHS.some(([pattern]) => pattern.exec(word)?.[0] === word) ||
@@ -280,8 +295,28 @@ export function appearanceCues(source: string): AppearanceCue[] {
   const text = withoutDeniedMarks(source)
     .toLowerCase()
     .replace(/[‐‑‒–—]/g, "-")
-    .replace(/\b(heart|almond|pear|bell|diamond) shaped\b/g, "$1-shaped")
+    .replace(/\b(heart|almond|pear|bell|diamond|cone|bullet) shaped\b/g, "$1-shaped")
     .replace(/\b(wide|close|deep|narrow) set\b/g, "$1-set")
+    .replace(/\bdime sized\b/g, "dime-sized")
+    .replace(/\bsilver dollar\b/g, "silver-dollar")
+    .replace(/\bdinner plate\b/g, "dinner-plate")
+    .replace(/\blow profile\b/g, "low-profile")
+    .replace(/\bwide based\b/g, "wide-based")
+    .replace(
+      /\bsoft(?:\s+(?:at|around|along)\s+(?:the\s+|their\s+)?(?:edges?|borders?|margins?|rims?)|[- ]?(?:edged?|edges|borders?))\b/g,
+      "soft-edged",
+    )
+    .replace(/\bbarely raised\b/g, "barely-raised")
+    .replace(/\bpebble hard\b/g, "pebble-hard")
+    .replace(/\bpencil eraser\b/g, "pencil-eraser")
+    .replace(/\bgrade[- ]?(?:3|iii)\b/g, "grade-iii")
+    .replace(/\bgrade[- ]?(?:2|ii)\b/g, "grade-ii")
+    .replace(/\bgrade[- ]?(?:1|i)\b/g, "grade-i")
+    .replace(
+      /\b(nipples?|nips?|inverted|recessed|sunken|indented)\s*\(\s*(grade-i{1,3})\s*\)/g,
+      "$1 $2",
+    )
+    .replace(/\b(nipples?|nips?|inverted|recessed|sunken|indented),\s*(grade-i{1,3})\b/g, "$1 $2")
     .replace(/\bbottom[- ](?=lips?\b)/g, "lower ")
     .replace(/\btop[- ](?=lips?\b)/g, "upper ")
     .replace(/\b(shoulder|waist|chin|jaw|ear|hip|thigh|knee|ankle|floor) length\b/g, "$1-length")
@@ -298,6 +333,30 @@ export function appearanceCues(source: string): AppearanceCue[] {
     const faint = /\b(?:light|few|faint|dusting|sprinkling|lightly)\b[^,;.\n]{0,20}$/.test(before);
     cues.push({ field: "skin", noun: "freckles", phrase: faint ? "faint freckles" : "freckles" });
     break;
+  }
+  // Preserve explicit unilateral nipple/areola asymmetry comparisons ("her right nipple is larger").
+  const sideAsymRe =
+    /\b(left|right)\s+(nipple|areola)\s+(?:(?:is|looks?|seems?|sits?|appears?)\s+)?(?:(?:slightly|noticeably|a\s+bit|a\s+little|somewhat|visibly|much)\s+)?(larger|bigger|fuller|higher)\b|\b(larger|bigger|fuller|higher)\s+(left|right)\s+(nipple|areola)\b/g;
+  for (const m of text.matchAll(sideAsymRe)) {
+    const before = text.slice(Math.max(0, m.index - 85), m.index);
+    const afterMatch = text.slice(m.index + m[0].length, m.index + m[0].length + 40);
+    if (
+      noncurrent(text, m.index) ||
+      /^(?:[^\S\r\n]|-)+(?:rings?|studs?|piercings?|barbells?|shields?|clamps?|pasties|covers?|tattoos?|chains?|belts?|jewell?ery)\b/.test(
+        afterMatch,
+      ) ||
+      /\b(?:tattoo|photo(?:graph)?|picture|portrait|painting|print) (?:of|showing|depicting)\b[^,;.\n]*$/.test(
+        before,
+      ) ||
+      /\b(?:another|other|than|beside|partner|brother|sister|mother|father)\b[^.;\n]*$/.test(before)
+    )
+      continue;
+    const side = m[1] ?? m[5];
+    const part = m[2] ?? m[6];
+    const comp = m[3] ?? m[4];
+    if (side && part && comp) {
+      cues.push({ field: "breasts", noun: part, phrase: `${side} ${part} ${comp}` });
+    }
   }
   // A modifier already read after one noun can't also precede the next
   // one in a list such as "hips narrow, waist wide".
@@ -323,7 +382,9 @@ export function appearanceCues(source: string): AppearanceCue[] {
     if (
       noncurrent(text, match.index) ||
       /\b(?:without|lacks?|no)\s+(?:[a-z-]+\s+){0,3}$/.test(before.split(/\band\b/).at(-1) ?? "") ||
-      /^[- ](?:rings?|studs?|piercings?|tattoos?|chains?|belts?|jewell?ery)\b/.test(after) ||
+      /^(?:[^\S\r\n]|-)+(?:rings?|studs?|piercings?|barbells?|shields?|clamps?|pasties|covers?|tattoos?|chains?|belts?|jewell?ery)\b/.test(
+        after,
+      ) ||
       (noun === "bottom" && /^[- ](?:eyelids?|(?:eye)?lashes|teeth|tooth|half|of)\b/.test(after)) ||
       /^-(?:length|high|deep|level|long)\b/.test(after) ||
       (field === "hair" && /\b(?:pubic|body|facial|chest|arm|leg|underarm)\s+$/.test(before))
@@ -374,8 +435,10 @@ export function appearanceCues(source: string): AppearanceCue[] {
         }
         if (field === "build" && !WHOLE.test(noun) && /^(?:smooth|pale|bare|tanned)$/.test(word))
           continue;
+        const isNipNoun = field === "breasts" && NIPPLE_APPEARANCE_NOUN.test(noun);
         if (
           ((field === "eyes" || field === "hair") && SHADE.test(word)) ||
+          (isNipNoun && (NIPPLE_SHADE.test(word) || NIPPLE_DEGREE.test(word))) ||
           (/^lips?$/.test(noun) && /^(?:upper|lower)$/.test(word)) ||
           (field === "hair" && /^(?:high|low)$/.test(word))
         ) {
@@ -385,7 +448,19 @@ export function appearanceCues(source: string): AppearanceCue[] {
         if (!DEGREE.test(word) && !describes(field, noun, word)) break;
         found.push(word);
       }
-      if (!found.some((word) => !DEGREE.test(word) && describes(field, noun, word))) continue;
+      const isNipNoun = field === "breasts" && NIPPLE_APPEARANCE_NOUN.test(noun);
+      if (
+        !found.some(
+          (word) =>
+            !DEGREE.test(word) &&
+            !(
+              isNipNoun &&
+              (NIPPLE_DEGREE.test(word) || (NIPPLE_SHADE.test(word) && !NIPPLE_CUE_MOD.test(word)))
+            ) &&
+            describes(field, noun, word),
+        )
+      )
+        continue;
       if (!prefix) {
         let cursor = 0;
         for (const word of found) {
@@ -397,7 +472,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
       words.push(...(prefix ? found.reverse() : found));
     }
     if (!words.length) continue;
-    const label = WHOLE.test(noun) ? "build" : noun;
+    const label = WHOLE.test(noun) ? "build" : noun.replace(/\bmontgomery['’]s\b/i, "montgomery");
     let phrase = `${words.join(" ")} ${label}`;
     if (field === "hair") {
       phrase = phrase
@@ -470,4 +545,67 @@ export function withAppearanceCues(anchor: CastAnchor, cues: readonly Appearance
     if (value.length <= castFieldLimit(field)) result[field] = value;
   }
   return result;
+}
+
+const NEG_APPEARANCE_CUE = /\b(?:not|never|no|without|neither|nor|lack(?:s|ing)?|free\s+of)\b/i;
+const NIPPLE_NEG_SCOPE_NOUN =
+  /\b(?:nipples?|nips?|areolas?|areolae|(?:montgomery(?:['’]s)?|areolar)\s*(?:glands?|tubercles?|bumps?))\b/i;
+const APPEARANCE_OTHER_PERSON =
+  /\b(?:another|other|than|beside|partner|brother|sister|mother|father)\b/i;
+const APPEARANCE_DEPICTION =
+  /\b(?:tattoo|photo(?:graph)?|picture|portrait|painting|print) (?:of|showing|depicting)\b/i;
+
+// Split a sentence at an explicit contrast or temporal transition ONLY when followed by an
+// independent present subject+verb clause ("used to ..., but her nipples are not inverted",
+// "used to ..., and now her nipples are not inverted", "used to ..., however, her nipples are not inverted"),
+// keeping coordinated objects ("used to have breasts but no prominent Montgomery glands"),
+// inline adverbs ("are currently not inverted", "her sister now shows ..."), and bare denials intact.
+const PRESENT_FINITE_VERB =
+  "(?:are|is|am|have|has|do(?:es)?|aren['’]t|isn['’]t|haven['’]t|hasn['’]t|don['’]t|doesn['’]t|look(?:s)?|seem(?:s)?|appear(?:s)?|stay(?:s)?|remain(?:s)?|sit(?:s)?|stand(?:s)?|feel(?:s)?|lack(?:s)?|show(?:s)?|bear(?:s)?|feature(?:s)?)";
+const TIME_TRANSITION = "(?:now|currently|today|presently|these\\s+days)";
+const INDEPENDENT_PRESENT_LOOKAHEAD = `(?=(?:${TIME_TRANSITION}(?:,\\s*|\\s+))?(?:(?:she|he|they|her|his|their|the)\\b|${NIPPLE_NEG_SCOPE_NOUN.source})[^;!?]*\\b${PRESENT_FINITE_VERB}\\b)`;
+const INDEPENDENT_CONTRAST = new RegExp(
+  `(?:,\\s*|\\s+)\\b(?:but|however|whereas|while)\\b(?:,\\s*|\\s+)${INDEPENDENT_PRESENT_LOOKAHEAD}` +
+    `|(?:,\\s*(?:and\\s+)?|\\s+and\\s+)\\b${TIME_TRANSITION}\\b(?:,\\s*|\\s+)${INDEPENDENT_PRESENT_LOOKAHEAD}`,
+  "i",
+);
+
+/**
+ * Extracts current, subject-scoped clauses from `<appearance>` that negate
+ * nipple, areola, or Montgomery-gland traits so local fallback selection honors
+ * exclusions without writing negative prose into canonical cast anchors.
+ */
+export function nippleNegativeCues(source: string): string {
+  if (!source || !NIPPLE_NEG_SCOPE_NOUN.test(source) || !NEG_APPEARANCE_CUE.test(source)) return "";
+  const normalized = source
+    .replace(/[‐‑‒–—]/g, "-")
+    .replace(/\bgrade[- ]?(?:3|iii)\b/gi, "grade-iii")
+    .replace(/\bgrade[- ]?(?:2|ii)\b/gi, "grade-ii")
+    .replace(/\bgrade[- ]?(?:1|i)\b/gi, "grade-i");
+  const out: string[] = [];
+  for (const rawSentence of normalized.split(/[;!?\r\n]+|(?<!\d)\.(?!\d)/)) {
+    for (const rawPred of rawSentence.split(INDEPENDENT_CONTRAST)) {
+      const pred = rawPred.trim();
+      if (!pred || !NIPPLE_NEG_SCOPE_NOUN.test(pred) || !NEG_APPEARANCE_CUE.test(pred)) continue;
+      // Check governing time, ownership, and depiction on the full predicate BEFORE splitting "with" complements
+      // ("She used to have breasts with no prominent Montgomery glands", "A portrait of her sister now shows ...").
+      if (
+        PAST_OR_PLANNED.test(pred) ||
+        APPEARANCE_OTHER_PERSON.test(pred) ||
+        APPEARANCE_DEPICTION.test(pred)
+      )
+        continue;
+      const withParts = pred.split(/\bwith\b/i).map((p) => p.trim());
+      if (withParts.length > 1 && withParts.some((p) => NIPPLE_NEG_SCOPE_NOUN.test(p))) {
+        for (const part of withParts) {
+          if (part && NIPPLE_NEG_SCOPE_NOUN.test(part) && NEG_APPEARANCE_CUE.test(part)) {
+            out.push(part);
+          }
+        }
+      } else {
+        out.push(pred);
+      }
+    }
+  }
+  return out.join(". ");
 }
