@@ -856,7 +856,9 @@ export class GpuDynamics {
     slipPack.set(rig.breastSites, 4 * sitesStart);
     for (let i = 0; i < baseNodes; i++) {
       slipPack[4 * i] = rig.nodeSlip[i]!;
-      slipPack[4 * i + 1] = rig.overhang[i]!;
+      // A nonnegative insertion height also marks the overhang. Zero
+      // still needs contact, including on an implant without a septum.
+      slipPack[4 * i + 1] = rig.overhang[i] ? rig.septa[3 * i + 2]! : -1;
       slipPack[4 * i + 2] = cage.border[i]!;
       slipPack[4 * i + 3] = rig.medial[i]!;
       slipPack[4 * (baseNodes + i) + 2] = rig.palmRate[i]!;
@@ -867,8 +869,8 @@ export class GpuDynamics {
       slipPack[4 * (2 * baseNodes + i) + 1] = armCapsuleScale(rig.axillaryTether[i]!);
       slipPack[4 * (2 * baseNodes + i) + 2] = recoveryRegularization(rig, i);
       slipPack[4 * (2 * baseNodes + i) + 3] = rig.deepGlide[i]!;
-      slipPack[4 * (3 * baseNodes + i)] = rig.septa[2 * i]!;
-      slipPack[4 * (3 * baseNodes + i) + 1] = rig.septa[2 * i + 1]!;
+      slipPack[4 * (3 * baseNodes + i)] = rig.septa[3 * i]!;
+      slipPack[4 * (3 * baseNodes + i) + 1] = rig.septa[3 * i + 1]!;
       slipPack[4 * (3 * baseNodes + i) + 2] = rig.ground.fascia[2 * i]!;
       slipPack[4 * (3 * baseNodes + i) + 3] = rig.ground.fascia[2 * i + 1]!;
     }
@@ -1363,9 +1365,19 @@ export class GpuDynamics {
       })().compute(baseNodes) as unknown as THREE.ComputeNode;
     };
 
+    const contactFrame = (t: N = posRW.element(0).w.toVar()) => ({
+      element: (at: number | N) =>
+        mix(
+          frameRO.element(uint(at).add(uint(OFF_PREV_CONTACT - OFF_SPINE3_TO_STAND))),
+          frameRO.element(at),
+          t,
+        ),
+    });
+
     // Same symmetric split as DynamicTissueCpu. Reuse the two passes on
     // either side of the elastic solve, keeping each within eight bindings.
     const halfTether = (i: N, alpha: N, damp: boolean) => {
+      const up = contactFrame(alpha).element(OFF_STAND_TO_SPINE3 + 1).xyz;
       const support = slipRO.element(i.add(base2U)).x.toVar();
       If(support.greaterThan(0), () => {
         const invDt2 = frameRO.element(OFF_TIME).y;
@@ -1373,7 +1385,6 @@ export class GpuDynamics {
         const share = sqrt(invDt2.div(support.mul(scale).add(invDt2)))
           .oneMinus()
           .toVar();
-        const up = frameRO.element(OFF_STAND_TO_SPINE3 + 1).xyz;
         for (const j of [i.add(baseU), i.add(base2U)]) {
           const point = posRW.element(j).xyz.toVar();
           const target = mix(kinCagePrevRO.element(j).xyz, kinCageRO.element(j).xyz, alpha);
@@ -1386,7 +1397,8 @@ export class GpuDynamics {
         const j = i.add(base2U);
         const point = posRW.element(j).xyz.toVar();
         const root = mix(kinCagePrevRO.element(i).xyz, kinCageRO.element(i).xyz, alpha);
-        const delta = point.sub(root).toVar();
+        const rise = max(0, slipRO.element(i).y);
+        const delta = point.sub(root).sub(up.mul(rise)).toVar();
         const len = delta.length().toVar();
         If(len.greaterThan(septum.x), () => {
           const invDt2 = frameRO.element(OFF_TIME).y;
@@ -2037,18 +2049,6 @@ export class GpuDynamics {
       })().compute(baseNodes) as unknown as THREE.ComputeNode;
     };
 
-    const contactFrame = () => {
-      const t = posRW.element(0).w.toVar();
-      return {
-        element: (at: number | N) =>
-          mix(
-            frameRO.element(uint(at).add(uint(OFF_PREV_CONTACT - OFF_SPINE3_TO_STAND))),
-            frameRO.element(at),
-            t,
-          ),
-      };
-    };
-
     // Each work item writes only its own skin point. Symmetric neighbour
     // rows see the same snapshot, including when several contacts overlap.
     const patchPass = Fn(() => {
@@ -2230,9 +2230,9 @@ export class GpuDynamics {
       const contact = contactFrame();
       const i = instanceIndex;
       const meta = slipRO.element(i).toVar();
-      const isOverhang = meta.y.greaterThan(0.5);
+      const isOverhang = meta.y.greaterThanEqual(0);
       const limit = meta.w;
-      const glute = meta.y.lessThan(0.5).and(limit.notEqual(0));
+      const glute = meta.y.lessThan(0).and(limit.notEqual(0));
       If(meta.z.lessThanEqual(0.5), () => {
         // B. Layer-2 skin-to-skin & self-contact folds.
         const i2 = i.add(base2U);
@@ -2449,7 +2449,7 @@ export class GpuDynamics {
             );
             const free =
               layer === 1
-                ? slipRO.element(i).y.lessThan(0.5).select(float(SHEAR.deep), float(SHEAR.free))
+                ? slipRO.element(i).y.lessThan(0).select(float(SHEAR.deep), float(SHEAR.free))
                 : float(SHEAR.free);
             const bound = h.mul(mix(free, SHEAR.pressed, load)).toVar();
             const glide = slipRO.element(i2).w;

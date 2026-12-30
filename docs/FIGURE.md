@@ -479,6 +479,24 @@ shorten or rotate freely. Stretching past its unloaded length produces
 tension. The standing solve includes that energy and both motion solvers
 apply the corresponding constraint against the moving insertion.
 
+For natural breasts, the lower surface hangs from higher on the ribs.
+This approximates the
+[fascial support above the lower fold](https://pubmed.ncbi.nlm.nih.gov/34998682/).
+The rise grows with local projection and ptosis, levels off at 60 mm
+and tapers to zero at the rim. The solver treats this rise and a
+load-scaled 15 mm reference span as the two legs of a right triangle.
+Tensile stiffness per unit mass falls with the square of its hypotenuse.
+These dimensions and rates are estimates for the cage. The actual
+unloaded length comes from the fitted surface and insertion.
+
+The insertion turns with the ribs at each substep. As the torso leans
+forward, more of gravity acts away from the ribs. The lower surface can
+swing clear while the thin rim stays close. Inertia lets the tissue lag
+behind a turn, and damping acts relative to the moving wall.
+[Forward-lean measurements and simulations](https://ira.lib.polyu.edu.hk/bitstream/10397/80599/1/Sun_Optimization_method_determination.pdf)
+guide the pattern of movement. The measured change in spacing does
+not specify how far an individual's tissue should project.
+
 This separation of attachment, sliding and contact follows the approach
 used in [breast mechanics models](https://pmc.ncbi.nlm.nih.gov/articles/PMC4826386/)
 and [Houdini's tissue solver](https://www.sidefx.com/docs/houdini/muscles/overviewvellum).

@@ -146,7 +146,7 @@ export function regionalMaterial(
   const damping = new Float32Array(n);
   const axillaryTether = new Float32Array(n);
   const fascialTether = new Float32Array(n);
-  const septa = new Float32Array(n);
+  const septa = { rate: new Float32Array(n), rise: new Float32Array(n) };
   const fibreLength = new Float64Array(n);
   const dermis = new Float64Array(n);
   const vertical = new Float64Array(n);
@@ -154,7 +154,7 @@ export function regionalMaterial(
   // passes through the deep tissue and the upper skin. Keep the free pole
   // compliant, with a longer response time as its length increases.
   const supportFor = (stress: number) => ({
-    bulk: stress,
+    stress,
     compliance: 1 / stress ** 2,
     skin: stress ** 0.86,
     loss: stress ** (-1 / 6),
@@ -188,7 +188,7 @@ export function regionalMaterial(
     // Gravitational stress rises with column thickness. Increase the
     // effective support of a deep implant while retaining finite compliance.
     const implantSupport = implanted ? 1 + 0.8 * smooth(0.025, 0.085, h) : 1;
-    const breastE = gland * (1 + 0.32 * firmness * suspension) * implantSupport * scale.bulk;
+    const breastE = gland * (1 + 0.32 * firmness * suspension) * implantSupport * scale.stress;
     const coverage = h / (h + Math.max(0.004, depth[v]!));
     for (let layer = 0; layer < 2; layer++) {
       const deep = layer === 0;
@@ -262,8 +262,20 @@ export function regionalMaterial(
     fascialTether[i] =
       axillaryTether[i]! +
       (scale.fold * fold) / (1 + (h / ((1.85 - 0.65 * scale.compliance) * scale.root)) ** 2) ** 2;
-    septa[i] =
-      5400 * mobileBreast * smooth(0.005, 0.025, h) * scale.compliance + 360 * glute * (1 - lock);
+    septa.rate[i] = 360 * glute * (1 - lock);
+    if (mobileBreast > 0) {
+      // The lower surface hangs from higher on the ribs. For a lower
+      // resting pole the attachment spans more of the breast footprint.
+      // Taper to zero at the rim and limit the rise on deep projections.
+      const reach = h * (0.5 + ptosis ** 2);
+      const rise = reach / Math.hypot(1, reach / 0.06);
+      // For an elastic strand k/m scales as (EA/L)/(rho A L). Add
+      // the rise to the load-scaled path in units of its estimated
+      // 15 mm reference span. The actual rest length comes from the cage.
+      const span2 = scale.stress ** 2 + (rise / 0.015) ** 2;
+      septa.rise[i] = rise;
+      septa.rate[i]! += (5400 * mobileBreast * smooth(0.005, 0.025, h)) / span2;
+    }
     tissue.overhang[i] = h > 0.005 ? 1 : 0;
     tissue.medial[i] = 0;
     if (tissue.overhang[i]) tissue.medial[i] = Math.sign(tx) * CONTACT_EPSILON;
