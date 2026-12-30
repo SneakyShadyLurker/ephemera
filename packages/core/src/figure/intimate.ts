@@ -787,17 +787,24 @@ const BUTT_SHAPE_PATTERNS: readonly (readonly [ButtShape, RegExp])[] = [
   ["pear", /\b(?:pear[- ]?shaped|bottom[- ]?heavy|wide[- ]?bottom|plump[- ]?lower)\b/i],
   ["square", /\b(?:square|h[- ]?shaped?|boxy|straight[- ]?hipped)\b/i],
   ["vShape", /\b(?:v[- ]?shaped?|inverted\s*triangle|tapered)\b/i],
-  ["athletic", /\b(?:athletic|muscular|toned|sculpted|firm|tight|squat(?:ter)?|fit|strong)\b/i],
   [
     "saggy",
     /\b(?:sagg(?:y|ing)|droop(?:y|ing)|low[- ]?hanging|relaxed|soft[- ]?heavy|pendulous|teardrop)\b/i,
   ],
-  ["flat", /\b(?:flat|pancake|slight|no\s*ass|no\s*butt|minimal|narrow|tiny|bony)\b/i],
+  // Sag changes the contour. Otherwise a named shape takes priority
+  // over muscle tone, as in "firm round" or "toned but flat".
+  ["flat", /\b(?:flat|pancake)\b/i],
+  ["round", /\b(?:round(?:ed)?|apple)\b/i],
+  ["athletic", /\b(?:athletic|muscular|toned|sculpted|firm|tight|squat(?:ter)?|fit|strong)\b/i],
+  ["flat", /\b(?:slight|no\s*ass|no\s*butt|minimal|narrow|tiny|bony)\b/i],
   [
     "round",
-    /\b(?:round(?:ed)?|apple|full|plump|curvy|juicy|thick|thicc|generous|big|large|huge|massive)\b/i,
+    /\b(?:full(?:er)?|ample|voluminous|plump|curvy|juicy|thick|thicc|generous|big(?:ger)?|large|huge|massive)\b/i,
   ],
 ];
+
+/** Also recognize these words when the description is in a longer sentence. */
+export const isSeatShape = (word: string) => BUTT_SHAPE_PATTERNS.some(([, re]) => re.test(word));
 
 /** Explicit silhouette-only patterns for hard negation exclusion (size-only cues never veto an independent positive shape). */
 const BUTT_SHAPE_EXCLUSION_PATTERNS: readonly (readonly [ButtShape, RegExp])[] = [
@@ -819,7 +826,7 @@ const BUTT_SHAPE_EXCLUSION_PATTERNS: readonly (readonly [ButtShape, RegExp])[] =
 ];
 
 const NEG_BUTT_TERM =
-  "(?:upside[- ]?down\\s*heart|inverted\\s*heart|inverted\\s*triangle|perky[- ]?round|straight[- ]?hipped|wide[- ]?bottom|plump[- ]?lower|soft[- ]?heavy|venus\\s*dimples?|back\\s*dimples?|violin[- ]?hips?|hip[- ]?dips?|dimples?|bubble|shelf|high[- ]?set|popping|brazillian|bbl|heart[- ]?shaped|a[- ]?shaped?|peach(?:y)?|pear[- ]?shaped|bottom[- ]?heavy|square|h[- ]?shaped?|boxy|v[- ]?shaped?|tapered|athletic|muscular|toned|sculpted|firm|tight|squat(?:ter)?|fit|strong|sagg(?:y|ing)|droop(?:y|ing)|low[- ]?hanging|relaxed|pendulous|teardrop|flat|pancake|slight|minimal|narrow|small|slim|petite|tiny|bony|round(?:ed)?|apple|full|plump|curvy|juicy|thick|thicc|generous|wide|prominent|shapely|big|large|huge|massive|enormous|gigantic|phat|perky|pert|high|lifted|soft|plush|heavy|low[- ]?set)";
+  "(?:upside[- ]?down\\s*heart|inverted\\s*heart|inverted\\s*triangle|perky[- ]?round|straight[- ]?hipped|wide[- ]?bottom|plump[- ]?lower|soft[- ]?heavy|venus\\s*dimples?|back\\s*dimples?|violin[- ]?hips?|hip[- ]?dips?|dimples?|bubble|shelf|high[- ]?set|popping|brazillian|bbl|heart[- ]?shaped|a[- ]?shaped?|peach(?:y)?|pear[- ]?shaped|bottom[- ]?heavy|square|h[- ]?shaped?|boxy|v[- ]?shaped?|tapered|athletic|muscular|toned|sculpted|firm|tight|squat(?:ter)?|fit|strong|sagg(?:y|ing)|droop(?:y|ing)|low[- ]?hanging|relaxed|pendulous|teardrop|flat|pancake|slight|minimal|narrow|small|slim|petite|tiny|bony|round(?:ed)?|apple|full(?:er)?|ample|protruding|projecting|pronounced|voluminous|plump|curvy|juicy|thick|thicc|generous|wide|prominent|shapely|big(?:ger)?|large|huge|massive|enormous|gigantic|phat|perky|pert|high|lifted|soft|plush|heavy|low[- ]?set)";
 const NEG_BUTT_NOUN = "(?:butt(?:ocks?)?|ass|rear|glutes?|behind|bottom|hips?)";
 const NEG_BUTT_ITEM = `(?:${NEG_BUTT_TERM})(?:\\s+${NEG_DET}(?:${NEG_BUTT_TERM}))*(?:\\s+${NEG_BUTT_NOUN})?`;
 const NEG_BUTT_RE = new RegExp(
@@ -834,6 +841,7 @@ export function stripNegatedSeatText(text: string): string {
 
 function readButt(
   assText: string,
+  cardSeat: string,
   buildText: string,
   male: number,
   glutesSd: number,
@@ -874,19 +882,16 @@ function readButt(
       return " ";
     });
 
-  const cleanedAss = cleanSource(assText);
+  const cleanedAss = `${cardSeat} ${cleanSource(assText)}`;
   const cleanedBuild = cleanSource(buildText);
 
-  let shape: ButtShape | undefined;
-  for (const [candidate, re] of BUTT_SHAPE_PATTERNS) {
-    if (!excluded.has(candidate) && re.test(cleanedAss)) {
-      shape = candidate;
-      break;
-    }
-  }
+  const named = (words: string) =>
+    BUTT_SHAPE_PATTERNS.find(([candidate, re]) => !excluded.has(candidate) && re.test(words))?.[0];
+  let shape = named(cardSeat) ?? named(cleanedAss);
   // Fall back to explicit butt/silhouette cues from build ("pear-shaped", "hourglass", "athletic") when ass is quiet.
   if (shape === undefined) {
-    if (!excluded.has("pear") && /\bpear[- ]?shaped\b/i.test(cleanedBuild)) shape = "pear";
+    if (!excluded.has("pear") && /\b(?:pear|spoon)[- ]?shaped\b/i.test(cleanedBuild))
+      shape = "pear";
     else if (!excluded.has("heart") && /\bhourglass\b/i.test(cleanedBuild)) shape = "heart";
     else if (
       !excluded.has("athletic") &&
@@ -2651,6 +2656,7 @@ function readVulva(
 export function readIntimate(input: {
   breastsText: string;
   assText?: string;
+  cardSeat?: string;
   buildText?: string;
   genitalsText: string;
   skinText: string;
@@ -2673,6 +2679,7 @@ export function readIntimate(input: {
     breasts: readBreasts(input.breastsText, input.breastMl, input.age, input.activity, input.seed),
     butt: readButt(
       input.assText ?? "",
+      input.cardSeat ?? "",
       input.buildText ?? "",
       input.male,
       input.glutesSd ?? 0,

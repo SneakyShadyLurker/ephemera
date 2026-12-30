@@ -355,7 +355,12 @@ const WIDTHS: Record<ButtShape, readonly [Widths, Widths]> = {
 /** A weak prior for compatible builds. The two independent views can
  * disagree. Fade both away as the card's waist/hip ratio leaves the
  * range suggested by the two projections. A tape always has priority. */
-export function referenceRows(shape: ButtShape, male: number, waistHip: number): OutlineRow[] {
+export function referenceRows(
+  shape: ButtShape,
+  male: number,
+  waistHip: number,
+  measured: boolean,
+): OutlineRow[] {
   const views = WIDTHS[shape];
   const ratio = 0.5 * (views[0][0] / views[0][2] + views[1][0] / views[1][2]);
   const confidence = (1 - male) * smooth(0.19, 0.055, Math.abs(waistHip - ratio));
@@ -372,7 +377,9 @@ export function referenceRows(shape: ButtShape, male: number, waistHip: number):
         cos: view - 1,
         sin: view,
         invD: 0,
-        sigma: 0.065 / confidence,
+        // A ratio from two estimates needs more latitude. A preset
+        // should not straighten an hourglass or impose its own waist.
+        sigma: (measured ? 0.022 : 0.06) / confidence,
       });
     }
   }

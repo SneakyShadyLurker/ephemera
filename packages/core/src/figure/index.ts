@@ -1,4 +1,4 @@
-export { typicalGirths } from "./anthropometry.ts";
+export { typicalFrame, typicalGirths } from "./anthropometry.ts";
 export {
   type FigureAnalyzeRequest,
   type FigureProfileResponse,

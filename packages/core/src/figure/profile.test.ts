@@ -29,6 +29,7 @@ import {
   figureExtractInstructionsBeforeAgeCheck,
   figureExtractInstructionsBeforeLargeVolumes,
   figureExtractInstructionsV4,
+  figureExtractInstructionsV5,
 } from "./prompt.ts";
 import { BREAST_SHAPES, BUTT_SHAPES, FIGURE_PROFILE_VERSION, NIPPLE_SHAPES } from "./spec.ts";
 
@@ -117,7 +118,7 @@ describe("figure profile helpers", () => {
           age: 14,
           heightCm: 290,
           weightKg: 60,
-          proportions: { shoulders: 9, legRatio: -5, thighs: 0.7 },
+          proportions: { shoulders: 9, legRatio: -5, thighs: 0.7, hipBreadth: 3 },
           skin: { tone: 2.5, undertone: -3, tintHex: "not-a-hex" },
           face: { jawWidth: 8, noseWidth: -1.1 },
           extraField: "ignored",
@@ -131,7 +132,7 @@ describe("figure profile helpers", () => {
     expect(s?.age).toBe(18);
     expect(s?.heightCm).toBe(205);
     expect(s?.weightKg).toBe(60);
-    expect(s?.proportions).toEqual({ shoulders: 2, legRatio: -2, thighs: 0.7 });
+    expect(s?.proportions).toEqual({ shoulders: 2, legRatio: -2, thighs: 0.7, hipBreadth: 2 });
     expect(s?.skin).toEqual({ tone: 1, undertone: -1 });
     expect(s?.face).toEqual({ jawWidth: 2.5, noseWidth: -1.1 });
     // At the model boundary only an actual contradiction invalidates a
@@ -222,7 +223,8 @@ describe("figure profile helpers", () => {
         {
           name: "Elin Varga",
           heightCm: 170,
-          proportions: { shoulders: -0.6, legRatio: 1.2 },
+          proportions: { shoulders: -0.6, legRatio: 1.2, hipBreadth: 1 },
+          hipsCm: 96,
           skin: { tone: 0.16, undertone: -0.35 },
           face: { browArch: 0.9, noseWidth: -1.6 },
         },
@@ -238,6 +240,7 @@ describe("figure profile helpers", () => {
     expect(first.seed).toBe(987654321);
     expect(first.spec.height).toBe(170);
     expect(first.spec.proportions.legRatio).toBe(1.2);
+    expect(first.spec.proportions.hipBreadth).toBe(1);
     expect(first.spec.skin.undertone).toBe(-0.35);
     expect(first.extracted).toEqual(extracted);
     const clearSkin = resolveFigureSubject({
@@ -281,13 +284,13 @@ describe("figure profile helpers", () => {
     expect(terse.spec.face.beautyMark).toBe(0.64);
     expect(terse.spec.face.scar).toBeUndefined();
 
-    // User edits height + shoulders; overrides win and facts show `from: "user"`.
+    // User edits height, shoulders and hip width. Preserve the hip tape.
     const overrides = mergeUserOverrides(undefined, {
       height: 175,
       hairstyle: "High ponytail",
       hairCondition: "Wet",
       face: { browArch: 0, noseWidth: 0.3 },
-      proportions: { shoulders: 0.8 },
+      proportions: { shoulders: 0.8, hipBreadth: 0 },
     });
     const edited = resolveFigureSubject({
       entry,
@@ -299,6 +302,8 @@ describe("figure profile helpers", () => {
     expect(edited.seed).toBe(987654321);
     expect(edited.spec.height).toBe(175);
     expect(edited.spec.proportions.shoulders).toBe(0.8);
+    expect(edited.spec.proportions.hipBreadth).toBe(0);
+    expect(edited.spec.girths?.hips).toBe(96);
     expect(edited.spec.proportions.legRatio).toBe(1.2);
     expect(edited.facts.find((f) => f.key === "height")?.from).toBe("user");
 
@@ -355,6 +360,7 @@ describe("figure profile helpers", () => {
     expect(reset.seed).toBe(987654321);
     expect(reset.spec.height).toBe(170);
     expect(reset.spec.proportions.shoulders).toBe(-0.6);
+    expect(reset.spec.proportions.hipBreadth).toBe(1);
     expect(reset.overrides).toBeUndefined();
     expect(reset.spec.hair).toEqual(first.spec.hair);
 
@@ -1301,6 +1307,14 @@ describe("figure profile helpers", () => {
 
     // Current extraction prompt defines all 10 nipple shapes and relative scale anchors while v4 stays intact.
     const currentPrompt = figureExtractInstructions();
+    expect(currentPrompt).toContain('"hipBreadth"');
+    expect(figureExtractInstructionsV5()).not.toContain('"hipBreadth"');
+    const appearance = "Broad hips with a flatter seat.";
+    const v5Hash = sha256Hex(
+      figureAppearanceInput([entry], ["Subject"], appearance, figureExtractInstructionsV5()),
+    );
+    expect(matchesFigureAppearanceHash(v5Hash, [entry], ["Subject"], appearance)).toBe(true);
+    expect(matchesFigureAppearanceHash(v5Hash, [entry], ["Subject"], "Narrow hips.")).toBe(false);
     for (const token of [
       '"petite" (tiny/button)',
       '"broad" (thick/wide/bulbous papilla)',

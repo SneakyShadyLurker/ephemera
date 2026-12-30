@@ -137,6 +137,11 @@ test("anatomy edits persist across reload and reset cleanly to the card", async 
 
   const editor = page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
   await editor.locator("summary").click();
+  const width = editor.getByRole("slider", { name: "Hip width" });
+  const originalWidth = await width.inputValue();
+  await width.press(originalWidth === "2" ? "Home" : "End");
+  const editedWidth = originalWidth === "2" ? "-2" : "2";
+  await expect(width).toHaveValue(editedWidth);
   await editor.getByRole("combobox", { name: "Hairstyle" }).click();
   await page.getByRole("option", { name: "Sleek lob" }).click();
   const shape = editor.getByRole("combobox", { name: "Vulva shape" });
@@ -166,8 +171,10 @@ test("anatomy edits persist across reload and reset cleanly to the card", async 
     "Sleek lob",
   );
   await expect(shape).toHaveText(selected);
+  await expect(width).toHaveValue(editedWidth);
   await editorAfterReload.getByRole("button", { name: "Reset to card" }).click();
   await expect(shape).toHaveText(original);
+  await expect(width).toHaveValue(originalWidth);
   await expect(womanAfterReload).not.toContainText("Sleek lob");
   await expect(womanAfterReload).not.toContainText("25000 mL per side");
   await expect(womanAfterReload.locator("div").filter({ hasText: "168 cm" })).not.toContainText(

@@ -9,7 +9,7 @@ import type { HairCondition, HairStyle } from "./hair.ts";
  */
 
 /** Bump for a new fit. Retain the source reading, seed, portrait and edits when rebuilding. */
-export const FIGURE_PROFILE_VERSION = 5;
+export const FIGURE_PROFILE_VERSION = 6;
 
 /** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
 export const FIGURE_APPEARANCE_FIELDS = [
@@ -51,7 +51,7 @@ export type FigureGroup = (typeof FIGURE_GROUPS)[number];
 
 export { FACE_TRAITS, type FaceTrait } from "./features.ts";
 
-/** Regional body proportion targets in standard deviations (-2 to +2), unlocking GNM's 88D shape basis. */
+/** Regional body proportion cues from -2 to +2, plus optional measured tapes. */
 export interface FigureProportions {
   /** Shoulder breadth relative to typical for height/sex/BMI (-2 narrow to +2 broad). */
   shoulders: number;
@@ -63,6 +63,8 @@ export interface FigureProportions {
   arms: number;
   /** Posterior gluteal projection (-2 flat to +2 prominent). */
   glutes: number;
+  /** Described lateral breadth, independent of the tape around the seat. */
+  hipBreadth?: number;
   /** Anterior abdominal protrusion (-2 flat/taut to +2 protruding). */
   belly: number;
   /** Stated bust/chest circumference in cm when explicitly provided (e.g. "90-60-90"), else null. */

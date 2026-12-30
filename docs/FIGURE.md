@@ -117,7 +117,9 @@ a local fit to gain an extraction. **Refresh anatomy** re-runs extraction
 while keeping each subject's seed, portrait and edits. **Adjust anatomy**
 includes measurements, regional proportions, facial features, bust volume
 and shape, nipple shape, butt shape, vulva shape where applicable, skin tone,
-undertone, freckles and grooming.
+undertone, freckles and grooming. **Hip width** adjusts the span from
+side to side. **Glutes** changes rear projection. Both keep any stated
+hip circumference, so moving either control can change the other dimension.
 **Apply** sends only your changes to
 `PATCH /api/figure/:characterId/subjects/:subjectId` with the profile revision.
 Under **Facial features**, moving a slider locks it. **Shift** measures a
@@ -209,7 +211,8 @@ abdominal adjustment that prevents growth.
   or life-stage words map to a typical age and are marked as estimates.
 - When height is missing, the starting point is the adult median for
   the age group and body statistics in [NHANES 2021–23, table 7](https://stacks.cdc.gov/view/cdc/174595/cdc_174595_DS1.pdf).
-  Stature words shift it. A known weight pulls it toward the described
+  A [regional estimate](#starting-proportions) and stature words can
+  shift it. A known weight pulls it toward the described
   build by at most 7 cm, or 3 cm beside a stature word. A stated BMI and
   weight together determine an otherwise missing height. Editing weight
   alone preserves that height.
@@ -224,9 +227,11 @@ abdominal adjustment that prevents growth.
   frame. A whole-body description in unfamiliar wording can support a model's
   estimate. Regional features and a waist measured during pregnancy do
   not establish overall mass. These estimates stay out of the cast sheet.
-- `build` and `ass` set fallback height, BMI, muscle share, waist/hip offsets,
-  and six regional proportion targets (`shoulders`, `legRatio`, `thighs`, `arms`,
-  `glutes`, `belly`) in text order with negation handling, plus nine distinct
+- `build` sets fallback height, BMI and muscle share. Both `build` and
+  `ass` can describe a waist, hips or individual body parts. The reader
+  resolves regional targets (`shoulders`, `legRatio`, `thighs`, `arms`,
+  `glutes`, `hipBreadth`, `belly`) in text order, including negation.
+  The seat has nine distinct
   gluteal silhouettes (`round`, `bubble`, `heart`, `pear`, `square`, `vShape`,
   `athletic`, `saggy`, `flat`) selected by explicit pattern priority with upper
   and lower fullness, projection, width, hip dip, cleft depth, lift, and dimple
@@ -328,7 +333,7 @@ fitter holds the stated measurements.
    fit without identifying any individual's proportions.
 2. Shape (`Fitter`) fits height, volume, girths,
    and regional proportion targets (`shoulders`, `legRatio`, `thighs`, `arms`,
-   `glutes`, `belly`, plus explicit chest/bust girth). It uses 169 directions
+   `glutes`, `hipBreadth`, `belly`, plus explicit chest/bust girth). It uses 169 directions
    from the [GNM Body v4.0 identity basis](https://github.com/google/GNM/blob/main/gnm/shape/README_BODY.md).
    Of these, 61 change skeletal proportions, 100 change shape on a fixed
    skeleton and eight describe both hands together. The fitter samples
@@ -346,10 +351,13 @@ fitter holds the stated measurements.
    horizontal tape at the chest landmark. A separate breast mound can move
    the fullest point, so the engine follows its settled position. It can
    repeat the fit to correct both volume and girth together. When a chest
-   measurement still misses by more than 1 cm, a final bounded adjustment
+   measurement still misses by more than 0.5 cm, a final bounded adjustment
    uses the observed response to the first change. It skips this last pass
    for reference outlines, incompatible responses and scans at the limit.
-   The volume adjustment is capped at 6% and excludes changes introduced
+   Without a chest tape, a smaller replacement for the scanned chest
+   can use up to 1.5% of body volume as local variation. Small changes
+   then keep the same underlying torso. The volume adjustment is
+   capped at 6% and excludes changes introduced
    by a fitted portrait. When the volume of one side alone exceeds this
    allowance, a fit without a stated bust or outline starts at the lower
    volume target and checks the result after settling.
@@ -402,8 +410,9 @@ After settling it can correct those widths in the same repeat fit.
 
 Without explicit outlines, `body/sections.ts` supplies weak constraints
 from the preset's rear and side reference widths. Their influence fades
-as the build and waist-to-hip ratio diverge from the reference. Explicit
-outlines replace these constraints. The model stores only the sampled
+as the build and waist-to-hip ratio diverge from the reference. When
+either tape is estimated, the preset has less influence on the fit.
+Explicit outlines replace these constraints. The model stores only the sampled
 widths and existing contour data. The viewer never loads the plates.
 
 Use `Engine.outlineErrors(shape, views)` to check separate rows on the
@@ -421,6 +430,91 @@ mean absolute width errors on intervening rows withheld from the width fit.
 These are other rows of the same plates, so the comparison measures contour
 agreement for that build. It cannot establish accuracy on unseen people.
 No images are saved or uploaded.
+
+### Starting proportions
+
+When stature or leg-to-torso balance is missing, the reader can use
+regional terms in a subject's own `ethnicity` field. It never uses
+the name, face, skin colour or a location mentioned in a story to
+choose a body. Mixed backgrounds average the matched references.
+An unknown background leaves the age curve and
+ordinary body fit alone.
+
+- **Height.** [The reference table](../packages/core/src/figure/references.ts)
+  groups [NCD-RisC height estimates](https://www.ncdrisc.org/data-downloads-height.html)
+  at age 19 in 2019. Within each group, the countries represented by
+  the labels have equal weight. The reader adds 60% of the difference
+  from the young-adult reference to the age curve. This leaves room for
+  variation within each population. A measured height replaces the estimate.
+- **Legs and torso.** The
+  [worldwide adult proportions study, supplementary tables 1 and 2](https://www.repository.cam.ac.uk/items/d4192de5-ac68-4ffc-ad1a-a0fcabaa8433/full)
+  reports sitting height and stature for 839 samples. The table uses
+  sex-specific medians of their ratios from 1970 onward. Coverage
+  differs from the height data. The Nordic and Baltic groups share the
+  European ratio. Central Asia uses the Asian pool. Central and South
+  America and the Caribbean share a pool, as do West Asia and North
+  Africa, and the sub-Saharan regions.
+  The US and Canada use the ANSUR II reference. At fixed height and
+  BMI, each extra centimetre seated predicts about 0.83 cm less crotch
+  height in ANSUR II. The fit applies half that difference. A description
+  such as `long legs` or `long torso` replaces it.
+
+The regional estimates say nothing about a particular person's weight,
+muscularity, hip width or gluteal shape. The same builds work with every
+reference. An hourglass emphasizes the waist, a pear or spoon shifts
+fullness toward the seat and thighs, and an inverted triangle favours
+the shoulders. A rectangular frame has less taper. An apple or oval
+carries more fullness at the waist. The reader uses these
+[apparel silhouettes](https://www.ergo-eg.com/uploads/digi_lib/128.pdf#page=11)
+as descriptions. A local cue like `narrow hips` takes priority over a
+whole-body shape.
+
+### Standing measurements
+
+The fitter starts with the person's mass, height and girths, then keeps
+those constraints while fitting softer observations. The linear estimates
+in [anthropometry.ts](../packages/core/src/figure/anthropometry.ts) use
+separate least-squares fits for each sex in centimetres.
+
+- [ANSUR II](https://dacowits.defense.gov/LinkClick.aspx?fileticket=EbsKcm6A10U%3D&portalid=48)
+  supplies shoulder breadth across the deltoids and crotch height from
+  stature and BMI. Hip breadth and buttock depth use stature and buttock
+  circumference at the rear buttock landmark, measured with heels
+  together. The 1,986 women and 4,082 men were military personnel.
+- [NHANES 2003–04](https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2003/DataFiles/BMX_C.htm)
+  supplies relaxed mid-arm, mid-thigh and maximal calf tapes from height
+  and BMI. The unweighted fits use 2,561 complete records, ages 20–64,
+  BMI 17–35, excluding known pregnancies. The mesh thigh ring is above
+  mid-thigh and its inseam hangs below a pressed measuring bar. The fit
+  allows for these landmark differences and fades the limb estimates
+  toward the ends of the BMI range.
+
+A [hip tape](https://www.who.int/docs/default-source/ncds/ncd-surveillance/steps/part3-section5.pdf#page=13)
+encircles the fullest part of the buttocks. The fitter samples horizontal
+sections from just above the outline's hip row down to the crotch and
+uses the largest circumference. The model stands with feet apart, so a
+horizontal ring can be wider than in the surveys. The reference row stays in place for
+photo alignment. The tape alone leaves the side view undetermined.
+The fitter uses the predicted breadth-to-depth ratio to
+divide the available span. A larger tape at the same build favours rear
+projection. Broad hips move more of it sideways. A round, projecting seat
+can coexist with narrow hips.
+
+The lower abdomen is measured forward from the waist. With a pronounced
+waist-to-hip taper, a second measurement relates the waist to the lower
+ribs so the abdomen and waist cannot drift forward together. The final
+seat sculpt shares the fitted circumference. It corrects the sides and
+rear while leaving the front of the abdomen free. In
+[Size Korea scans, table 5](https://kftrj.org/_PR/view/?aidx=42667&bidx=3868),
+the three groups of women averaged 0.62 to 1.34 cm of forward relief.
+At the abdomen, breadth had gained about half the difference between
+waist and hip breadth. These observations guide the transition into the
+upper thighs. As BMI rises from 32 to 35, the fit fades out the pelvis
+estimates and relies on the scan and local cues. The span conversion,
+strength of each cue, sex adjustments and landmark offsets are modelling
+choices. The surveys describe groups with different ages, postures
+and sampling methods. They cannot establish
+a single correct silhouette for an individual.
 
 ### Shape and load
 
@@ -481,7 +575,11 @@ sculpt and support rules beyond measured anatomy.
 For the nine gluteal profiles, the rear view supplies relative width and
 the side view supplies projection between waist and fold. The engine applies
 the difference from a neutral contour to the fitted pelvis. It compensates
-for changes in circumference when the card specifies a hip measurement.
+for the change in circumference after sculpting. The same adjustment
+follows the strength of the pelvis estimate for an inferred tape.
+Additional lateral relief at the lower fold tapers toward a limit of 9 mm
+per side at 96 cm, scaled with hip size. This keeps the breadth already
+present in the fit from adding to the full change in rear projection.
 
 The nipple close-ups inform the proportions of the papilla and areola.
 The ten profiles in `body/sections.ts` include estimates for shapes without

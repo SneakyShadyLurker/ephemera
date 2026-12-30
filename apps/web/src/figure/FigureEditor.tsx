@@ -33,17 +33,23 @@ import { COMPACT_LABEL, HELP } from "../sheet/fields.ts";
 import type { FigurePerson } from "./people.ts";
 import { commitFigureProfile, FIGURE_PROFILE_KEY, patchFigureSubject } from "./queries.ts";
 
-interface Draft extends Record<FaceTrait, number | null> {
+const PROPORTIONS = [
+  ["shoulders", "Shoulders"],
+  ["legRatio", "Leg length"],
+  ["thighs", "Thighs"],
+  ["arms", "Arms"],
+  ["hipBreadth", "Hip width"],
+  ["glutes", "Glutes"],
+  ["belly", "Belly"],
+] as const;
+
+interface Draft
+  extends Record<FaceTrait, number | null>,
+    Record<(typeof PROPORTIONS)[number][0], number> {
   age: number;
   height: number;
   weight: number;
   activity: number;
-  shoulders: number;
-  legRatio: number;
-  thighs: number;
-  arms: number;
-  glutes: number;
-  belly: number;
   breast: number;
   breastShape: BreastShape;
   nippleShape: NippleShape;
@@ -131,6 +137,7 @@ export function draftFromSpec(spec: FigureSpec, overrides?: FigureUserOverrides)
     legRatio: Number(spec.proportions.legRatio.toFixed(1)),
     thighs: Number(spec.proportions.thighs.toFixed(1)),
     arms: Number(spec.proportions.arms.toFixed(1)),
+    hipBreadth: Number((spec.proportions.hipBreadth ?? 0).toFixed(1)),
     glutes: Number(spec.proportions.glutes.toFixed(1)),
     belly: Number(spec.proportions.belly.toFixed(1)),
     breast: spec.breast,
@@ -174,10 +181,9 @@ export function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides |
   if (differs(next.weight, base.weight, 0.5)) patch.weight = next.weight;
   if (differs(next.activity, base.activity)) patch.activity = next.activity;
 
-  const propKeys = ["shoulders", "legRatio", "thighs", "arms", "glutes", "belly"] as const;
   const propPatch: NonNullable<FigureUserOverrides["proportions"]> = {};
   let hasProp = false;
-  for (const key of propKeys) {
+  for (const [key] of PROPORTIONS) {
     if (differs(next[key], base[key], 0.05)) {
       propPatch[key] = next[key];
       hasProp = true;
@@ -633,67 +639,20 @@ export function FigureEditor({
           onChange={(v) => edit("activity", v)}
         />
 
-        <div className="grid grid-cols-2 gap-x-3 gap-y-2">
-          <SliderRow
-            label="Shoulders"
-            value={draft.shoulders}
-            min={-2}
-            max={2}
-            step={0.1}
-            centered
-            display={formatSigned(draft.shoulders)}
-            onChange={(v) => edit("shoulders", v)}
-          />
-          <SliderRow
-            label="Leg length"
-            value={draft.legRatio}
-            min={-2}
-            max={2}
-            step={0.1}
-            centered
-            display={formatSigned(draft.legRatio)}
-            onChange={(v) => edit("legRatio", v)}
-          />
-          <SliderRow
-            label="Thighs"
-            value={draft.thighs}
-            min={-2}
-            max={2}
-            step={0.1}
-            centered
-            display={formatSigned(draft.thighs)}
-            onChange={(v) => edit("thighs", v)}
-          />
-          <SliderRow
-            label="Arms"
-            value={draft.arms}
-            min={-2}
-            max={2}
-            step={0.1}
-            centered
-            display={formatSigned(draft.arms)}
-            onChange={(v) => edit("arms", v)}
-          />
-          <SliderRow
-            label="Glutes"
-            value={draft.glutes}
-            min={-2}
-            max={2}
-            step={0.1}
-            centered
-            display={formatSigned(draft.glutes)}
-            onChange={(v) => edit("glutes", v)}
-          />
-          <SliderRow
-            label="Belly"
-            value={draft.belly}
-            min={-2}
-            max={2}
-            step={0.1}
-            centered
-            display={formatSigned(draft.belly)}
-            onChange={(v) => edit("belly", v)}
-          />
+        <div className="grid grid-cols-2 gap-x-3 gap-y-2 [&>:last-child]:col-span-2">
+          {PROPORTIONS.map(([key, label]) => (
+            <SliderRow
+              key={key}
+              label={label}
+              value={draft[key]}
+              min={-2}
+              max={2}
+              step={0.1}
+              centered
+              display={formatSigned(draft[key])}
+              onChange={(v) => edit(key, v)}
+            />
+          ))}
         </div>
 
         {showBust && (

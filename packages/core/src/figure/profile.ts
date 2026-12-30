@@ -36,6 +36,7 @@ import {
   figureExtractInstructionsV2,
   figureExtractInstructionsV3,
   figureExtractInstructionsV4,
+  figureExtractInstructionsV5,
 } from "./prompt.ts";
 import {
   deniesFreckles,
@@ -246,14 +247,11 @@ export function figureSource(
   const sameReading =
     storedHash === appearanceHash ||
     (storedHash !== undefined &&
-      (storedHash ===
-        sha256Hex(
-          figureAppearanceInput(entries, tags, appearance, figureExtractInstructionsV4()),
-        ) ||
-        storedHash ===
-          sha256Hex(
-            figureAppearanceInput(entries, tags, appearance, figureExtractInstructionsV3()),
-          ) ||
+      ([figureExtractInstructionsV5, figureExtractInstructionsV4, figureExtractInstructionsV3].some(
+        (instructions) =>
+          storedHash ===
+          sha256Hex(figureAppearanceInput(entries, tags, appearance, instructions())),
+      ) ||
         storedHash === figureAppearanceHashV2(entries, tags)));
   // Only older prompts could have clipped the saved measurements. Promoting a
   // current extraction to the block-aware digest must leave its numbers alone.
@@ -287,6 +285,7 @@ export const figureProportionsSchema = z.strictObject({
   thighs: finite(-2, 2),
   arms: finite(-2, 2),
   glutes: finite(-2, 2),
+  hipBreadth: finite(-2, 2).exactOptional(),
   belly: finite(-2, 2),
   bustGirth: finite(FIGURE_RANGE.bustGirth[0], FIGURE_RANGE.bustGirth[1]).nullable(),
   underbustGirth: finite(...FIGURE_RANGE.underbustGirth).exactOptional(),
@@ -481,6 +480,7 @@ export const figureUserOverridesSchema = z.strictObject({
       thighs: finite(-2, 2).exactOptional(),
       arms: finite(-2, 2).exactOptional(),
       glutes: finite(-2, 2).exactOptional(),
+      hipBreadth: finite(-2, 2).exactOptional(),
       belly: finite(-2, 2).exactOptional(),
       bustGirth: finite(FIGURE_RANGE.bustGirth[0], FIGURE_RANGE.bustGirth[1])
         .nullable()
@@ -686,6 +686,7 @@ const extractedProportionsSchema = z.strictObject({
   thighs: finite(-2, 2).exactOptional(),
   arms: finite(-2, 2).exactOptional(),
   glutes: finite(-2, 2).exactOptional(),
+  hipBreadth: finite(-2, 2).exactOptional(),
   belly: finite(-2, 2).exactOptional(),
 });
 
@@ -920,6 +921,7 @@ export function clampFigureExtractAnswer(value: unknown): unknown {
           thighs: clampNum(raw.proportions.thighs, -2, 2),
           arms: clampNum(raw.proportions.arms, -2, 2),
           glutes: clampNum(raw.proportions.glutes, -2, 2),
+          hipBreadth: clampNum(raw.proportions.hipBreadth, -2, 2),
           belly: clampNum(raw.proportions.belly, -2, 2),
         })
       : undefined;

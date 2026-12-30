@@ -72,6 +72,37 @@ export interface Build {
   proportions?: Partial<Omit<FigureProportions, "bustGirth" | "underbustGirth">>;
 }
 
+/** Keep a silhouette attached to the whole frame. A pear-shaped seat
+ * or an oval face does not by itself describe the body. */
+export function bodyTerms(text: string): string {
+  return (
+    text
+      .replace(/^\s*(pear|apple|oval|diamond|spoon|rectangle|triangle)\s*$/i, "$1-shaped")
+      // Visible or prominent bones say nothing about the tape or span.
+      .replace(/\b(wide|broad|narrow|slim)[- ](?:pelvis|hip[- ]bones?)\b/gi, "$1 hips")
+      .replace(
+        /\b(?:pelvis|hip[- ]bones?)(?=(?::\s*|\s+)(?:(?:is|are)\s+)?(?:wide|broad|narrow|slim)\b)/gi,
+        "hips",
+      )
+      .replace(/\bflat[- ]bellied\b/gi, "flat belly")
+      .replace(/\b(narrow|wide|broad|slim)[- ]hipped\b/gi, "$1 hips")
+      .replace(/\binverted[- ]triangle(?:[- ]shaped)?\b/gi, "inverted-triangle")
+      .replace(/\b(top|bottom) hourglass\b/gi, "$1-hourglass")
+      .replace(
+        /\bbottom[- ]heavy(?= (?:build|body|frame|physique|silhouette|figure)\b)/gi,
+        "pear-shaped",
+      )
+      .replace(
+        /\b(pear|apple|oval|diamond|spoon|rectangle|(?<!inverted-)triangle)(?: shape\b|(?= (?:build|body|frame|physique|silhouette|figure)\b))/gi,
+        "$1-shaped",
+      )
+      .replace(
+        /\b(?:body(?: type| shape)?|build|figure|silhouette)\s*:\s*(pear|apple|oval|diamond|spoon|rectangle|triangle)\b(?![- ]shaped)/gi,
+        "build: $1-shaped",
+      )
+  );
+}
+
 /** Read size, frame, training and regional features independently. */
 export const BUILD_WORDS: Words<Build> = [
   [/\b(?:morbidly obese|obese)\b/i, { sizeBmi: 38, activity: 0 }],
@@ -95,10 +126,31 @@ export const BUILD_WORDS: Words<Build> = [
     { bmi: 27, activity: 3, proportions: { shoulders: 1.1 } },
   ],
   [/\b(?:broad|sturdy|solid)\b/i, { widthBmi: 24, activity: 2, proportions: { shoulders: 1.1 } }],
-  [/\b(?:hourglass)\b/i, { bmi: 22.5, waist: -5, hips: 5 }],
+  // Whole silhouettes supply a starting balance. A description of a
+  // particular region takes precedence, independently for each dimension.
+  [/\btop[- ]hourglass\b/i, { waist: -5, hips: 1, proportions: { shoulders: 0.6 } }],
+  [/\bbottom[- ]hourglass\b/i, { waist: -5, hips: 6, proportions: { thighs: 0.6, glutes: 0.8 } }],
+  [/\bhourglass\b/i, { bmi: 22.5, waist: -5, hips: 5, proportions: { glutes: 0.5 } }],
   [
-    /\b(?:pear[- ]shaped)\b/i,
-    { bmi: 24, waist: -2, hips: 7, proportions: { thighs: 0.9, glutes: 0.8 } },
+    /\b(?:inverted[- ]triangle|v[- ]shaped|v[- ]taper)\b/i,
+    { waist: -2, hips: -2, proportions: { shoulders: 1, hipBreadth: -0.5, arms: 0.4 } },
+  ],
+  [
+    /\b(?:pear[- ]shaped|spoon[- ]shaped|(?<!inverted[- ])triangle[- ]shaped)\b/i,
+    {
+      bmi: 24,
+      waist: -2,
+      hips: 7,
+      proportions: { shoulders: -0.5, hipBreadth: 0.5, thighs: 0.9, glutes: 0.8 },
+    },
+  ],
+  [
+    /\b(?:apple|oval|diamond)[- ]shaped\b/i,
+    { waist: 5, hips: -1, proportions: { belly: 0.8, thighs: -0.35 } },
+  ],
+  [
+    /\b(?:rectangular|rectangle[- ]shaped|straight[- ](?:up[- ]and[- ]down|figure|build|frame|body))\b/i,
+    { waist: 3, hips: -2, proportions: { glutes: -0.3 } },
   ],
   [/\b(?:voluptuous|buxom)\b/i, { bmi: 24, waist: -3, hips: 5, proportions: { glutes: 0.6 } }],
   [
@@ -127,8 +179,11 @@ export const BUILD_WORDS: Words<Build> = [
   [/\b(?:petite|short|small)\b/i, { height: -8 }],
 ];
 
+export const SEAT_NOUN =
+  /\b(?:buttocks?|butt|bottom|backside|glutes?|ass|arse|rump|rear(?: end)?|seat|bum|booty|derri[eè]re)\b(?!-)/i;
 const PARTS =
-  "shoulders|shouldered|arms|hands|fingers|legs|thighs|calves|feet|ankles|wrists|neck|back|chest|chested|stomach|abdomen|midriff|tummy|belly|potbelly|paunch|abs|waist|waisted|hips|hipped|bust|breasts|limbs";
+  "shoulders|shouldered|arms|hands|fingers|legs|torso|thighs|calves|feet|ankles|wrists|neck|back|chest|chested|stomach|abdomen|midriff|tummy|belly|potbelly|paunch|abs|waist|waisted|hips|hipped|bust|breasts|limbs|" +
+  SEAT_NOUN.source;
 /** A word that may describe a part: none that begins another thought, and no other part. */
 const LOCAL = `(?!(?:with|and|but|has|have|having|of|on|in|for|a|an|the|her|his|their|build|built|frame|body|figure|physique|curves|${PARTS})\\b)\\p{L}+(?:-\\p{L}+)*?`;
 /** A part of the body with every word for it; after "with", its list of them too ("with thick, strong arms"). */
@@ -139,13 +194,20 @@ export const BODY_PART = new RegExp(
 /** What such a phrase says of the girths and regional proportions. */
 export const PART_WORDS: Words<Build> = [
   [
-    /\b(?:wide|broad|full|generous|child-?bearing|curv(?:y|ed)|flar(?:e|ed|ing)|round(?:ed)?|large|prominent)\b.*\bhip(?:s|ped)$/i,
+    /\b(?:wide|broad|child-?bearing|flar(?:e|ed|ing))\b.*\bhip(?:s|ped)$/i,
+    { hips: 5, proportions: { hipBreadth: 1 } },
+  ],
+  [
+    /\b(?:narrow|slim|slender|small|slight)\b.*\bhip(?:s|ped)$/i,
+    { hips: -4, proportions: { hipBreadth: -1 } },
+  ],
+  [
+    /\b(?:full|generous|curv(?:y|ed)|round(?:ed)?|large|prominent)\b.*\bhip(?:s|ped)$/i,
     { hips: 5 },
   ],
-  [/\b(?:narrow|slim|slender|small|slight)\b.*\bhip(?:s|ped)$/i, { hips: -4 }],
   [/\bmodest\b.*\bhips$/i, { hips: -2 }],
   [
-    /\b(?:narrow|tiny|small|pinched|tight|nipped[- ]in|cinched|slim|slender|trim|wasp|tapered)\b.*\bwaist(?:ed)?$/i,
+    /\b(?:narrow|tiny|small|pinched|tight|nipped[- ]in|cinched|thin|slim|slender|trim|wasp|tapered)\b.*\bwaist(?:ed)?$/i,
     { waist: -5 },
   ],
   [/\b(?:defined|neat)\b.*\bwaist(?:ed)?$/i, { waist: -2 }],
@@ -169,6 +231,8 @@ export const PART_WORDS: Words<Build> = [
   ],
   [/\b(?:long|endless|statuesque|willowy)\b.*\blegs$/i, { proportions: { legRatio: 1.3 } }],
   [/\b(?:short|stubby|compact)\b.*\blegs$/i, { proportions: { legRatio: -1.1 } }],
+  [/\b(?:long|elongated)\b.*\btorso$/i, { proportions: { legRatio: -1 } }],
+  [/\b(?:short|compact)\b.*\btorso$/i, { proportions: { legRatio: 1 } }],
   [
     /\b(?:thick|thicc|heavy|full|plump|curvy|muscular|powerful|strong|solid)\b.*\bthighs$/i,
     { proportions: { thighs: 1.3 } },
@@ -190,16 +254,20 @@ export const PART_WORDS: Words<Build> = [
 /** The seat's size in words, as centimetres on the hips. */
 export const SEAT_WORDS: Words<number> = [
   [/\b(?:huge|massive|enormous)\b/i, 9],
-  [/\b(?:big|large|wide|full|thick|plump|generous|heavy)\b/i, 5],
+  [/\b(?:big(?:ger)?|large|wide|full(?:er)?|ample|thick|plump|generous|heavy|voluminous)\b/i, 5],
   [/\b(?:small|flat|narrow|tiny|slim|petite)\b/i, -4],
   [/\b(?:round|rounded|curvy|bubble)\b/i, 2],
 ];
 
 /** The seat's posterior projection in SD, beside its hip-width contribution. */
 export const SEAT_GLUTE_WORDS: Words<number> = [
-  [/\b(?:huge|massive|enormous|bubble)\b/i, 1.5],
-  [/\b(?:big|large|full|thick|plump|generous|heavy|prominent|perky|heart[- ]shaped)\b/i, 1.0],
   [/\b(?:flat|pancake)\b/i, -1.3],
+  [/\b(?:huge|massive|enormous|bubble)\b/i, 1.5],
+  [/\b(?:protruding|projecting|pronounced|voluminous)\b/i, 1.3],
+  [
+    /\b(?:big(?:ger)?|large|full(?:er)?|ample|thick|plump|generous|heavy|prominent|perky|heart[- ]shaped)\b/i,
+    1.0,
+  ],
   [/\b(?:small|narrow|tiny|slim|petite|slight)\b/i, -0.75],
   [/\b(?:round|rounded|curvy|firm|shapely|toned)\b/i, 0.55],
 ];

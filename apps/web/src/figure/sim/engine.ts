@@ -13,7 +13,6 @@ import {
   Fitter,
   type OutlineRow,
   outlineRows,
-  type ProportionMeasure,
   type Targets,
 } from "../body/fit.ts";
 import {
@@ -27,7 +26,14 @@ import {
   smooth,
   volume,
 } from "../body/model.ts";
-import { bodyVolume, type Composition, compose, type Person } from "../body/person.ts";
+import {
+  bodyVolume,
+  type Composition,
+  compose,
+  frameTargets,
+  type Person,
+  pelvisConfidence,
+} from "../body/person.ts";
 import {
   fitPortrait,
   type PortraitLandmarks,
@@ -140,6 +146,7 @@ interface Standing {
   standingQuats: readonly Quat[];
   floorY: number;
   localizedVolume: number;
+  removedChest: number;
   radii: DynamicRigData["radii"];
 }
 
@@ -222,50 +229,42 @@ export class Engine {
             c.waist - waistGrowth(person.measuredPregnancyWeeks, person.height),
           )
         : c.waist;
+    // Outside the survey range an estimated tape is a weak guide to
+    // frame size. Let the scan carry soft tissue beyond the hip line.
+    // A stated tape always constrains the fullest circumference.
+    const [hip, tolerance] = girth(c.hips, person.girths?.hips, person.hips, 0.018);
+    const peak = person.girths?.hips !== undefined ? 1 : pelvisConfidence(c.bmi);
     const baseTargets: Targets = {
       height: [person.height / 100, 0.0005],
       volume: [volumeTarget, 0.0002],
       waist: girth(waist, person.girths?.waist, person.waist, 0.014),
-      hips: girth(c.hips, person.girths?.hips, person.hips, 0.018),
+      ...(peak > 0 && { hips: [hip, tolerance / peak] as const }),
+      ...(peak < 1 && { hipLine: [hip, tolerance / (1 - peak)] as const }),
       chest: [(chestTarget ?? c.chest) / 100, chestTarget === null ? 0.025 : CHEST_SIGMA],
     };
     let body = yield* fitter.fit(baseTargets, mean, free, 6, seed);
-    // Apply regional body proportion cues relative to this person's MAP baseline so height/volume/girths hold.
-    if (person.proportions !== undefined || outlines.length) {
-      const regional: readonly (readonly [ProportionMeasure, number])[] = [
-        ["shoulders", props.shoulders],
-        ["legRatio", props.legRatio],
-        ["thigh", props.thighs],
-        ["arm", props.arms],
-        ["glute", props.glutes],
-        ["belly", props.belly],
-      ];
-      const active = regional.filter(([, sd]) => Math.abs(sd) > 0.05);
-      const underbust =
-        props.underbustGirth !== undefined &&
-        props.bustGirth !== null &&
-        props.underbustGirth > props.bustGirth
-          ? undefined
-          : props.underbustGirth;
-      if (active.length > 0 || outlines.length || underbust !== undefined) {
-        const refinedTargets: Targets = { ...baseTargets };
-        // Height, mass and the full chest already constrain this region.
-        // Keep a tight measured ring, but bound its shift from the fitted torso.
-        if (underbust !== undefined) {
-          const base = fitter.measure(body.P, "underbust");
-          const radius = 1.25 * fitter.proportionSd.underbust;
-          refinedTargets.underbust = [clamp(underbust / 100, base - radius, base + radius), 0.003];
-        }
-        for (const [measure, sd] of active) {
-          const scale = fitter.proportionSd[measure];
-          const baseline = fitter.measure(body.P, measure);
-          // Clamp shift magnitude so extreme combinations stay within anatomical manifold bounds.
-          const delta = clamp(sd, -2, 2) * scale * 0.72;
-          refinedTargets[measure] = [baseline + delta, scale * 0.28];
-        }
-        body = yield* fitter.fit(refinedTargets, body.z, free, 4, body, outlines);
-      }
+    const rows =
+      outlines.length || !person.intimate?.butt
+        ? outlines
+        : referenceRows(
+            person.intimate.butt.shape,
+            male,
+            c.waist / c.hips,
+            person.girths?.hips !== undefined && person.girths.waist !== undefined,
+          );
+    const refined: Targets = {
+      ...baseTargets,
+      ...frameTargets(person, c, waist, fitter, body.P, outlines.length > 0),
+    };
+    const { underbustGirth, bustGirth } = props;
+    if (underbustGirth !== undefined && (bustGirth === null || underbustGirth <= bustGirth)) {
+      // Height, mass and the full chest already constrain this region.
+      // Keep a tight measured ring, but bound its shift from the fitted torso.
+      const base = fitter.measure(body.P, "underbust");
+      const radius = 1.25 * fitter.proportionSd.underbust;
+      refined.underbust = [clamp(underbustGirth / 100, base - radius, base + radius), 0.003];
     }
+    body = yield* fitter.fit(refined, body.z, free, 4, body, rows);
     // The same skeleton carrying only its lean tissue and essential fat.
     // The person's own finer contours belong to both fits. Their difference
     // should describe tissue thickness, without a second draw of the anatomy.
@@ -340,10 +339,12 @@ export class Engine {
       }
     }
     yield;
+    let removedChest = 0;
     if (fitChestWall(person)) {
       const growth = Math.max(0, (chestTarget ?? c.chest) - c.chest) / 100;
       yield* anatomy.flattenChest(skin, growth);
       yield* anatomy.flattenChest(core, growth);
+      removedChest = beforeHead + localizedVolume - volume(skin, model.skinQuads);
     }
     if (person.pregnancyWeeks && person.pregnancyWeeks > 8) {
       const before = volume(skin, model.skinQuads);
@@ -367,6 +368,7 @@ export class Engine {
       standingQuats,
       floorY: floor,
       localizedVolume,
+      removedChest,
       radii,
     };
   }
@@ -604,15 +606,11 @@ export class Engine {
       stated === null && !outlines.length && person.breast / 1e6 > allowance
         ? intended - allowance
         : intended;
-    const rows =
-      outlines.length || !person.intimate?.butt
-        ? outlines
-        : referenceRows(person.intimate.butt.shape, male, c.waist / c.hips);
     const standing = yield* this.stand(
       person,
       c,
       portrait,
-      rows,
+      outlines,
       target,
       corrected?.volume ?? initial,
     );
@@ -668,12 +666,20 @@ export class Engine {
 
     // Sculpt individual butt cheeks & deep intergluteal cleft onto weightless rest surface.
     const explicitHips = person.girths?.hips !== undefined;
-    const preHipsTape = explicitHips ? this.fitter.tape(preRest, "hips") : 0;
-    sculptButtocks(anatomy, rest, buttMorph, male, explicitHips, c.hips);
+    const confidence = explicitHips ? 1 : pelvisConfidence(c.bmi);
+    // An estimated tape leaves more freedom for the described local shape.
+    // Keep the full circumference correction below for both sources.
+    const sculptConstraint = explicitHips ? 1 : 0.5 * confidence;
+    sculptButtocks(anatomy, rest, buttMorph, male, sculptConstraint, c.hips);
 
-    // When the card states an explicit hip circumference, compensate the sculpted pelvic envelope radially
-    // so pronounced silhouettes (bubble/pear/heart) keep their distinct shape while staying on the fitted girth.
-    if (explicitHips) {
+    // Inferred tapes already include the described seat. Keep its relief
+    // and contours without adding the same volume a second time.
+    if (confidence > 0) {
+      let tape = this.fitter.tape(preRest, "hips");
+      // Posing the legs changes the lower rings. Take up a small residual
+      // from standing when an actual measurement is available.
+      if (explicitHips) tape += clamp(c.hips - tape, -1.5, 1.5);
+      else if (confidence < 1) tape = mix(this.fitter.tape(rest, "hips"), tape, confidence);
       let zCenter = 0;
       let zN = 0;
       for (let v = 0; v < n; v++) {
@@ -686,8 +692,8 @@ export class Engine {
       zCenter = zN > 0 ? zCenter / zN : 0;
       for (let pass = 0; pass < 3; pass++) {
         const curTape = this.fitter.tape(rest, "hips");
-        if (Math.abs(curTape - preHipsTape) < 0.12) break;
-        const ratio = clamp(preHipsTape / Math.max(curTape, 1), 0.91, 1.09);
+        if (Math.abs(curTape - tape) < 0.12) break;
+        const ratio = clamp(tape / Math.max(curTape, 1), 0.91, 1.09);
         const gain = ratio - 1;
         for (let v = 0; v < n; v++) {
           const v3 = 3 * v;
@@ -695,9 +701,11 @@ export class Engine {
           if (ty < 0.66 || ty > 1.0) continue;
           const band = smooth(0.66, 0.76, ty) * smooth(1.0, 0.9, ty);
           if (band <= 0) continue;
-          const scale = 1 + gain * band;
-          rest[v3] = rest[v3]! * scale;
-          rest[v3 + 2] = zCenter + (rest[v3 + 2]! - zCenter) * scale;
+          // Compensate at the sides and rear. Pulling in the front here
+          // would carve a ledge below the fitted lower abdomen.
+          const z = rest[v3 + 2]! - zCenter;
+          rest[v3] = rest[v3]! * (1 + gain * band);
+          rest[v3 + 2] = zCenter + z * (1 + gain * band * smooth(0.075, 0, z));
         }
       }
     }
@@ -1133,24 +1141,32 @@ export class Engine {
     // Correct the coupled targets before building the rig. The sensitivities
     // below are estimates from perturbing scan girth and volume independently
     // on the packed model. Fit the wall anew rather than scaling settled skin.
+    const bust = smooth(60, 260, person.breast);
     if (corrected === undefined) {
-      const missing = intended - (volume(P, model.skinQuads) - standing.localizedVolume);
       const statedChest = target !== null && stated !== null && fitChestWall(person);
-      const weight = statedChest ? 1 : smooth(0.015, 0.035, Math.abs(missing) / intended);
+      const shortfall = intended - (volume(P, model.skinQuads) - standing.localizedVolume);
+      // When replacing the scanned chest with a smaller volume, let that
+      // local difference use the fit's tolerance. Otherwise a small edit
+      // can switch the whole torso to another fit and reverse its gain.
+      const tolerance = 0.015;
+      const removed = Math.min(standing.removedChest, tolerance * intended);
+      const unfilled = Math.max(0, removed - (2 * person.breast) / 1e6) * (1 - bust);
+      const missing = statedChest || shortfall <= 0 ? shortfall : Math.max(0, shortfall - unfilled);
+      const weight = statedChest ? 1 : smooth(tolerance, 0.035, Math.abs(missing) / intended);
       let litres = 1000 * missing * weight;
       let next = target;
       if (statedChest) {
-        // A broad scan loses more of each added centimetre to wall
-        // flattening. Interpolate the response in cm/cm, cm/L and L/cm.
+        // The extra frame constraints keep more of a broad scan's
+        // expansion at the chest. Interpolate in cm/cm, cm/L and L/cm.
         const broad = smooth(0.96, 1.07, target / c.chest);
         const anchored = person.proportions?.underbustGirth;
         // A constrained ribcage absorbs part of each change to the chest.
         const paired = anchored !== undefined && anchored <= stated;
         const tapeGain = paired
           ? mix(0.55, 0.35, smooth(3, 7, person.breast / person.weight))
-          : mix(0.56, 0.51, broad);
+          : mix(0.56, 0.72, broad);
         const massGain = mix(0.2, 0.32, broad);
-        const lost = mix(0.055, 0.105, broad);
+        const lost = mix(0.055, paired ? 0.105 : 0.04, broad);
         const change = (stated - chest - massGain * litres) / (tapeGain + massGain * lost);
         const limit = paired ? 12 : 10;
         const candidate = bound(target + clamp(change, -limit, limit));
@@ -1185,7 +1201,7 @@ export class Engine {
       !outlines.length &&
       stated !== null &&
       target !== null &&
-      Math.abs(stated - chest) > 1
+      Math.abs(stated - chest) > 0.5
     ) {
       // Only a remaining miss with a measured, positive response merits a
       // last secant step. Do not chase an impossible tape past the scan bounds.
@@ -1220,7 +1236,6 @@ export class Engine {
       0.5 * (nippleLeft[0] - nippleRight[0]),
       0.5 * (nippleLeft[1] + nippleRight[1]),
     ];
-    const bust = person.breast > 0 ? smooth(60, 260, person.breast) : 0;
     // Preserve a small breast's own geometry independently of the fold mask.
     // The per-person areola scale already includes variation with breast size.
     const areolaRadius = mix(

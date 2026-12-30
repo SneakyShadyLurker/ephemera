@@ -21,7 +21,7 @@ export function boundWeightForHeight(
 
 /**
  * Average natural torso girths in centimetres calibrated against the
- * 6,066-subject ANSUR II anthropometric survey (height allometry at fixed BMI
+ * ANSUR II anthropometric survey (height allometry at fixed BMI
  * prevents short people from getting over-wide hips and tall people narrow waists).
  */
 export const typicalGirths = (
@@ -39,6 +39,31 @@ export const typicalGirths = (
     hips: (1.83 - 0.13 * male) * bmi + (55.5 - 0.7 * male) + (0.39 - 0.01 * male) * dH,
   };
 };
+
+/** Uncompressed standing dimensions in cm for the body fit. Linear
+ * regressions of bideltoid breadth and crotch height from ANSUR II,
+ * relaxed limb tapes from NHANES 2003-04. See docs/FIGURE.md. */
+export function typicalFrame(height: number, bmi: number, male: number, hips: number) {
+  const mix = (f: number, m: number) => f + (m - f) * male;
+  const breadth = mix(
+    -0.339 + 0.3265 * hips + 0.0146 * height,
+    0.78 + 0.2854 * hips + 0.0268 * height,
+  );
+  const depth = mix(
+    -0.137 + 0.2922 * hips - 0.0394 * height,
+    -1.367 + 0.3237 * hips - 0.0401 * height,
+  );
+  return {
+    shoulders: mix(5.367 + 0.1411 * height + 0.6542 * bmi, 6.543 + 0.1476 * height + 0.6713 * bmi),
+    inseam: mix(-16.1 + 0.5929 * height - 0.0874 * bmi, -14.3 + 0.5822 * height - 0.1213 * bmi),
+    arm: mix(-4.071 + 0.0839 * height + 0.8059 * bmi, -4.159 + 0.1004 * height + 0.7395 * bmi),
+    thigh: mix(-11.141 + 0.218 * height + 1.0479 * bmi, -6.33 + 0.1878 * height + 0.9887 * bmi),
+    calf: mix(-5.391 + 0.1713 * height + 0.5586 * bmi, -5.083 + 0.1514 * height + 0.637 * bmi),
+    // Breadth and depth are caliper measurements. Use their ratio to
+    // partition a tape, without treating either one as a circumference.
+    hipShare: breadth / (breadth + depth),
+  };
+}
 
 // NHANES 2021–23, table 7. Interpolate between adult age groups, with
 // the end groups held at their medians. These are cross-sectional priors.
@@ -67,6 +92,7 @@ type Frame = Pick<FigureSpec, "age" | "male" | "girths" | "waist" | "hips"> & {
   weight: number | undefined;
   editedWeight: number | undefined;
   build: Build;
+  referenceHeight: number | undefined;
   statedBmi: number | undefined;
   inferredBmi: number | undefined;
 };
@@ -92,7 +118,13 @@ export function resolveFrame(frame: Frame) {
     ? inferredBmi
     : (describedBmi ?? clamp(inferredBmi ?? neutral, [18.5, 24.5]));
   const target = statedBmi ?? baseline;
-  let stature = medianHeight(age, male) + (build.height ?? 0);
+  // Keep the age curve. Treat an explicitly named population as a weak
+  // estimate, sharing its difference from the young-adult reference.
+  const shift =
+    frame.referenceHeight === undefined
+      ? 0
+      : (frame.referenceHeight - medianHeight(25, male)) * 0.6;
+  let stature = medianHeight(age, male) + shift + (build.height ?? 0);
   if (frame.height === undefined && weight !== undefined) {
     const implied = 100 * Math.sqrt(weight / target);
     // Without an explicit BMI, share uncertainty between stature and build.

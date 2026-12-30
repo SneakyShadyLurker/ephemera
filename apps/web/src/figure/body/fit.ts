@@ -9,9 +9,18 @@ import {
 } from "./model.ts";
 import type { Work } from "./work.ts";
 
-export type ProportionMeasure = "shoulders" | "legRatio" | "thigh" | "arm" | "glute" | "belly";
+export type ProportionMeasure = "shoulders" | "legRatio" | "thigh" | "arm" | "glute";
 type Tape = "waist" | "hips" | "chest" | "underbust";
-export type Measure = "height" | "volume" | Tape | ProportionMeasure;
+type Pelvis =
+  | "hipLine"
+  | "waistBreadth"
+  | "highHipBreadth"
+  | "hipBreadth"
+  | "lowerHipBreadth"
+  | "waistFront"
+  | "belly";
+export type Measure = "height" | "volume" | "calf" | Tape | ProportionMeasure | Pelvis;
+const FRONT = { cos: 1, sin: 0, invD: 0 };
 /** Value in metres or cubic metres, with the tolerance it must be met to. */
 export type Targets = Partial<Record<Measure, readonly [value: number, sigma: number]>>;
 
@@ -50,7 +59,7 @@ export function outlineRows(views: readonly BodyOutline[]) {
         cos: Math.cos(yaw),
         sin: Math.sin(yaw),
         invD: distance ? 1 / distance : 0,
-        sigma: 0.035,
+        sigma: 0.009,
       });
     }
   }
@@ -173,6 +182,7 @@ export class Fitter {
   private readonly edges: Uint32Array;
   private readonly lowerEdges: Uint32Array;
   private readonly thighEdges: Uint32Array;
+  private readonly calfEdges: Uint32Array;
   private readonly armEdges: Uint32Array;
   private readonly marks: Readonly<Record<Tape, number>>;
   private readonly top: number;
@@ -181,6 +191,7 @@ export class Fitter {
   private readonly shoulderRight: number;
   private readonly crotch: number;
   private readonly thighMark: number;
+  private readonly calfMark: number;
   private readonly armAnchorA: number;
   private readonly armAnchorB: number;
   private readonly armAxis: readonly [number, number, number];
@@ -190,7 +201,6 @@ export class Fitter {
   private readonly gluteRight: number;
   private readonly backSpine: number;
   private readonly bellyFront: number;
-  private readonly sternumFront: number;
   /** Natural 1-SD physical scale of each regional proportion across GNM's unit-variance basis. */
   readonly proportionSd: Readonly<Record<ProportionMeasure | "chest" | "underbust", number>>;
   private readonly denseScratch: Float32Array;
@@ -221,6 +231,7 @@ export class Fitter {
     const waist = this.front(1.055, torso);
     const cut = (T[3 * ribs + 1]! + T[3 * waist + 1]!) / 2;
     const thighEdges: number[] = [];
+    const calfEdges: number[] = [];
     const armEdges: number[] = [];
     for (let e = 0; e < all.length; e += 2) {
       const a = all[e]!;
@@ -232,11 +243,14 @@ export class Fitter {
         if (T[3 * a + 1]! < cut || T[3 * b + 1]! < cut) lower.push(a, b);
       }
       if (leftThigh[a] !== 0 && leftThigh[b] !== 0) thighEdges.push(a, b);
+      if (T[3 * a]! > 0 && T[3 * b]! > 0 && T[3 * a + 1]! < 0.5 && T[3 * b + 1]! < 0.5)
+        calfEdges.push(a, b);
       if (leftArm[a] !== 0 && leftArm[b] !== 0) armEdges.push(a, b);
     }
     this.edges = Uint32Array.from(edges);
     this.lowerEdges = Uint32Array.from(lower);
     this.thighEdges = Uint32Array.from(thighEdges);
+    this.calfEdges = Uint32Array.from(calfEdges);
     this.armEdges = Uint32Array.from(armEdges);
     this.marks = {
       waist,
@@ -259,13 +273,13 @@ export class Fitter {
     };
     this.shoulderLeft = nearest(0.225, 1.365, -0.01, (v) => T[3 * v]! > 0.16);
     this.shoulderRight = nearest(-0.225, 1.365, -0.01, (v) => T[3 * v]! < -0.16);
-    this.crotch = nearest(0, 0.74, 0, (v) => Math.abs(T[3 * v]!) < 0.025 && T[3 * v + 1]! > 0.68);
+    this.crotch = nearest(0, 0.74, 0, (v) => Math.abs(T[3 * v]!) < 0.005 && T[3 * v + 1]! > 0.68);
     this.thighMark = nearest(0.11, 0.67, 0.08, (v) => leftThigh[v] !== 0);
+    this.calfMark = nearest(0.11, 0.35, -0.08);
     this.gluteLeft = nearest(0.065, 0.86, -0.13, (v) => torso[v] !== 0 && T[3 * v + 2]! < -0.05);
     this.gluteRight = nearest(-0.065, 0.86, -0.13, (v) => torso[v] !== 0 && T[3 * v + 2]! < -0.05);
     this.backSpine = nearest(0, 0.98, -0.11, (v) => torso[v] !== 0 && T[3 * v + 2]! < -0.04);
-    this.bellyFront = nearest(0, 1.03, 0.17, (v) => torso[v] !== 0 && T[3 * v + 2]! > 0.05);
-    this.sternumFront = nearest(0, 1.28, 0.16, (v) => torso[v] !== 0 && T[3 * v + 2]! > 0.05);
+    this.bellyFront = this.front(0.94, torso);
 
     const joint = (name: string): readonly [number, number, number] => {
       const j = jointNames.indexOf(name);
@@ -323,7 +337,6 @@ export class Fitter {
       thigh: sdOf("thigh"),
       arm: sdOf("arm"),
       glute: sdOf("glute"),
-      belly: sdOf("belly"),
     };
   }
 
@@ -395,7 +408,11 @@ export class Fitter {
   }
 
   /** Width of a horizontal section in camera space, including foreshortening. */
-  private width(P: Float32Array, level: number, { cos, sin, invD }: OutlineRow): Reading {
+  private width(
+    P: Float32Array,
+    level: number,
+    { cos, sin, invD }: Pick<OutlineRow, "cos" | "sin" | "invD">,
+  ): Reading {
     const waist = 3 * this.marks.waist;
     const hip = 3 * this.marks.hips;
     const y = P[waist + 1]! * (1 - level) + P[hip + 1]! * level;
@@ -575,6 +592,7 @@ export class Fitter {
       };
     }
     if (name === "thigh") return this.girth(P, P[3 * this.thighMark + 1]!, this.thighEdges);
+    if (name === "calf") return this.girth(P, P[3 * this.calfMark + 1]!, this.calfEdges);
     if (name === "arm") return this.armGirth(P);
     if (name === "glute") {
       const gl = 3 * this.gluteLeft;
@@ -586,14 +604,32 @@ export class Fitter {
         slope: [0, 0, 1, 0, 0, -0.5, 0, 0, -0.5],
       };
     }
-    if (name === "belly") {
-      const bf = 3 * this.bellyFront;
-      const sf = 3 * this.sternumFront;
+    if (name === "waistBreadth") return this.width(P, 0, FRONT);
+    if (name === "highHipBreadth") return this.width(P, 0.5, FRONT);
+    if (name === "hipBreadth") return this.width(P, 1, FRONT);
+    if (name === "lowerHipBreadth") return this.width(P, 1.4, FRONT);
+    if (name === "belly" || name === "waistFront") {
+      const lower = 3 * (name === "belly" ? this.bellyFront : this.marks.waist);
+      const upper = 3 * (name === "belly" ? this.marks.waist : this.marks.underbust);
       return {
-        value: P[bf + 2]! - P[sf + 2]!,
-        at: [bf, sf],
+        value: P[lower + 2]! - P[upper + 2]!,
+        at: [lower, upper],
         slope: [0, 0, 1, 0, 0, -1],
       };
+    }
+    if (name === "hipLine") return this.girth(P, P[3 * this.marks.hips + 1]!, this.lowerEdges);
+    if (name === "hips") {
+      // The reference hip row anchors outlines, but a tape goes around
+      // the fullest part of the seat. Follow its peak down to the crotch
+      // without picking up the spread of the thighs below it.
+      const hip = P[3 * this.marks.hips + 1]!;
+      const step = (hip - P[3 * this.crotch + 1]!) / 5;
+      let peak = this.girth(P, hip + step, this.lowerEdges);
+      for (let i = 0; i <= 5; i++) {
+        const ring = this.girth(P, hip - i * step, this.lowerEdges);
+        if (ring.value > peak.value) peak = ring;
+      }
+      return peak;
     }
     if (name === "underbust") {
       // Carry the same ring of ribs through the fit. A moving horizontal
