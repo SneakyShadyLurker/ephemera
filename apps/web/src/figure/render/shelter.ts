@@ -53,6 +53,8 @@ export interface Shelter {
   passes: THREE.ComputeNode[];
   /** Runs them the first time it is asked, and gives back what only they needed. */
   settle(renderer: THREE.WebGPURenderer): void;
+  /** Gives that back without running them. */
+  forget(): void;
   dispose(): void;
 }
 
@@ -204,6 +206,7 @@ export function shelter(
       void renderer.compute(passes);
       forget();
     },
+    forget,
     dispose() {
       forget();
       open.dispose();

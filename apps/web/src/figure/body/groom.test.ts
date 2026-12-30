@@ -144,6 +144,33 @@ describe("hair", () => {
     expect(crown - lowest).toBeLessThan(0.078);
   });
 
+  it("gathers locs into the tail a card asks for", () => {
+    const { hair } = specOf({ hair: "dreadlocks in a high ponytail" });
+    const { bands, spines } = atOnce(prepareHair(model, skin, hair, 5))!;
+    expect(bands).toHaveLength(1);
+    // Every guide is held as far as the tie, and swings below it.
+    for (let i = 0; i < spines.length; i += 4 * GUIDE_POINTS) {
+      expect(spines[i + 4 * 8 + 3]! % 1).toBe(0);
+      expect(spines[i + 4 * 15 + 3]! % 1).toBeGreaterThan(0);
+    }
+  });
+
+  it("cuts the sides of long hair to their own length", () => {
+    const { hair } = specOf({ hair: "long black hair with an undercut and shaved sides" });
+    const near = (sides: number) => {
+      const { spines } = atOnce(prepareHair(model, skin, { ...hair, sides }, 5))!;
+      let short = 0;
+      for (let i = 0; i < spines.length; i += 4 * GUIDE_POINTS) {
+        const tip = i + 4 * (GUIDE_POINTS - 1);
+        const [x, y, z] = [0, 1, 2].map((k) => spines[tip + k]! - spines[i + k]!);
+        if (Math.hypot(x!, y!, z!) < 0.02) short++;
+      }
+      return short / (spines.length / (4 * GUIDE_POINTS));
+    };
+    expect(near(hair.sides)).toBeGreaterThan(0.3);
+    expect(near(hair.length)).toBeLessThan(0.05);
+  });
+
   // One cut for every way a guide grows. A tall, heavy man and a slight woman differ most.
   it.each([
     "long straight hair",

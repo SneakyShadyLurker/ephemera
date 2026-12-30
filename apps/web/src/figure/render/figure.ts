@@ -520,7 +520,7 @@ export class Figure {
       tinted: uniform(spec.skin.tint === null ? 0 : 1),
       hair: root,
       scalp: uniform(0),
-      hairline: uniform(new THREE.Vector3()),
+      hairline: uniform(new THREE.Vector4()),
       stubble: uniform(spec.beard === "stubble" ? 1 : spec.beard === "none" ? 0.05 : 0.45),
       pubicDensity: uniform(spec.pubic === "none" ? 0 : spec.pubic === "trimmed" ? 0.55 : 1),
       nipplePigment: uniform(nipSpec.pigmentShift),
@@ -952,6 +952,8 @@ export class Figure {
   /** Dispatches initial GPU mottle compute passes for live attached anatomy after async compilation. */
   syncAttached(renderer: THREE.WebGPURenderer): void {
     for (const seen of this.liveAttached) seen.dispatch(renderer);
+    // The stand-ins have had their shaders compiled, and never need what they would calculate in.
+    for (const { shelter } of this.understudyStrands) shelter.forget();
   }
 
   private syncOpening(): void {

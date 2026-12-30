@@ -31,8 +31,8 @@ export interface GroomedHair {
    * tip, and its place in the lock at the root and at the tip. */
   bindings: Float32Array<ArrayBuffer>;
   own: Float32Array<ArrayBuffer>;
-  /** Part location, recession and thinning. */
-  scalp: Vec;
+  /** Part location, recession, thinning, and 1 where the part runs on to the nape. */
+  scalp: Scalp;
   /** Fraction of a lock over which individual roots gather. */
   release: number;
   /** Radians along a full fibre, before trimming. */
@@ -43,6 +43,8 @@ export interface GroomedHair {
   /** The skin the hair was fitted to. */
   skull: Grid;
 }
+
+export type Scalp = readonly [part: number, recession: number, thinning: number, twins: number];
 
 export const GUIDE_POINTS = 24;
 /** The most a node's fraction says of its mobility, so that it never rounds up. */
@@ -241,7 +243,7 @@ class Groomer {
   private readonly plaits = new Map<number, { skull: number; track: Track }>();
   /** Offsets of the slow noise that neighbouring locks share. */
   private readonly drift: Vec;
-  readonly scalp: Vec;
+  readonly scalp: Scalp;
 
   constructor(head: Head, skin: Collider, hair: FigureHair, next: () => number) {
     this.head = head;
@@ -262,6 +264,7 @@ class Groomer {
       parted ? (hair.parting === "side" ? 0.034 : 0) + (next() - 0.5) * 0.006 : 1,
       hair.style === "Receding hairline" ? 0.018 : 0,
       hair.style === "Thinning" ? 0.87 : 0,
+      parted && this.twins ? 1 : 0,
     ];
   }
 
@@ -367,8 +370,9 @@ class Groomer {
     const towardsCrown = smooth(1.6, 1.69, t[1]);
     const face = smooth(0.05, 0.11, t[2]);
     const fall = drop(hair);
+    const sides = mix(Math.min(1, hair.sides / hair.length), 1, smooth(1.6, 1.675, t[1]));
     const shorter =
-      1 -
+      sides -
       styling.layer * towardsCrown * (0.35 + 0.65 * next()) -
       styling.frame * face * (0.25 + 0.4 * next());
     const jag = styling.jag * (this.wander(t, 90, 3) + next() - 0.7);
@@ -602,7 +606,11 @@ class Groomer {
     const axis = unit(add(out, [0, 1, 0], rise));
     const twins = hair.tie === "twintails";
     if (hair.tie === "ponytail" || twins)
-      this.bands.set(side, { at: add(at, axis, 0.004), axis, radius: twins ? 0.0085 : 0.0105 });
+      this.bands.set(side, {
+        at: add(at, axis, 0.004),
+        axis,
+        radius: (twins ? 0.0085 : 0.0105) * (hair.locks ? 1.7 : 1),
+      });
     const line = new Track(
       this.hang(at, axis, Math.max(0.1, hair.length - 0.1), twins ? 0.012 : 0.016, 0.034),
     );
@@ -668,7 +676,9 @@ class Groomer {
     const angle =
       Math.atan2(dot(from, across2), dot(from, across1)) + (0.5 + mess) * (next() - 0.5);
     const place = Math.sqrt(0.08 + 0.92 * next());
-    const neck = twins ? 0.0052 : 0.0068;
+    // Locs are ropes, and a bundle of them is thicker by far.
+    const thick = hair.locks ? 1.7 : 1;
+    const neck = (twins ? 0.0052 : 0.0068) * thick;
     const around = (radius: number, turn: number): Vec =>
       add(
         add([0, 0, 0], across1, radius * place * Math.cos(turn)),
@@ -680,7 +690,11 @@ class Groomer {
     for (let i = 4; i < path.length; i++) path[i] = add(path[i]!, near, smooth(3, PIN, i));
     if (hair.tie === "bun") return this.coil(path, at, axis, across1, across2, place);
     const length = line.length * (1 - 0.16 * next() - 0.24 * next() ** 3);
-    const full = (twins ? 0.019 : 0.027) * (0.62 + 0.76 * volume) * (style === "Half-up" ? 0.8 : 1);
+    const full =
+      (twins ? 0.019 : 0.027) *
+      (hair.locks ? 1.3 : 1) *
+      (0.62 + 0.76 * volume) *
+      (style === "Half-up" ? 0.8 : 1);
     let frame = across1;
     for (let i = PIN; i <= LAST; i++) {
       const u = (i - PIN) / (LAST - PIN);
@@ -878,7 +892,11 @@ class Groomer {
       return TIED + 2 * Math.min(ROWS.length - 1, Math.floor(wide / LANE)) + (x < 0 ? 1 : 0);
     if (hair.fringe && z > 0.07 && wide < 0.058 + 0.004 * this.wander(t, 200, 8) && edge < 0.026)
       return FRINGE;
-    if (hair.tie === "loose") return PLAIN;
+    if (hair.tie === "loose") {
+      // Sides cut short under long hair are cropped, as they are under a tail.
+      const under = hair.length >= 0.14 && hair.sides < Math.min(0.14, hair.length);
+      return under && y < 1.65 ? CLIPPED : PLAIN;
+    }
     if (
       hair.style === "Half-up" &&
       y < 1.632 + 0.023 * smooth(-0.055, 0.087, z) + 0.0014 * Math.sin(330 * z + 137 * x)
@@ -940,7 +958,9 @@ class Groomer {
           hair.style === "Afro" ? 2600 : hair.tie === "loose" || short ? 1500 : 1200,
         );
     const guides = bundles?.guides ?? picked!.map((i) => roots[i]!);
-    const kinds = picked?.map((i) => sections[i]!) ?? guides.map(() => PLAIN);
+    const kinds =
+      picked?.map((i) => sections[i]!) ??
+      guides.map(({ t }) => this.section(t, margin(t, scalp[1])));
     const lines: Guide[] = [];
     const spines = new Float32Array(guides.length * GUIDE_POINTS * 4);
     const locks = new Float32Array(guides.length * points * 4);
@@ -1228,7 +1248,11 @@ export function* prepareHair(
   const next = random(seed ^ 0x9e3779b9);
   const head = new Head(model, skin);
   const top = head.toBody([0, CROWN, 0])[1];
-  const collider = yield* Collider.create(model, skin, Math.max(0.5, top - hair.length - 0.12));
+  const collider = yield* Collider.create(
+    model,
+    skin,
+    Math.max(0.5, top - Math.max(0.2, hair.length) - 0.12),
+  );
   const groomer = new Groomer(head, collider, hair, next);
   const curl = curlOf(hair);
   const roots = yield* plant(
