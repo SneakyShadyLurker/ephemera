@@ -13,10 +13,13 @@ const {
   Fn,
   fract,
   If,
+  int,
   interleavedGradientNoise,
+  ivec2,
   Loop,
   mix,
   screenCoordinate,
+  screenSize,
   sin,
   smoothstep,
   uniform,
@@ -139,20 +142,21 @@ export class Transport {
   /** Half-resolution light only. Never filter the pigment or sharp highlights along with it. */
   gather(film: Film, pixel: N, viewDepth: (p: N) => N): N {
     return Fn(() => {
-      const p = uv().div(pixel).floor().add(0.5).mul(pixel).toVar();
+      // Anchor every sample to the first full pixel in its 2x2 block,
+      // including a partial block at the right or bottom edge.
+      const p = screenCoordinate.xy.mul(2).sub(0.5).mul(pixel).toVar();
       const kind = at(film.motion, p).w.toVar();
       const delta = vec4(0).toVar();
       If(diffuse(kind), () => {
         const room = kind.equal(MOTION.room);
         const point = this.world(film.depth, p);
-        const n = kind
-          .equal(MOTION.floor)
-          .select(vec3(0, 1, 0), this.normal(film.depth, point, p, pixel))
-          .toVar();
+        const n = vec3(0, 1, 0).toVar();
+        If(kind.notEqual(MOTION.floor), () => {
+          n.assign(this.normal(film.depth, point, p, pixel));
+        });
         const z = viewDepth(p).toVar();
         const noise = interleavedGradientNoise(screenCoordinate.xy);
         const xi = fract(this.sample.add(vec2(noise, noise.mul(43.27)))).toVar();
-        const direction = hemisphere(n, xi);
         const origin = point.add(n.mul(z.mul(0.00055).max(0.0008))).toVar();
         // Nonuniform steps resolve tight contacts first. A depth jump alone is not a hit.
         const march = (ray: N, steps: number, length: number) => {
@@ -185,43 +189,61 @@ export class Transport {
           const hit = march(key, 4, 0.042);
           contact.assign(hit.z.greaterThan(0).select(n.dot(key).mul(0.18), 0));
         });
-        const reach = 0.24;
-        const hit = march(direction, 8, reach);
-        const falloff = float(0).toVar();
-        const incoming = vec3(0).toVar();
-        If(hit.z.greaterThan(0), () => {
-          falloff.assign(smoothstep(reach, 0.018, hit.z));
-          incoming.assign(at(film.colour, hit.xy).rgb.min(1.4).mul(falloff));
-        });
-        If(this.tracing.greaterThan(0).and(room.equal(false)), () => {
-          const traced = this.path(origin, direction, fract(xi.mul(17.37)));
-          // Prefer the actual detailed visible surface over its volume approximation.
-          incoming.assign(mix(traced, incoming, falloff.mul(0.8)));
+        // Two opposing pairs, one grazing and one nearer the normal.
+        // The flat floor needs just one direction.
+        const rays = kind.equal(MOTION.floor).select(int(1), int(4)).toVar();
+        const bounce = vec3(0).toVar();
+        const blocked = float(0).toVar();
+        Loop({ start: 0, end: rays, type: "int", name: "ray" }, ({ ray }: { ray: N }) => {
+          const pair = fract(xi.add(vec2(0.25, 0.5).mul(float(ray)))).toVar();
+          const direction = hemisphere(n, pair);
+          const reach = 0.24;
+          const hit = march(direction, 8, reach);
+          const falloff = float(0).toVar();
+          const incoming = vec3(0).toVar();
+          If(hit.z.greaterThan(0), () => {
+            falloff.assign(smoothstep(reach, 0.018, hit.z));
+            incoming.assign(at(film.colour, hit.xy).rgb.min(1.4).mul(falloff));
+          });
+          If(this.tracing.greaterThan(0).and(room.equal(false)), () => {
+            const traced = this.path(origin, direction, fract(pair.mul(17.37)));
+            // Prefer the actual detailed visible surface over its volume approximation.
+            incoming.assign(mix(traced, incoming, falloff.mul(0.8)));
+          });
+          bounce.addAssign(incoming);
+          blocked.addAssign(falloff);
         });
         const pigment = at(film.pigment, p).rgb;
         const here = at(film.colour, p).rgb.min(1).toVar();
         const albedo = kind.equal(MOTION.skin).select(pigment.mul(pigment), here.min(this.floor));
-        const loss = here.mul(contact.add(falloff.mul(room.select(0.72, 0.32))));
-        delta.assign(vec4(albedo.mul(incoming).mul(0.54).sub(loss), z));
+        const loss = here.mul(contact.add(blocked.div(float(rays)).mul(room.select(0.72, 0.32))));
+        delta.assign(vec4(albedo.mul(bounce).mul(0.54).div(float(rays)).sub(loss), z));
       });
       return delta;
     })();
   }
 
-  /** Bilateral reconstruction before reprojection. Ignore empty samples and depth discontinuities. */
-  denoise(light: N, depth: N, pixel: N): N {
+  /** A quadratic B-spline on the half-resolution lattice. Depth weights
+   * stop a bright neighbour from filling a shadow across a silhouette. */
+  denoise(light: N, depth: N): N {
+    const grid = screenCoordinate.xy.sub(0.5).mul(0.5).toVar();
+    const base = grid.floor().toVar();
+    const f = grid.sub(base).toVar();
+    const weights = [
+      vec2(0.5).sub(f).pow(2).mul(0.5).toVar(),
+      vec2(0.75).sub(f.mul(f)).toVar(),
+      vec2(0.5).add(f).pow(2).mul(0.5).toVar(),
+    ];
+    const last = screenSize.mul(0.5).ceil().sub(1).toVar();
     const sum = vec4(0).toVar();
-    for (const [x, y] of [
-      [0, 0],
-      [1, 0],
-      [0, 1],
-      [-1, 0],
-      [0, -1],
-    ] as const) {
-      const tap = at(light, uv().add(vec2(x, y).mul(pixel).mul(2))).toVar();
-      const gap = abs(tap.w.sub(depth)).div(depth.mul(0.005).add(0.004));
-      const w = exp(gap.negate()).mul(x === 0 && y === 0 ? 2 : 1);
-      sum.addAssign(vec4(tap.rgb, 1).mul(w));
+    for (const [y, wy] of weights.entries()) {
+      for (const [x, wx] of weights.entries()) {
+        const p = base.add(vec2(x - 1, y - 1)).clamp(vec2(0), last);
+        const tap = light.load(ivec2(p)).toVar();
+        const gap = abs(tap.w.sub(depth)).div(depth.mul(0.005).add(0.004));
+        const w = exp(gap.negate()).mul(wx.x).mul(wy.y);
+        sum.addAssign(vec4(tap.rgb, 1).mul(w));
+      }
     }
     return sum.rgb.div(sum.w.max(0.001));
   }
@@ -231,7 +253,7 @@ export class Transport {
     const motion = at(film.motion, uv()).toVar();
     const colour = current.toVar();
     If(diffuse(motion.w), () => {
-      colour.addAssign(this.denoise(film.light, depth, pixel));
+      colour.addAssign(this.denoise(film.light, depth));
     });
     const hair = motion.w.equal(MOTION.hair);
     const sign = motion.w.equal(MOTION.historyOnly).or(hair).select(-1, 1);
