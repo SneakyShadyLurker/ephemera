@@ -15,6 +15,12 @@ import { artFamilySchema } from "./workflow/family.ts";
 export const THEMES = ["system", "light", "dark"] as const;
 export type Theme = (typeof THEMES)[number];
 
+/** Poses offered both in Settings and in the 3D viewer. */
+export const FIGURE_MOTIONS = ["idle", "standing", "turn", "walk", "bend"] as const;
+export type FigureMotion = (typeof FIGURE_MOTIONS)[number];
+export const FIGURE_VIEWS = ["front", "side", "back", "face"] as const;
+export type FigureView = (typeof FIGURE_VIEWS)[number];
+
 /**
  * A ComfyUI workflow for card portraits: a server file by its file name, or
  * a user's import as `user-<uuid>`. The server says which exist
@@ -133,6 +139,10 @@ export const settingsSchema = z.strictObject({
   figureModel: modelIdSchema.nullable(),
   /** Reasoning for figure extraction. Null follows the cast effort. */
   figureReasoning: reasoningEffortSchema.nullable(),
+  /** Opening pose. Changing motion inside the viewer only affects that visit. */
+  figureMotion: z.enum(FIGURE_MOTIONS),
+  /** Null uses the usual framing for the opening pose and group size. */
+  figureView: z.enum(FIGURE_VIEWS).nullable(),
 });
 export type Settings = z.infer<typeof settingsSchema>;
 
@@ -166,6 +176,8 @@ export const DEFAULT_SETTINGS: Settings = {
   castReasoning: null,
   figureModel: null,
   figureReasoning: null,
+  figureMotion: "idle",
+  figureView: null,
 };
 
 /**

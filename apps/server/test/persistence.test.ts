@@ -541,6 +541,8 @@ describe("database", () => {
       castReasoning: null,
       figureModel: null,
       figureReasoning: null,
+      figureMotion: "idle",
+      figureView: null,
     });
     expect(settingsSchema.parse(settings)).toEqual(settings);
     upgraded.close();

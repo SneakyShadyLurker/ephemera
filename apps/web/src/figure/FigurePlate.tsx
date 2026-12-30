@@ -1,4 +1,13 @@
-import { canShowFigure, FIGURE_STATES, type FigureState } from "@ephemera/core";
+import {
+  canShowFigure,
+  DEFAULT_SETTINGS,
+  FIGURE_MOTIONS,
+  FIGURE_STATES,
+  FIGURE_VIEWS,
+  type FigureMotion,
+  type FigureState,
+  type FigureView,
+} from "@ephemera/core";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { useReducedMotion } from "@/app/reduced-motion.ts";
@@ -6,8 +15,8 @@ import { MinusIcon, PlusIcon, TurnLeftIcon, TurnRightIcon } from "@/components/i
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/cn";
+import { sentence } from "@/lib/text";
 import { LEAF_EDGE } from "../portraits/Portrait.tsx";
-import { FIGURE_MOTIONS, type FigureMotion } from "./body/motion.ts";
 import type { Girths } from "./FigureFacts.tsx";
 import { loadStudio } from "./loader.ts";
 import type { Sitter } from "./match.ts";
@@ -24,14 +33,8 @@ const FAILURES: Record<Failure, string> = {
   fit: "Could not build the matched face. Try again or remove the match.",
 };
 
-const VIEWS: readonly (readonly [Exclude<Pose, "turned">, string])[] = [
-  ["front", "Front"],
-  ["side", "Side"],
-  ["back", "Back"],
-  ["face", "Face"],
-];
-const isView = (value: string | undefined): value is Exclude<Pose, "turned"> =>
-  VIEWS.some(([view]) => view === value);
+const isView = (value: string | null | undefined): value is FigureView =>
+  FIGURE_VIEWS.some((view) => view === value);
 
 const STATES: readonly (readonly [FigureState, string])[] = [
   ["relaxed", "Relaxed"],
@@ -56,6 +59,8 @@ export interface FaceFocus {
 interface FigurePlateProps {
   sitters: readonly Sitter[];
   reading: boolean;
+  defaultMotion?: FigureMotion;
+  defaultView?: FigureView | null;
   /** Set when the user explicitly applies a new reconstructed face crop to frame that sitter. */
   focusFace?: FaceFocus | null;
   onAvailable: (available: boolean) => void;
@@ -79,6 +84,8 @@ export function FigurePlate(props: FigurePlateProps) {
 function StudioPlate({
   sitters,
   reading,
+  defaultMotion = DEFAULT_SETTINGS.figureMotion,
+  defaultView = DEFAULT_SETTINGS.figureView,
   focusFace = null,
   onAvailable,
   label,
@@ -94,14 +101,16 @@ function StudioPlate({
   /** Whose body is being calculated; null once everyone stands. */
   const [building, setBuilding] = useState<string | null>(null);
   const [presented, setPresented] = useState<{ row: string; wanted: string } | null>(null);
-  const [pose, setPose] = useState<Pose | null>("turned");
+  const [pose, setPose] = useState<Pose | null>(
+    defaultView ?? (defaultMotion === "standing" ? "front" : "turned"),
+  );
   const [requestedClothes, setClothed] = useState(false);
   const matched = sitters.some(({ fit }) => !!fit);
   // Clothed and Clay are tools for working on the figures. A production build leaves both controls out.
   const devTools = import.meta.env.DEV;
   const clothed = devTools && requestedClothes;
   const [bodyState, setBodyState] = useState<FigureState>("relaxed");
-  const [motion, setMotion] = useState<FigureMotion>(FIGURE_MOTIONS[0]);
+  const [motion, setMotion] = useState(defaultMotion);
   const [rendering, setRendering] = useState(["trace"]);
   const tracing = rendering.includes("trace");
   const clay = devTools && rendering.includes("clay");
@@ -158,8 +167,12 @@ function StudioPlate({
   }, [studio, bodyState]);
 
   useEffect(() => {
-    studio?.setMotion(motion, reducedMotion);
-  }, [studio, motion, reducedMotion]);
+    if (studio === null) return;
+    studio.setMotion(motion, reducedMotion);
+    // Set the preset before show frames the first row. Later motion changes,
+    // edits and row switches leave the saved starting view alone.
+    if (lastView.current === null && defaultView !== null) studio.look(defaultView, false);
+  }, [studio, motion, reducedMotion, defaultView]);
 
   useEffect(() => {
     studio?.setTracing(tracing);
@@ -183,9 +196,8 @@ function StudioPlate({
     const life = new AbortController();
     const people = stableSitters;
     const build = async () => {
-      // Reframe a newly applied crop once. Opening an already-persisted face
-      // keeps the default full-body view, and anatomy or colour edits preserve
-      // the user's chosen preset or manual framing.
+      // Only a newly applied crop requests a close-up. Reopening a saved
+      // match uses the same starting view as any other figure.
       const focusNewFace =
         focusFace !== null &&
         handledFocus.current !== focusFace.nonce &&
@@ -297,15 +309,15 @@ function StudioPlate({
             <ToggleGroup
               aria-label="View"
               disabled={!standing}
-              value={isView(pose ?? undefined) ? [pose as string] : []}
+              value={isView(pose) ? [pose] : []}
               onValueChange={(value) => {
                 const next = value[0];
                 look(isView(next) ? next : "turned");
               }}
             >
-              {VIEWS.map(([view, name]) => (
+              {FIGURE_VIEWS.map((view) => (
                 <ToggleGroupItem key={view} value={view} labelled>
-                  {name}
+                  {sentence(view)}
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
@@ -366,7 +378,7 @@ function StudioPlate({
                   labelled
                   className="@max-[20rem]/controls:px-1.5"
                 >
-                  {key.charAt(0).toUpperCase() + key.slice(1)}
+                  {sentence(key)}
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>

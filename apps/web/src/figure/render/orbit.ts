@@ -1,9 +1,10 @@
+import type { FigureView } from "@ephemera/core";
 import type * as THREE from "three/webgpu";
 import { clamp } from "../body/model.ts";
 import { MOTION_HZ } from "../sim/dynamic.ts";
 
 /** Views the studio frames itself. */
-export type Pose = "front" | "turned" | "side" | "back" | "face";
+export type Pose = FigureView | "turned";
 
 export interface View {
   /** Camera elevation above the horizontal in radians. */
