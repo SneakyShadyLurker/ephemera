@@ -7,12 +7,21 @@ const REACH = 3;
 /** Metres reported where no skin is near. */
 export const COLLIDER_FAR = 0.06;
 
+/** Distances to the skin at the corners of cubes, `cell` metres apart. */
+export interface Grid {
+  readonly low: readonly [number, number, number];
+  readonly size: readonly [number, number, number];
+  readonly cell: number;
+  readonly distance: Float32Array<ArrayBuffer>;
+}
+
 /**
  * Distance to the skin of the head, the trunk and the arms on a grid, for
  * hair to rest on. Ears are pressed flat against the head: hair lies over
  * them, and their folds would tell the inside from the outside wrongly.
  */
-export class Collider {
+export class Collider implements Grid {
+  readonly cell = COLLIDER_CELL;
   readonly low: readonly [number, number, number];
   readonly size: readonly [number, number, number];
   readonly distance: Float32Array<ArrayBuffer>;

@@ -1,10 +1,13 @@
 import type { FigureHair } from "@ephemera/core";
 import * as THREE from "three/webgpu";
-import type { GroomedHair, Strands } from "../body/groom.ts";
+import type { Grid } from "../body/collider.ts";
+import type { GroomedHair } from "../body/groom.ts";
+import type { Strands } from "../body/plant.ts";
 import { blank } from "./blank.ts";
 import { HairDynamics } from "./hair.ts";
 import { HairLighting, StudioLighting } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
+import { openness, type Shelter, shelter, sheltered } from "./shelter.ts";
 import { type Depths, LATE, Sieve } from "./sieve.ts";
 import type { Surface } from "./surface.ts";
 import {
@@ -114,6 +117,8 @@ export interface HairMeshes extends Seen {
   setEnabled(enabled: boolean): void;
   /** Updates per-frame frustum cull state without clobbering logical enabled or shadow caster. */
   setCulled(culled: boolean): void;
+  /** Works out once, where the strands stand by now, how open they lie to the room. */
+  shelter: Shelter;
   /** Gives back the buffers they are drawn from. */
   dispose: () => void;
 }
@@ -159,49 +164,50 @@ interface HairSite {
   own: N;
   /** How far along the strand, from 0 to 1. */
   along: N;
-  /** Local strand centre, for volume queries and motion. */
+  /** Local strand centre, for motion. */
   point: N;
+  /** What the hair around it leaves open to the room (`shelter.ts`). */
+  open: N;
 }
 
 function hairMaterial(
-  { tangent, own, along, point }: HairSite,
+  { tangent, own, along, open }: HairSite,
   dye: Dye,
   scalp?: HairDynamics,
 ): THREE.NodeMaterial {
   const lit = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide });
-  const tone = own.x.sub(0.5).mul(0.44).add(own.z.sub(0.5).mul(0.48)).add(1);
+  const tone = own.x.sub(0.5).mul(0.55).add(own.z.sub(0.5).mul(0.5)).add(1);
   const wet = scalp?.wet ?? float(0);
   const colour = mix(dye.root, dye.tip, smoothstep(0.26, 0.93, along))
     .mul(tone)
-    .mul(mix(0.73, 1.12, smoothstep(0, 0.75, along)))
-    .mul(mix(1, 0.65, wet))
+    // Sun and age bleach the lengths a little.
+    .mul(mix(0.86, 1.08, smoothstep(0, 0.75, along)))
+    .mul(mix(1, 0.55, wet))
     .clamp(0.001, 0.98)
-    .toVar();
-  const shade = mix(0.72, 1.03, own.y)
-    .mul(mix(0.68, 1, smoothstep(0, 0.17, along)))
     .toVar();
   const set = lit as unknown as Record<string, N>;
   set.colorNode = vec4(colour, 1);
-  set.roughnessNode = float(1);
+  set.roughnessNode = float(0.5);
   set.specularIntensityNode = float(0);
   const view = transformNormalToView(tangent).normalize().toVar();
   const eye = tsl.positionViewDirection;
-  set.normalNode = normalize(eye.sub(view.mul(view.dot(eye))).add(vec3(0, 0, 1e-6)));
-  const opticalDepth = (light: N) => {
-    if (!scalp) return float(0);
-    const world = cameraWorldMatrix.mul(vec4(light, 0));
-    const direction = modelWorldMatrixInverse.mul(world).xyz;
-    return scalp.volume.depth(point, direction);
-  };
+  const facing = normalize(eye.sub(view.mul(view.dot(eye))).add(vec3(0, 0, 1e-6))).toVar();
+  // Light comes in from where the hair is thinnest, which is its outside.
+  const outside = transformNormalToView(open.xyz.add(vec3(0, 1e-5, 0))).normalize();
+  const normal = normalize(facing.mul(0.55).add(outside)).toVar();
+  set.normalNode = normal;
+  const towards = modelWorldMatrixInverse
+    .mul(cameraWorldMatrix.mul(vec4(normal, 0)))
+    .xyz.normalize();
+  const share = sheltered(open, towards).toVar();
   lit.setupLightingModel = () =>
-    new HairLighting(
-      view,
+    new HairLighting({
+      tangent: view,
       colour,
-      shade,
-      own.x,
-      scalp?.roughness ?? float(1),
-      opticalDepth,
-    ) as never;
+      seed: own.x,
+      roughness: scalp?.roughness ?? float(1),
+      open: share,
+    }) as never;
   return lit;
 }
 
@@ -234,11 +240,13 @@ function buildHairMeshes(
   pixel: Uniform<number>,
   counting: Counting | null,
   bounds: THREE.Box3,
+  sheltering: Shelter,
   dispose: () => void,
   displace?: (strand: N) => N,
   scalp?: HairDynamics,
 ): HairMeshes {
   const at = storage(atAttr, "vec4").toReadOnly();
+  const open = storage(sheltering.open, "uint").toReadOnly();
   const own = storage(ownAttr, "vec4").toReadOnly();
   const corner = attribute("position", "vec3");
   // Read, not written into the shaders: so all heads and beards share the same few pipelines.
@@ -246,6 +254,7 @@ function buildHairMeshes(
   const widthScale = uniform(1);
   const active = uniform(count, "uint");
   const read = (strand: N, i: N) => at.element(strand.mul(int(each)).add(i));
+  const openAt = (strand: N, i: N) => openness(open.element(strand.mul(int(each)).add(i)));
   const line = (strand: N, i: N) => {
     const raw = read(strand, i).toVar();
     const here = displace ? vec4(raw.xyz.add(displace(strand)), raw.w).toVar() : raw;
@@ -261,12 +270,18 @@ function buildHairMeshes(
     const mine = own.element(strand);
     const pixelWidth = toEye.length().mul(pixel).mul(filter).toVar();
     const u = scalp ? float(i).div(float(each.sub(1))) : here.w;
+    // Cut hair ends bluntly. A beard's hair was never cut and runs to a point.
+    const blunt = scalp ? 0.42 : 0.09;
     const taper = smoothstep(1, scalp?.taperAt ?? 0.62, u)
-      .mul(0.91)
-      .add(0.09);
+      .mul(1 - blunt)
+      .add(blunt);
     const wide = mine.w
       .mul(taper)
-      .mul(mix(scalp ? 0.28 : 0.21, 1, smoothstep(0, 0.058, here.w)))
+      .mul(
+        scalp
+          ? mix(0.6, 1, smoothstep(0, scalp.rootFade, here.w))
+          : mix(0.21, 1, smoothstep(0, 0.058, here.w)),
+      )
       .mul(scalp ? widthScale : 1);
     const drawn = scalp
       ? strand.lessThan(active).select(wide.add(pixelWidth), float(0))
@@ -353,6 +368,7 @@ function buildHairMeshes(
       caster,
       sieve,
       bounds,
+      shelter: sheltering,
       get enabled() {
         return enabled;
       },
@@ -365,7 +381,10 @@ function buildHairMeshes(
         culled = next;
         apply();
       },
-      dispose: cleanup,
+      dispose: () => {
+        sheltering.dispose();
+        cleanup();
+      },
     };
   };
   const forward = (stride: number, blend = false) => {
@@ -379,6 +398,7 @@ function buildHairMeshes(
       own: varying(site.own, "vStrand"),
       along: varying(site.along, "vAlong"),
       point: varying(site.point, "vLocal"),
+      open: varying(openAt(int(strand), int(corner.y)), "vOpen"),
     };
     const lit = hairMaterial(interpolated, dye, scalp);
     if (scalp && blend) {
@@ -492,6 +512,7 @@ function buildHairMeshes(
       own: mine,
       along,
       point,
+      open: mix(openAt(s, i), openAt(s, i.add(1)), t),
     },
     dye,
     scalp,
@@ -508,15 +529,17 @@ function buildHairMeshes(
 
 /** A ribbon along every strand that turns to the viewer, and a sparser set that casts the shadows. */
 export function hairMeshes(
+  renderer: THREE.WebGPURenderer,
   strands: Strands,
   dye: Dye,
   pixel: Uniform<number>,
   counting: Counting | null,
-  expression?: Uniform<THREE.Vector3>,
+  { expression, skull }: { expression?: Uniform<THREE.Vector3>; skull?: Grid | undefined } = {},
 ): HairMeshes {
   const at = new THREE.StorageBufferAttribute(strands.at, 4);
   const own = new THREE.StorageBufferAttribute(strands.own, 4);
   const bounds = strandsBounds(strands.at);
+  const sheltering = shelter(renderer, at, own, strands.count, strands.points, bounds, skull);
   let motion: THREE.StorageBufferAttribute | undefined;
   let displace: ((strand: N) => N) | undefined;
   if (strands.facialMotion && expression) {
@@ -541,6 +564,7 @@ export function hairMeshes(
     pixel,
     counting,
     bounds,
+    sheltering,
     () => {
       at.dispose();
       own.dispose();
@@ -565,6 +589,7 @@ export function scalpMeshes(
   const own = new THREE.StorageBufferAttribute(plan.own, 4);
   const bounds = strandsBounds(plan.locks);
   const dynamics = new HairDynamics(renderer, plan, hair, bounds, surface, at, own);
+  const sheltering = shelter(renderer, at, own, count, points, bounds, plan.skull);
   // Match the excursion bound in the integration pass, plus flyaways.
   bounds.expandByScalar(Math.min(0.36, hair.length + 0.025));
   const meshes = buildHairMeshes(
@@ -576,6 +601,7 @@ export function scalpMeshes(
     pixel,
     counting,
     bounds,
+    sheltering,
     () => {
       dynamics.dispose();
       own.dispose();

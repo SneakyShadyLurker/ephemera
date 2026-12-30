@@ -1,16 +1,9 @@
 import type { FigureSpec, FigureState } from "@ephemera/core";
 import * as THREE from "three/webgpu";
+import { growBeard } from "../body/beard.ts";
 import { fitBlink, type Lashes } from "../body/brows.ts";
 import { random } from "../body/face.ts";
-import {
-  type GroomedHair,
-  growBeard,
-  growPubic,
-  prepareHair,
-  type SkinSurfaceData,
-  type Strands,
-  skinSurfaceData,
-} from "../body/groom.ts";
+import { type GroomedHair, prepareHair } from "../body/groom.ts";
 import { type BodyModel, clamp } from "../body/model.ts";
 import {
   BEND_SECONDS,
@@ -22,8 +15,10 @@ import {
   sampleMotion,
   windAt,
 } from "../body/motion.ts";
+import { type SkinSurfaceData, type Strands, skinSurfaceData } from "../body/plant.ts";
 import type { PortraitLandmarks } from "../body/portrait.ts";
 import { type EvaluatedPose, Poser } from "../body/pose.ts";
+import { growPubic } from "../body/pubic.ts";
 import { foldLevel } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
 import { invertRigidMat4 } from "../sim/dynamic.ts";
@@ -684,11 +679,12 @@ export class Figure {
       };
       if (beard) sample.facialMotion = new Float32Array(12 * CASTING);
       const hair = hairMeshes(
+        this.shared.renderer,
         sample,
         plain(this.look.hair.value),
         pixel,
         counting,
-        this.look.expression,
+        { expression: this.look.expression },
       );
       this.understudyStrands.push(hair);
       this.group.add(hair.shown);
@@ -696,6 +692,7 @@ export class Figure {
       this.cast(hair.caster);
       this.understudies.push(hair.caster, hair.shown, ...hair.counted);
       if (hair.sieve) passes.push(hair.sieve.pass);
+      passes.push(...hair.shelter.passes);
     }
     return passes;
   }
@@ -830,6 +827,7 @@ export class Figure {
       this.add(strands, mount);
       this.cast(strands.caster, mount);
       this.strands.push(strands);
+      livePasses.push(...strands.shelter.passes);
     };
 
     // Independent left & right high-poly 3D nipples tracked directly on GPU XPBD breast skin triangles (zero drift).
@@ -906,7 +904,7 @@ export class Figure {
 
     // Marschner strand-based pubic hair bound to `hips`.
     if (pubic !== null) {
-      const strands = hairMeshes(pubic, plain(pubicTint), pixel, counting);
+      const strands = hairMeshes(renderer, pubic, plain(pubicTint), pixel, counting);
       addHair(strands, this.hipsMount);
       this.bareHair.push(strands);
       strands.setEnabled(!clothed);
@@ -934,7 +932,10 @@ export class Figure {
     }
     if (beard !== null)
       addHair(
-        hairMeshes(beard, plain(root.value), pixel, counting, this.look.expression),
+        hairMeshes(renderer, beard, plain(root.value), pixel, counting, {
+          expression: this.look.expression,
+          skull: hair?.skull,
+        }),
         this.headMount,
       );
     return { passes: livePasses, scalp };
@@ -1206,7 +1207,10 @@ export class Figure {
       display,
     );
 
-    if (display) this.liveJoints = pose.worldJoints;
+    if (display) {
+      this.liveJoints = pose.worldJoints;
+      for (const { shelter } of this.strands) shelter.settle(renderer);
+    }
     this.refreshLiveBounds(pose);
     this.group.updateMatrixWorld(true);
     this.counted.updateMatrixWorld(true);

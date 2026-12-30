@@ -130,9 +130,8 @@ export class HairDynamics {
     this.offsetBase = uniform(locks.length / 4, "uint");
     this.wet = uniform(wet ? 1 : 0);
     this.roughness = uniform((hair.locks ? 1.65 : 1 + 0.34 * hair.curl) * (wet ? 0.66 : 1));
-    this.taperAt = uniform(hair.locks ? 0.93 : 0.62);
-    const rootLength = hair.tie === "loose" ? 0.023 : 0.012;
-    this.rootFade = uniform(Math.min(0.39, rootLength / hair.length));
+    this.taperAt = uniform(0.9);
+    this.rootFade = uniform(Math.min(0.39, 0.006 / hair.length));
     this.cropped = hair.length < 0.03;
     this.gathered = isGathered(hair);
     this.pinned = spines.every((v, i) => i % 4 !== 3 || v === 0);
@@ -482,10 +481,11 @@ export class HairDynamics {
   /** Previous world position from a small history of guide offsets. Motion
    * includes the head mount even on a pinned root. The studio rejects class 0. */
   motion(strand: N, along: N, point: N) {
-    const link = uint(strand).mul(3).toVar();
+    const link = uint(strand).mul(4).toVar();
     const ids = this.links.element(link).toVar();
     const weights = this.links.element(link.add(2)).toVar();
-    const delta = lockAt(this.locks, this.each, ids, weights, along, this.offsetBase).xyz;
+    const w = mix(weights.xy, weights.zw, gathered(along));
+    const delta = lockAt(this.locks, this.each, ids, w, along, this.offsetBase).xyz;
     const prior = transform(this.inverse, transform(this.previous, point.add(delta)));
     const difference = turn(tsl.modelWorldMatrix, prior.sub(point)).toVar();
     const valid = this.valid.greaterThan(0).and(difference.dot(difference).lessThan(0.0225));
@@ -532,6 +532,9 @@ export class HairDynamics {
   }
 }
 
+/** How far a strand has come together with its wisp. */
+const gathered = (t: N) => smoothstep(0.03, 0.85, t);
+
 /** The same weights and strand trim drive deformation and temporal reprojection. */
 function lockAt(locks: N, each: N, group: N, w: N, t: N, start: N | number = 0) {
   const at = t.mul(float(each.sub(1))).toVar();
@@ -563,28 +566,31 @@ function followers(
   return Fn(() => {
     const id = instanceIndex;
     const strand = id.div(each).toVar();
-    const r = strand.mul(3).toVar();
+    const r = strand.mul(4).toVar();
     const group = links.element(r).toVar();
     const root = links.element(r.add(1)).toVar();
-    const w = links.element(r.add(2)).toVar();
+    const weights = links.element(r.add(2)).toVar();
+    const places = links.element(r.add(3)).toVar();
     const index = float(id.mod(each));
     const u = index.div(float(each.sub(1))).toVar();
     const t = u.mul(group.w).toVar();
-    const p = lockAt(locks, each, group, w, t);
+    const wisp = gathered(t).toVar();
+    const p = lockAt(locks, each, group, mix(weights.xy, weights.zw, wisp), t);
+    const w = mix(places.xy, places.zw, wisp).toVar();
     const tone = tones.element(strand).toVar();
     const pull = smoothstep(0, release, t)
       .mul(smoothstep(0, 0.5, tone.y))
       .toVar();
     const phase = tone.x.mul(6.283185);
     const wild = t.mul(frequency).add(phase).toVar();
-    const up = w.w.mul(0.36);
-    let offset = vec3(w.z, up, w.w);
+    const up = w.y.mul(0.36);
+    let offset = vec3(w.x, up, w.y);
     if (twist) {
       // Wind individual fibres around the lock, retaining its full outline.
       const angle = t.mul(turns).toVar();
       const a = cos(angle).toVar();
       const b = sin(angle).toVar();
-      offset = vec3(w.z.mul(a).sub(w.w.mul(b)), up, w.z.mul(b).add(w.w.mul(a)));
+      offset = vec3(w.x.mul(a).sub(w.y.mul(b)), up, w.x.mul(b).add(w.y.mul(a)));
     } else if (plait) {
       // Three bundles pass alternately over and under. Vary pitch and roll
       // per braid so adjacent rows don't all catch the same highlight.

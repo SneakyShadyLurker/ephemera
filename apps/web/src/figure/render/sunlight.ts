@@ -30,6 +30,9 @@ const SEARCH = 0.018;
 /** The least blur in metres on hair and furniture. A few thick strands stand in for all in the
  * sun's view, and would show one by one on their neighbours. */
 const LOOSEST = 0.0028;
+/** Metres of hair that let the sun through whole, and how fast it fades beyond them. */
+const FRINGE = 0.0012;
+const DENSE = 95;
 /** What the map of the people may hold at most, shared out over however many stand there. */
 const TEXELS = 7_000_000;
 const LONGEST = 4096;
@@ -41,6 +44,8 @@ export const SET = 3;
 export interface Transmission {
   thickness: N;
   transmissionOnly: N;
+  /** Set by hair, which lets light through: it hears what is left behind the hair in front. */
+  fibrous: N;
 }
 
 /** Where a person may cast a shadow from, through every clip and turn. */
@@ -127,7 +132,7 @@ class View {
    * blockers set how soft the edge is. `measure` hears how deep the point lies
    * behind the first surface, and may answer that this is all it wants.
    */
-  visibility(sample: N, measure?: (depth: N) => N): void {
+  visibility(sample: N, measure?: (depth: N) => N, fibrous?: N): void {
     const { extent, size } = this;
     this.light.shadow.filterNode = (input) => {
       const { depthTexture } = input;
@@ -142,6 +147,21 @@ class View {
       If(inside.x.max(inside.y).lessThan(0.5).and(at.z.lessThan(1)), () => {
         const centre = gap(at.xy);
         const enough = measure?.(centre);
+        // The first strand in the sun's view says how deep a point lies in the hair. Light fades
+        // with that depth, so a lock shades the next one softly, and a hand or the head altogether.
+        const sink = () => {
+          const angle = interleavedGradientNoise(screenCoordinate.xy)
+            .add(sample.x)
+            .mul(2 * Math.PI)
+            .toVar();
+          const sum = float(0).toVar();
+          for (let i = 0; i < 8; i++) {
+            const delta = vogelDiskSample(i, 8, angle).mul(0.0032);
+            const depth = gap(at.xy.add(delta.div(extent.xy)));
+            sum.addAssign(tsl.exp(depth.sub(FRINGE).max(0).mul(-DENSE)));
+          }
+          seen.assign(sum.div(8));
+        };
         const look = () => {
           const angle = interleavedGradientNoise(screenCoordinate.xy)
             .add(sample.x)
@@ -183,8 +203,12 @@ class View {
           }
           seen.assign(sum.div(6));
         };
-        if (enough) If(enough.equal(false), look);
-        else look();
+        const ask = () => {
+          if (enough) If(enough.equal(false), look);
+          else look();
+        };
+        if (fibrous) If(fibrous, sink).Else(ask);
+        else ask();
       });
       return seen as never;
     };
@@ -249,11 +273,16 @@ export class Sunlight {
     const thickness = property("float");
     // Only the skin shader sets this flag. For other receivers the WGSL local defaults to false.
     const transmissionOnly = property("bool");
-    light.userData.transmission = { thickness, transmissionOnly } satisfies Transmission;
-    this.people.visibility(sample, (depth) => {
-      thickness.assign(depth);
-      return transmissionOnly;
-    });
+    const fibrous = property("bool", "fibrous");
+    light.userData.transmission = { thickness, transmissionOnly, fibrous } satisfies Transmission;
+    this.people.visibility(
+      sample,
+      (depth) => {
+        thickness.assign(depth);
+        return transmissionOnly;
+      },
+      fibrous,
+    );
     this.room.visibility(sample);
     this.shadow = new SunShadow(light, this.room.light);
     light.shadow.shadowNode = this.shadow;

@@ -12,7 +12,7 @@ import irisUrl from "../assets/iris.avif";
 import poresUrl from "../assets/pores.avif";
 import socksUrl from "../assets/socks.avif";
 import tintUrl from "../assets/tint.avif";
-import { HAIRLINE } from "../body/groom.ts";
+import { HAIRLINE, HAIRLINE_STEP } from "../body/scalp.ts";
 import { foreheadY } from "./facial.ts";
 import { garment } from "./garment.ts";
 import { StudioLighting } from "./light.ts";
@@ -34,6 +34,7 @@ const {
   Fn,
   fract,
   If,
+  int,
   max,
   min,
   mix,
@@ -45,6 +46,7 @@ const {
   sqrt,
   texture,
   transformNormalToView,
+  uniformArray,
   vec2,
   vec3,
   vec4,
@@ -550,26 +552,22 @@ function nailPlate(
   return mix(rim, plate, nail);
 }
 
-/** The hairline the roots are planted by, as a shader reads it. */
+/** The hairline the roots are planted by, as a shader reads it (`insideHair` in `body/scalp.ts`). */
+const hairline = uniformArray([...HAIRLINE], "float");
 function insideHair(r: N): N {
-  const angle = atan(abs(r.x), r.z.sub(0.03)).mul(180 / Math.PI);
-  let line = float(HAIRLINE[0]![1]);
-  for (const [i, [from, low]] of HAIRLINE.slice(0, -1).entries()) {
-    const [to, high] = HAIRLINE[i + 1]!;
-    line = mix(
-      line,
-      mix(
-        low,
-        high,
-        angle
-          .sub(from)
-          .div(to - from)
-          .clamp(),
-      ),
-      smoothstep(from - 0.01, from, angle),
-    );
-  }
-  return r.y.sub(line);
+  const side = abs(r.x);
+  const depth = r.z.sub(0.03);
+  const at = atan(side, depth)
+    .mul(180 / Math.PI / HAIRLINE_STEP)
+    .clamp(0, HAIRLINE.length - 1.001)
+    .toVar();
+  const i = int(at).toVar();
+  const low = hairline.element(i).toVar();
+  const high = hairline.element(i.add(1)).toVar();
+  const run = sqrt(sq(side).add(sq(depth)))
+    .max(0.03)
+    .mul((HAIRLINE_STEP * Math.PI) / 180);
+  return r.y.sub(mix(low, high, fract(at))).div(sqrt(sq(high.sub(low).div(run)).add(1)));
 }
 
 const BODY_PIGMENT = 0.96;
