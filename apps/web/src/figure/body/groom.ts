@@ -191,10 +191,16 @@ const PLAIN = 0;
 const FRINGE = 1;
 const TENDRIL = 2;
 const CLIPPED = 3;
+/** In front of the ear, where hair hangs down whatever is done with the rest. */
+const SIDEBURN = 4;
 /** Gathered on the right, and one more on the left. Cornrows count on from here. */
-const TIED = 4;
+const TIED = 5;
 /** Nodes of gathered hair that lie on the skull, with the tie at the last of them. */
 const PIN = 8;
+
+/** Whether a place on the template lies at the ear, seen from the side. */
+const overEar = ([x, , z]: Vec): number =>
+  smooth(0.064, 0.05, z) * smooth(-0.006, 0.01, z) * smooth(0.045, 0.06, Math.abs(x));
 
 /** Unroll the scalp with an equal-area azimuthal projection. Each square
  * feeds a single loc or box braid with its anchor near the middle. */
@@ -323,6 +329,7 @@ class Groomer {
   /** The way hair is combed where a point of it lies, not yet along the skin. */
   private comb([x, y, z]: Vec, { side, lean, turn: curl, kind }: Habit, s: number): Vec {
     const { flow, sweep, aside, curtain } = this.styling;
+    if (kind === SIDEBURN) return add([0.05 * side, -1, 0.1], lean, 0.5);
     if (kind === FRINGE) {
       const way: Vec = curtain ? [0.95 * side, 0, 0.42] : [5 * x + 0.16, 0, 1];
       return add(unit(way), lean);
@@ -485,12 +492,15 @@ class Groomer {
     const { top, side, crest, bend, blendLine, flanks, lie } = styling;
     const rear = styling.graduated ? smooth(0.03, -0.015, t[2]) : 0;
     const up =
-      kind === CLIPPED ? 0 : mix(smooth(...blendLine, t[1]), smooth(1.575, 1.7, t[1]), rear);
+      kind === CLIPPED || kind === SIDEBURN
+        ? 0
+        : mix(smooth(...blendLine, t[1]), smooth(1.575, 1.7, t[1]), rear);
     const brow = smooth(0.045, 0.1, t[2]) * smooth(1.645, 1.668, t[1]);
     // The length on top runs out towards the back of the head.
     const behind = mix(1, styling.behind, smooth(0.045, -0.035, t[2]));
+    const flank = kind === SIDEBURN ? Math.min(0.019, hair.sides) : hair.sides * flanks;
     const mine =
-      mix(hair.sides * flanks, Math.max(hair.sides * flanks, hair.length * behind), up) *
+      mix(flank, Math.max(flank, hair.length * behind), up) *
       (1 - (0.05 + 0.22 * hair.mess) * next());
     // Barbers taper towards the hairline.
     const edge = margin(t, this.scalp[1]);
@@ -525,6 +535,8 @@ class Groomer {
       const here = head.toTemplate(at);
       let v = way(mix(from, to, smooth(0, 0.8, u)), here, g, s);
       v[1] -= smooth(0.03, 0.12, s) * 0.7;
+      if (styling.flow === "back" && kind === PLAIN)
+        v[1] += 2.4 * overEar(here) * smooth(1.628, 1.612, here[1]);
       const floor = 0.0005 + 0.1 * Math.min(s, 0.04) * (0.4 + habit.depth);
       // What stands further off than the cut has body is brushed down onto the rest.
       const above = near - roof * smooth(0, 0.03, s) - 0.002;
@@ -648,10 +660,8 @@ class Groomer {
       const q = add(centre, way, mix(r0, r1, u));
       q[1] -= sag * Math.sin(Math.PI * u);
       // Over the ear, not across it.
-      const [x, y, z] = head.toTemplate(q);
-      const ear =
-        smooth(0.064, 0.05, z) * smooth(-0.006, 0.01, z) * smooth(0.045, 0.06, Math.abs(x));
-      q[1] += ear * Math.max(0, 1.613 - y) * head.scale;
+      const here = head.toTemplate(q);
+      q[1] += overEar(here) * Math.max(0, 1.613 - here[1]) * head.scale;
       path.push(q);
     }
     path.push(goal);
@@ -894,6 +904,9 @@ class Groomer {
     const { hair } = this;
     const [x, y, z] = t;
     const wide = Math.abs(x);
+    const swept = hair.tie !== "loose" || (hair.length < 0.14 && this.styling.flow === "back");
+    if (swept && !hair.locks && z > 0.046 && y < 1.605 + 0.004 * this.wander(t, 190, 10))
+      return SIDEBURN;
     if (hair.style === "Cornrows")
       return TIED + 2 * Math.min(ROWS.length - 1, Math.floor(wide / LANE)) + (x < 0 ? 1 : 0);
     if (hair.fringe && z > 0.07 && wide < 0.058 + 0.004 * this.wander(t, 200, 8) && edge < 0.026)
@@ -929,7 +942,7 @@ class Groomer {
         return this.braided(root, place >> 1, side);
       return this.tied(root, side);
     }
-    if (kind === CLIPPED) return this.crop(root, kind);
+    if (kind === CLIPPED || kind === SIDEBURN) return this.crop(root, kind);
     if (hair.style === "Afro") return this.burst(root);
     return hair.length < 0.14 && kind === PLAIN ? this.crop(root, kind) : this.fall(root, kind);
   }
@@ -1103,13 +1116,13 @@ class Groomer {
       const wispTone = clamp(0.5 * tones[a]! + 0.5 * (((mine ?? i) * 0.618034) % 1), 0, 1);
       const edge = edges[i]!;
       const line = lines[a]!.length;
-      const fine = next() < 0.7 * smooth(0.006, 0, edge);
+      const fine = next() < (kind === SIDEBURN ? 0.3 : 0.7) * smooth(0.006, 0, edge);
       const stray = !fine && next() < (matted ? 0.012 : 0.015 + 0.035 * hair.mess);
       const cut = fine
         ? clamp((0.008 + 0.03 * next()) / line, 0.02, 1)
         : 1 - (short ? 0.16 : 0.05) * next() ** 2;
       const [x, z] = disc();
-      const cling = kind >= TIED ? 0.3 : styling.cling;
+      const cling = kind >= TIED ? 0.3 : kind === SIDEBURN ? 0.25 : styling.cling;
       const hold = (stray || fine ? 0.15 : 1) * cling * (0.6 + 0.4 * next());
       const [lx, lz] = wisp?.place ?? [x, z];
       const [lb, lc] = wisp?.weights ?? [wb, wc];
@@ -1146,7 +1159,10 @@ class Groomer {
           // The skin's own shading stands for hair that is shaved to less than this.
           width *
             smooth(0.0012, 0.004, line) *
-            (fine ? 0.34 : mix(0.62, 1, smooth(0, 0.009, edge)) * (0.71 + 0.55 * next())),
+            (fine
+              ? 0.34
+              : mix(kind === SIDEBURN ? 1 : 0.62, 1, smooth(0, 0.009, edge)) *
+                (0.71 + 0.55 * next())),
         ],
         4 * i,
       );

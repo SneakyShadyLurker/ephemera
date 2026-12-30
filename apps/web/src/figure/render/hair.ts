@@ -225,13 +225,11 @@ export class HairDynamics {
       const tail = float(j).div(LAST).toVar();
       const last = rest.element(i0).toVar();
       const length = max(target.xyz.sub(last.xyz).length(), 0.00001).toVar();
-      // A loose lock can rest across the shoulder. If its whole target
-      // follows the head, looking back can pull it to the other side of
+      // A lock can rest across the shoulder, and a braid down the back. If
+      // its whole target follows the head, looking back can pull it through
       // the body. Blend the preferred drape, leaving inertia and contacts
       // to move the guides. Roots and ties have zero mobility.
-      const drape = this.gathered
-        ? float(0)
-        : smoothstep(0.05, 0.21, this.headHeight.sub(target.y)).mul(mobility).toVar();
+      const drape = smoothstep(0.05, 0.21, this.headHeight.sub(target.y)).mul(mobility).toVar();
       const carry = drape.mul(0.85).toVar();
       const carried = (p: N) => mix(turn(this.head, p), turn(this.shoulder, p), carry);
       const bend = carried(last.xyz.add(rest.element(i2).xyz).sub(target.xyz.mul(2))).toVar();
@@ -270,8 +268,8 @@ export class HairDynamics {
         )
         .toVar();
       const stiffness = float(braid ? 17 : wet ? 19 : 26 + curliness ** 2 * 88)
-        // Shoulder support adds a 6 rad/s spring to the free length.
-        .add(drape.mul(36))
+        // Shoulder support adds a 6 rad/s spring to loose lengths. A tail hangs from its tie.
+        .add(drape.mul(this.gathered ? 6 : 36))
         .add(mobility.oneMinus().mul(470))
         .add(tail.oneMinus().pow(3).mul(150))
         .toVar();

@@ -819,7 +819,8 @@ gives it.
    (`body/groom.ts`). Long hair leaves the skin the way it is combed, rides on
    the hair already below it, and gives in to gravity where the skull turns
    down. It meets the skin through a distance grid, slides off the shoulder to
-   the front or the back, and ends at the hem. Short hair holds the angle it
+   the front or the back, and ends at the hem. Hair that is drawn back passes
+   over the ear, and the sideburn hangs down before it. Short hair holds the angle it
    grows at and is brushed down onto the rest. Tails and braids fall from
    their tie (`body/ties.ts`) and rest on the back.
 3. **A cut** (`body/cuts.ts`) is a handful of numbers: which way the hair is
@@ -848,7 +849,8 @@ pose clock, with steps of at most 1/120 s. Each guide has pinned roots and
 optional ties, XPBD length constraints and a preferred curvature. The roots
 follow the head. Loose lengths below the neck take part of their support
 from the shoulders, so a glance back does not drag the entire lock around
-the neck. Gathered styles keep their existing tie points. Each substep
+the neck, or a braid through the back. Tails swing more freely from their
+tie. Each substep
 interpolates the touched surface point between its last two displayed
 positions. Friction slows the hair relative to that moving point. A 48³
 grid holds nearby posed skin samples, average velocity and density. Every

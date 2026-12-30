@@ -1293,7 +1293,11 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const hairDarkness = smoothstep(0.32, 0.03, hairLuma);
       const subDermalShadow = shaved.mul(look.stubble.mul(0.15).add(0.02)).mul(hairDarkness);
       const pubRoot = pubArea.mul(follicle.mul(0.55).add(0.18)).mul(0.11);
-      const scalp = rooted.mul(0.92).add(edge.mul(follicle).mul(0.65));
+      // Pale roots colour the skin far less than dark ones.
+      const scalp = rooted
+        .mul(0.92)
+        .add(edge.mul(follicle).mul(0.65))
+        .mul(mix(0.45, 1, smoothstep(0.32, 0.06, hairLuma)));
       // Fine shafts and their roots share a mask. They pick up the person's
       // hair colour and a soft grazing highlight, strongest on forearms and shins.
       const forearm = arms.mul(smoothstep(0.32, 0.4, abs(r.x)));
