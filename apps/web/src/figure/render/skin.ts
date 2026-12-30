@@ -12,6 +12,7 @@ import irisUrl from "../assets/iris.avif";
 import poresUrl from "../assets/pores.avif";
 import socksUrl from "../assets/socks.avif";
 import tintUrl from "../assets/tint.avif";
+import { CHEEK } from "../body/beard.ts";
 import { HAIRLINE, HAIRLINE_STEP } from "../body/scalp.ts";
 import { foreheadY } from "./facial.ts";
 import { garment } from "./garment.ts";
@@ -1929,18 +1930,25 @@ export function attachedSkinMaterial(
   return material;
 }
 
-/** Where a beard grows, from 0 to 1 (anatomically contoured cheek dip & soft fade matching groom.ts). */
+/** Where a beard grows, from 0 to 1, along the same lines as its strands (`body/beard.ts`). */
 function beardArea(r: N): N {
   const side = abs(r.x);
-  const mouthDip = exp(sq(side.sub(0.045).div(0.024)).negate()).mul(0.022);
-  const mustachePeak = exp(sq(side.div(0.022)).negate()).mul(0.009);
-  const cheekLine = float(1.552)
-    .add(mustachePeak)
-    .sub(mouthDip)
-    .add(side.sub(0.045).max(0).mul(0.24))
-    .add(float(0.05).sub(r.z).max(0).mul(0.48));
-  const jaw = r.y.sub(float(0.1).sub(r.z).max(0).mul(0.52)).sub(1.474);
-  return smoothstep(-0.006, 0.024, jaw)
-    .mul(smoothstep(cheekLine.add(0.008), cheekLine.sub(0.014), r.y))
-    .mul(smoothstep(0.02, 0.055, r.z));
+  let cheek = float(CHEEK[0]![1]);
+  for (const [i, [to, high]] of CHEEK.slice(1).entries()) {
+    const [from, low] = CHEEK[i]!;
+    cheek = cheek.add(
+      r.z
+        .sub(from)
+        .div(to - from)
+        .clamp()
+        .mul(high - low),
+    );
+  }
+  // The moustache reaches higher than the cheek, up to the nose.
+  const lip = float(1.559).sub(sq(side).mul(9));
+  const line = mix(cheek, lip, smoothstep(0.036, 0.028, side).mul(smoothstep(0.105, 0.12, r.z)));
+  const jaw = r.y.sub(float(0.1).sub(r.z).max(0).mul(0.5)).sub(1.47);
+  return smoothstep(-0.004, 0.02, jaw)
+    .mul(smoothstep(line.add(0.003), line.sub(0.009), r.y))
+    .mul(smoothstep(0.028, 0.056, r.z));
 }

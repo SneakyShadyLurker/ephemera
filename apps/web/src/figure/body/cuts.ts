@@ -29,6 +29,8 @@ export interface Styling {
   front: number;
   /** Heights on the head between which short sides grow into the length on top. */
   blendLine: readonly [number, number];
+  /** Whether the back runs from short to long over all of its height, as clippers leave it. */
+  graduated: boolean;
   /** Length at the sides beside what the cut's measurements say. */
   flanks: number;
   /** Share of the length on top that is left at the back of the head. */
@@ -64,6 +66,7 @@ const usual: Styling = {
   jag: 0.012,
   front: 78,
   blendLine: [1.62, 1.68],
+  graduated: true,
   flanks: 1,
   behind: 0.62,
   lie: 0.7,
@@ -74,6 +77,16 @@ const usual: Styling = {
   wisp: 16,
   cling: 0.72,
   blend: 0.8,
+};
+
+/** Cuts that are combed towards the face. Hair that has outgrown one is swept away from the eyes. */
+const outgrown: Partial<Record<HairStyle, number>> = {
+  "Buzz cut": 0.02,
+  "Soft crop": 0.045,
+  "Brush cut": 0.045,
+  "Textured crop": 0.085,
+  "Skater cut": 0.09,
+  "Messy crop": 0.095,
 };
 
 /** What sets a named style apart, beyond the measurements its `FigureHair` already carries. */
@@ -169,6 +182,7 @@ const styles: Partial<Record<HairStyle, Partial<Styling>>> = {
     top: [0.85, -0.02],
     side: [0.6, 0.4],
     crest: 0.25,
+    graduated: false,
     blendLine: [1.651, 1.661],
   },
   Fade: {
@@ -195,14 +209,17 @@ export function drop(hair: FigureHair): number {
 
 export function stylingOf(hair: FigureHair): Styling {
   const { volume, mess, curl, parting, style, length, locks } = hair;
-  const own = style === undefined ? undefined : styles[style];
+  const own =
+    style === undefined || length > (outgrown[style] ?? Infinity) ? undefined : styles[style];
   const loose = locks ? 0 : curl;
   return {
     ...usual,
     flow: parting === "back" ? "back" : "part",
+    // None of what is combed back comes forward again at the shoulder.
+    front: parting === "back" ? -10 : usual.front,
     body: 0.006 + 0.017 * volume + 0.03 * smooth(0.3, 0.9, loose) * (0.4 + volume),
     lift: 0.001 + 0.012 * volume ** 1.5 + 0.012 * smooth(0.4, 0.9, loose),
-    sweep: hair.fringe ? 0.3 : usual.sweep,
+    sweep: hair.fringe ? 0.05 : usual.sweep,
     jag: 0.004 + 0.026 * mess + 0.03 * smooth(0.3, 0.7, loose),
     cling: clamp(0.55 + 0.35 * mess, 0, 0.94),
     // Locs and small braids are heavy, and lie flat at once.

@@ -205,7 +205,8 @@ function hairMaterial(
       tangent: view,
       colour,
       seed: own.x,
-      roughness: scalp?.roughness ?? float(1),
+      // A beard's hair is coarse and flat, and catches the light less evenly.
+      roughness: scalp?.roughness ?? float(2.1),
       open: share,
     }) as never;
   return lit;
@@ -218,17 +219,19 @@ function coverage(side: N, ratio: N) {
   return min(width, width.add(1).mul(0.5).mul(offset.oneMinus())).clamp();
 }
 
-/** Leave fine perimeter fibres to the translucent pass. The same threshold
- * follows each follicle as it moves, so an edge cannot sparkle pixel by pixel. */
+/** Of fibres finer than a pixel, as many are drawn a whole pixel wide as together cover what
+ * all would. Each keeps its lot, whichever pixels it crosses, so it neither sparkles as it
+ * moves nor breaks up into dots. The translucent pass gives the edges back their softness. */
 function solid(side: N, ratio: N, site: Pick<HairSite, "along" | "own">, scalp: HairDynamics) {
+  const width = varying(ratio, "vWidth");
+  const offset = varying(side, "vSide").abs().mul(width.add(1));
   const root = smoothstep(scalp.rootFade, 0, site.along);
   const clipped = smoothstep(0.5, 0, site.own.y);
-  return coverage(side, ratio).greaterThan(
-    fract(site.own.x.mul(37.17))
-      .mul(0.84)
-      .add(0.028)
-      .add(max(root.mul(0.26), clipped.mul(0.48))),
-  );
+  const lot = fract(site.own.x.mul(37.17))
+    .mul(0.84)
+    .add(0.028)
+    .add(max(root.mul(0.26), clipped.mul(0.48)));
+  return offset.lessThan(width.max(1)).and(lot.lessThan(width));
 }
 
 function buildHairMeshes(

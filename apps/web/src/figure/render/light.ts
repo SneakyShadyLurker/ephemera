@@ -12,6 +12,7 @@ const {
   exp,
   float,
   If,
+  mix,
   normalView,
   positionViewDirection,
   positionWorld,
@@ -244,8 +245,8 @@ export class HairLighting extends StudioLighting {
       .mul(0.25)
       .mul(1 / Math.PI);
     const scattered = colour
-      .pow(vec3(0.72))
-      .mul(colour.div(luma).pow(through.oneMinus().mul(0.7)))
+      .pow(mix(0.82, 0.62, luma.sqrt()))
+      .mul(colour.div(luma).pow(through.oneMinus().mul(0.3)))
       .mul(wander)
       .mul(0.5);
     return { glint: surface.add(back).add(behind).toVar(), scattered };
@@ -261,11 +262,12 @@ export class HairLighting extends StudioLighting {
       .div(SUNLIGHT_MEAN)
       .clamp(0, 1)
       .toVar();
+    const { colour } = this.fibre;
     const { glint, scattered } = this.paths(L, through);
     reflectedLight.directSpecular.addAssign(received.mul(glint));
     // Scattered light reaches further into the hair than a straight ray does.
     reflectedLight.directDiffuse.addAssign(
-      received.mul(scattered).div(through.max(0.0004).pow(0.45)),
+      received.mul(scattered).div(through.max(0.0004).pow(colour.sqrt().mul(0.3).add(0.38))),
     );
   }
 
@@ -278,19 +280,19 @@ export class HairLighting extends StudioLighting {
       reflectedLight: { indirectSpecular: N };
     };
     reflectedLight.indirectSpecular.addAssign(
-      radiance.mul(open.mul(open)).mul(colour.pow(vec3(0.8)).mul(0.16).add(0.032)),
+      radiance.mul(open.mul(open)).mul(colour.pow(vec3(0.85)).mul(0.17).add(0.019)),
     );
   }
 
   override indirectDiffuse(builder: Builder): void {
     const { colour, open } = this.fibre;
     const { irradiance, reflectedLight } = builder.context;
-    const luma = colour.dot(vec3(0.2126, 0.7152, 0.0722)).max(0.001);
+    // Pale fibres hand on most of the light they meet, so shade between them fills up again.
+    const passed = open.div(colour.sqrt().mul(open.oneMinus()).mul(0.92).oneMinus());
     reflectedLight.indirectDiffuse.addAssign(
       irradiance
-        .mul(colour.pow(vec3(0.76)))
-        .mul(colour.div(luma).pow(open.oneMinus().mul(0.5)))
-        .mul(open)
+        .mul(colour.pow(vec3(0.8)))
+        .mul(passed)
         .mul(1 / Math.PI),
     );
   }

@@ -36,21 +36,21 @@ const trims: Partial<Record<FigureBeard, Trim>> = {
 };
 const POINTS = 9;
 
-/** The upper edge of a beard over the cheek, from the sideburn to the corner of the mouth. */
-const cheekLine = (z: number): number => {
-  const marks = [
-    [0.045, 1.588],
-    [0.06, 1.58],
-    [0.075, 1.5655],
-    [0.092, 1.555],
-    [0.112, 1.549],
-    [0.135, 1.545],
-  ] as const;
-  const beyond = marks.findIndex(([at]) => at >= z);
-  const i = beyond < 0 ? marks.length - 2 : Math.max(0, beyond - 1);
-  const [[a, low], [b, high]] = [marks[i]!, marks[i + 1]!];
-  return mix(low, high, clamp((z - a) / (b - a), 0, 1));
-};
+/** The upper edge of a beard by how far forward it lies: from the sideburn over the cheek
+ * to the corner of the mouth. */
+export const CHEEK: readonly (readonly [z: number, height: number])[] = [
+  [0.045, 1.588],
+  [0.06, 1.58],
+  [0.075, 1.5655],
+  [0.092, 1.555],
+  [0.112, 1.549],
+  [0.135, 1.545],
+];
+const cheekLine = (z: number): number =>
+  CHEEK.slice(1).reduce((line, [to, high], i) => {
+    const [from, low] = CHEEK[i]!;
+    return line + (high - low) * clamp((z - from) / (to - from), 0, 1);
+  }, CHEEK[0]![1]);
 
 /** How much grows at a place, over the lip and on the chin, jaw and cheek. */
 function growth([side, y, z]: Vec, beard: FigureBeard): number {

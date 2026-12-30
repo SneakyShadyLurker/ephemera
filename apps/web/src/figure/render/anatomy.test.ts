@@ -1,16 +1,16 @@
 import type { FigureSpec, FigureState } from "@ephemera/core";
 import * as THREE from "three/webgpu";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { Fitter } from "../body/fit.ts";
-import { growPubic } from "../body/groom.ts";
 import { areaNormals, type BodyModel, mix } from "../body/model.ts";
 import { sampleMotion } from "../body/motion.ts";
 import { bodyVolume, compose } from "../body/person.ts";
 import { correctiveOffset, Poser } from "../body/pose.ts";
+import { growPubic } from "../body/pubic.ts";
 import { atOnce } from "../body/work.ts";
 import { Engine } from "../sim/engine.ts";
 import { PelvicFrame, pelvicAnchors } from "../sim/pelvic.ts";
-import { shippedModel, specOf } from "../testing.ts";
+import { fakeRenderer, shippedModel, specOf } from "../testing.ts";
 import {
   CLIT_RINGS,
   CLIT_SEGS,
@@ -1562,7 +1562,9 @@ describe("high-poly intimate anatomy meshes", () => {
       at: new Float32Array(4 * 3 * 4),
       own: new Float32Array(4 * 4),
     };
+    vi.stubGlobal("GPUBufferUsage", {});
     const hair = hairMeshes(
+      fakeRenderer(),
       strands,
       { root: tsl.uniform(color), tip: tsl.uniform(color) },
       tsl.uniform(1000),
@@ -1578,6 +1580,7 @@ describe("high-poly intimate anatomy meshes", () => {
     expect(hair.shown.visible).toBe(true);
     expect(hair.caster.visible).toBe(true);
     hair.dispose();
+    vi.unstubAllGlobals();
   });
 
   it("re-wakes Studio when a deferred compilation settles after blocking a selection redraw", async () => {

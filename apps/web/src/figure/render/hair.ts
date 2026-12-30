@@ -49,7 +49,7 @@ const neighbour = (i: N, n: number) =>
   vec3(i.mod(n), i.div(n).mod(n), i.div(n * n)).sub((n - 1) / 2);
 const limit = (v: N, length: N) => v.mul(min(1, length.div(max(v.length(), 1e-7))));
 
-/** One shared volume for contact, inter-lock drag and optical thickness.
+/** One shared volume for contact and the drag and pressure between locks.
  * Coordinates are local to the moving head. Velocities are in the body frame. */
 export class HairVolume {
   readonly texture = new THREE.Storage3DTexture(SIDE, SIDE, SIDE);
@@ -74,16 +74,6 @@ export class HairVolume {
 
   sample(uv: N): N {
     return texture3D(this.texture, uv).level(0);
-  }
-
-  /** Optical depth from the shading point towards a light, in successively longer steps. */
-  depth(p: N, direction: N): N {
-    const start = this.uv(p).toVar();
-    const d = direction.mul(this.scale).toVar();
-    return this.sample(start.add(d.mul(0.009)))
-      .w.add(this.sample(start.add(d.mul(0.026))).w.mul(1.45))
-      .add(this.sample(start.add(d.mul(0.056))).w.mul(2.2))
-      .add(this.sample(start.add(d.mul(0.103))).w.mul(2.8));
   }
 }
 
@@ -131,7 +121,7 @@ export class HairDynamics {
     const nodes = spines.length / 4;
     this.offsetBase = uniform(locks.length / 4, "uint");
     this.wet = uniform(wet ? 1 : 0);
-    this.roughness = uniform((hair.locks ? 1.65 : 1 + 0.34 * hair.curl) * (wet ? 0.66 : 1));
+    this.roughness = uniform((hair.locks ? 1.65 : 1 + 0.75 * hair.curl) * (wet ? 0.66 : 1));
     this.taperAt = uniform(0.9);
     this.rootFade = uniform(Math.min(0.39, 0.006 / hair.length));
     this.cropped = hair.length < 0.03;
@@ -253,7 +243,7 @@ export class HairDynamics {
       const goal = mix(origin(target.xyz), transform(this.shoulder, target.xyz), carry).toVar();
       const pos = reset.select(goal, current.element(id).xyz).toVar();
       const speed = reset.select(vec3(0), velocity.element(id).xyz).toVar();
-      // The optical volume from the last display is already the drag field
+      // The volume from the last display is already the drag field
       // for this one. Query it in that frame's head space.
       const old = target.xyz.add(movement.element(id).xyz.mul(this.valid)).toVar();
       const uv = volume.uv(old).toVar();

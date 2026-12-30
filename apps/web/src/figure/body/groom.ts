@@ -380,7 +380,10 @@ class Groomer {
     } else if (kind === TENDRIL) hem = head.toBody([0, 1.545 - 0.05 * next(), 0])[1];
     return {
       kind,
-      turn: 1.5 * smooth(0.05, 0.004, Math.hypot(t[0] - WHORL[0], t[2] - WHORL[2])),
+      // Long hair is heavy enough to lie down past the whorl.
+      turn:
+        (hair.length < 0.14 ? 1.5 : 0.35) *
+        smooth(0.05, 0.004, Math.hypot(t[0] - WHORL[0], t[2] - WHORL[2])),
       side: this.sideOf(t),
       depth: next(),
       front: front ? 1 : -1,
@@ -443,6 +446,12 @@ class Groomer {
               smooth(-0.095, -0.055, here[2])) * neck;
         v[0] -= 1.6 * neck * Math.sign(here[0]) * smooth(0.1, 0.15, Math.abs(here[0]));
       }
+      // Beside the face, however broad it is.
+      const face = smooth(0.074, 0.09, here[2]) * smooth(1.45, 1.5, here[1]);
+      if (kind === PLAIN && face > 0) {
+        const over = face * smooth(1.645, 1.625, here[1]);
+        v = add(v, [1.1 * habit.side, 0, -0.7], over * smooth(0.082, 0.055, Math.abs(here[0])));
+      }
       const left = at[1] - hem;
       if (tuck !== 0 && left < 0.1 && kind === PLAIN) {
         const inward = unit([-here[0], 0, 0.012 - here[2]]);
@@ -465,7 +474,9 @@ class Groomer {
     const { skin, head, styling, hair, next } = this;
     const habit = this.habit(t, kind);
     const { top, side, crest, bend, blendLine, flanks, lie } = styling;
-    const up = kind === CLIPPED ? 0 : smooth(...blendLine, t[1]);
+    const rear = styling.graduated ? smooth(0.03, -0.015, t[2]) : 0;
+    const up =
+      kind === CLIPPED ? 0 : mix(smooth(...blendLine, t[1]), smooth(1.575, 1.7, t[1]), rear);
     const brow = smooth(0.045, 0.1, t[2]) * smooth(1.645, 1.668, t[1]);
     // The length on top runs out towards the back of the head.
     const behind = mix(1, styling.behind, smooth(0.045, -0.035, t[2]));
@@ -524,7 +535,7 @@ class Groomer {
     const middle = head.toBody([0, 1.622, 0.016]);
     const out = unit(sub(p, middle));
     // Round off towards the face and the neck, as it is shaped with the shears.
-    const edge = 0.3 + 0.7 * smooth(0, 0.036, margin(t, 0));
+    const edge = 0.5 + 0.5 * smooth(0, 0.036, margin(t, 0));
     const size =
       long(...sub(p, middle)) + 0.4 * hair.length * edge * (0.97 + 0.07 * this.wander(t, 60, 4));
     const goal = add(middle, unit([1.03 * out[0], out[1] + 0.16 * edge, out[2]]), size);
@@ -615,7 +626,7 @@ class Groomer {
     }
     middle = unit(middle);
     const { hair, head } = this;
-    const sag = 0.0035 * hair.mess * this.wander(t, 85, 6) + (hair.style === "Half-up" ? 0.007 : 0);
+    const sag = 0.0035 * hair.mess * this.wander(t, 85, 6) + (hair.style === "Half-up" ? 0.011 : 0);
     const path: Vec[] = [p];
     for (let i = 1; i < nodes; i++) {
       const u = i / nodes;
@@ -870,7 +881,7 @@ class Groomer {
     if (hair.tie === "loose") return PLAIN;
     if (
       hair.style === "Half-up" &&
-      y < 1.632 + 0.023 * smooth(-0.055, 0.087, z) + 0.003 * Math.sin(330 * z + 137 * x)
+      y < 1.632 + 0.023 * smooth(-0.055, 0.087, z) + 0.0014 * Math.sin(330 * z + 137 * x)
     )
       return PLAIN;
     if (
@@ -1066,7 +1077,7 @@ class Groomer {
       const wispTone = clamp(0.5 * tones[a]! + 0.5 * (((mine ?? i) * 0.618034) % 1), 0, 1);
       const edge = edges[i]!;
       const line = lines[a]!.length;
-      const fine = next() < 0.85 * smooth(0.007, 0, edge);
+      const fine = next() < 0.7 * smooth(0.006, 0, edge);
       const stray = !fine && next() < (matted ? 0.012 : 0.015 + 0.035 * hair.mess);
       const cut = fine
         ? clamp((0.008 + 0.03 * next()) / line, 0.02, 1)
@@ -1080,7 +1091,7 @@ class Groomer {
       const wild =
         grown *
         (this.wet ? 0.32 : 1) *
-        (stray ? 0.002 + 0.005 * next() : 0.0002 + hair.mess * 0.0009);
+        (stray ? 0.0015 + 0.0045 * next() ** 2 : 0.0002 + hair.mess * 0.0009);
       const reach = stray ? (matted ? 1.16 : 1.8) : 1;
       bindings.set(
         [
@@ -1106,8 +1117,10 @@ class Groomer {
           next(),
           grown,
           wispTone,
-
-          width * (fine ? 0.34 : mix(0.5, 1, smooth(0, 0.009, edge)) * (0.71 + 0.55 * next())),
+          // The skin's own shading stands for hair that is shaved to less than this.
+          width *
+            smooth(0.0012, 0.004, line) *
+            (fine ? 0.34 : mix(0.62, 1, smooth(0, 0.009, edge)) * (0.71 + 0.55 * next())),
         ],
         4 * i,
       );

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { type CastAnchor, emptyCastAnchor, type FigureSpec, readFigure } from "@ephemera/core";
+import type * as THREE from "three/webgpu";
 import { type BodyModel, readModel } from "./body/model.ts";
 import { readFile } from "./body/packing.ts";
 import { atOnce } from "./body/work.ts";
@@ -20,3 +21,12 @@ export function specOf(
 ): FigureSpec {
   return readFigure({ anchor: { ...emptyCastAnchor("Mara Battin", gender), age: "28", ...looks } });
 }
+
+/** As much of a renderer as making and dropping a buffer asks for. Needs a `GPUBufferUsage`. */
+export const fakeRenderer = () =>
+  ({
+    backend: {
+      device: { createBuffer: () => ({ destroy: () => undefined }) },
+      get: () => ({}),
+    },
+  }) as unknown as THREE.WebGPURenderer;
