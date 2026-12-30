@@ -17,7 +17,7 @@ import { skyTexture } from "./daylight.ts";
 import { DynamicTopology } from "./dynamics.ts";
 import { type Build, buildFigure, Figure } from "./figure.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
-import { clearRayIntervals, NEAR, Orbit, type Pose, type View } from "./orbit.ts";
+import { clearRayIntervals, NEAR, Orbit, type Pose, type View, viewSpan } from "./orbit.ts";
 import { Room } from "./room.ts";
 import { spread } from "./samples.ts";
 import { LARGEST } from "./sieve.ts";
@@ -127,6 +127,8 @@ export class Studio {
   private readonly centre = uniform(new THREE.Vector3(0.27, 0.27, 0.275));
   private readonly edge = uniform(new THREE.Vector3(0.075, 0.077, 0.084));
   private readonly figures = new Map<string, Figure>();
+  /** Shader variants already prepared on this device, including replaced figures. */
+  private readonly rehearsed = new Set<string>();
   /** Everyone who holds anything on the graphics chip, those still being calculated included. */
   private readonly guests = new Set<Figure>();
   /** What the driver is compiling; no frame is drawn before it is done. */
@@ -271,13 +273,14 @@ export class Studio {
     spec: FigureSpec,
     signal: AbortSignal,
     portrait?: PortraitInput,
+    clay = false,
   ): Promise<Shape> {
     if (!canShowFigure(spec))
       throw new Error("The studio requires an explicit adult age on the current cast entry");
     const { stock } = this;
     if (stock === null) throw new Error("The studio has no body model yet");
     const known = this.figures.get(id);
-    if (known !== undefined && this.knows(id, spec, portrait)) return known.shape;
+    if (known !== undefined && this.knows(id, spec, portrait, clay)) return known.shape;
     const words = this.cacheWords(spec, portrait);
     // Current-chat builds can be reused on this stage only. The tab's
     // cache can outlive a cleared chat or a discarded reply.
@@ -295,8 +298,9 @@ export class Studio {
     // If the calculation fails before the scans arrive, cancel the other branch too.
     const pending = new AbortController();
     const alive = AbortSignal.any([signal, this.life.signal, pending.signal]);
-    // Whoever comes later finds the shaders of the first. A kept body brings none to a new device.
-    const first = this.figures.size === 0;
+    // Both finishes share a CPU fit. Only female clay uses the fitted bed compute pass.
+    const variant = clay ? `clay:${spec.intimate.anatomy}` : "skin";
+    const first = !this.rehearsed.has(variant);
     let figure = null as Figure | null;
     const describe = async () => {
       const scans = await wanted(this.scans, alive);
@@ -312,6 +316,7 @@ export class Studio {
         lashes: stock.lashes,
         pixel: this.pixel,
         counting: this.darkroom.counting,
+        clay,
         clothed: this.clothed,
         state: this.state,
       });
@@ -348,6 +353,7 @@ export class Studio {
         : this.renderer.compileComputeAsync(passes);
       await wanted(this.trackCompile(live), alive);
       figure.syncAttached(this.renderer);
+      this.rehearsed.add(variant);
     } catch (error) {
       pending.abort();
       if (figure !== null) this.dismiss(figure);
@@ -428,6 +434,7 @@ export class Studio {
     this.samples = 0;
     this.shown = ids.filter((id) => this.figures.has(id));
     const row = this.shown.map((id) => this.figures.get(id)!);
+    this.orbit.clay = row.length > 0 && row.every((figure) => figure.clay);
     const halves = row.map((figure) => figure.rowHalf);
     let x = -halves.reduce((sum, half) => sum + 2 * half, ROOM * (row.length - 1)) / 2;
     for (const [id, figure] of this.figures) figure.visible = this.shown.includes(id);
@@ -530,7 +537,7 @@ export class Studio {
     const shortest = Math.min(tallest, ...heights);
     const h = Math.max(1, this.canvas.clientHeight);
     const aspect = Math.max(0.2, this.canvas.clientWidth / h);
-    const tangent = Math.tan((this.camera.fov * Math.PI) / 360);
+    const tangent = viewSpan(this.camera, 1) / 2;
     const reserved = Math.min(this.bar, Math.max(0, h - 96));
     const free = Math.max(0.25, 1 - reserved / h);
     const alone = this.shown.length < 2;
@@ -615,13 +622,14 @@ export class Studio {
   }
 
   /** Whether someone stands ready as these words describe them. */
-  knows(id: string, spec: FigureSpec, portrait?: PortraitInput): boolean {
+  knows(id: string, spec: FigureSpec, portrait?: PortraitInput, clay = false): boolean {
+    const figure = this.figures.get(id);
+    if (!!figure?.clay !== clay) return false;
     const words = this.cacheWords(spec, portrait);
     if (words !== undefined) return this.built.get(id) === words;
     // Supplied sparse coordinates may change between calls. Always validate
     // and build those anew. Only a selected worker crop has a stable identity.
     if (!isDensePortrait(portrait)) return false;
-    const figure = this.figures.get(id);
     const match = figure && this.fitted.get(figure);
     return match?.portrait === portrait && match.words === JSON.stringify(spec);
   }
@@ -769,8 +777,8 @@ export class Studio {
     const reserved = Math.min(this.bar, Math.max(0, clientHeight - 96));
     const lift = (reserved * ratio) / 2;
     camera.updateMatrixWorld();
-    this.pixel.value = (2 * Math.tan((camera.fov * Math.PI) / 360)) / height;
-    if (this.atlas?.select(close)) {
+    this.pixel.value = viewSpan(camera) / height;
+    if (this.atlas?.select(close && !this.orbit.clay)) {
       void this.atlas.load(this.renderer, this.life.signal).then((loaded) => {
         if (loaded && !this.life.signal.aborted) this.wake();
       });

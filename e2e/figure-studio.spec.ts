@@ -162,6 +162,18 @@ const watchShaders = (page: Page) =>
 const numbering = (page: Page) =>
   page.evaluate(() => Reflect.get(window, "numberingShaders") as number);
 
+async function switchClay(page: Page, enabled: boolean) {
+  const clay = page.getByRole("button", { name: "Clay", exact: true });
+  await clay.click();
+  await expect(clay).toHaveAttribute("aria-pressed", String(enabled));
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+  await expect(page.getByRole("button", { name: "Path tracing" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await drawFrames(page);
+}
+
 test("a chip with none of the extras draws the same people", async ({ context, page, request }) => {
   test.setTimeout(90_000);
   const id = await figureCard(request, await plainPng(832, 1024));
@@ -187,7 +199,12 @@ test("a chip with none of the extras draws the same people", async ({ context, p
   const drawn = await readyFigure(other, id);
   expect(await numbering(other)).toBe(0);
   expect(await changed(page, numbered, drawn)).toBeLessThan(0.0005);
+  for (const view of [page, other]) await switchClay(view, true);
+  const matte = await plate(page).screenshot();
+  expect(await changed(page, numbered, matte)).toBeGreaterThan(0.01);
+  expect(await changed(page, matte, await plate(other).screenshot())).toBeLessThan(0.0005);
   for (const view of [page, other]) {
+    await switchClay(view, false);
     await frameFace(view, 1);
     await expect.poll(() => copies(view), { timeout: 15000 }).toBe(1);
     await drawFrames(view);
@@ -360,6 +377,10 @@ test("no large shader is left for a frame to compile", async ({ page, request })
   await drawFrames(page);
   await page.getByRole("button", { name: "Relaxed", exact: true }).click();
   await drawFrames(page);
+  // Both clay variants need their own shaders. Returning to the original
+  // finish must also reuse everything already prepared on this device.
+  await switchClay(page, true);
+  await switchClay(page, false);
   expect(await page.evaluate(() => Reflect.get(window, "lateShaders") as string[])).toEqual([]);
   // The browser unzips the model beside the page's own work, not on its thread.
   expect(sent).toEqual(["gzip"]);

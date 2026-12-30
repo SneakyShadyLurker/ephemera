@@ -48,9 +48,9 @@ whole cast, then returns only the people shown. An individual edit keeps
 other people's saved profiles intact without fitting anyone hidden.
 Card-wide analysis and portrait scans need a complete cast.
 
-All figures open bare with sculpted chest, nipple, pelvic, gluteal, and
-five-toe foot anatomy plus strand-based pubic hair, whether or not the card
-has a portrait or a saved reconstructed face. The studio bar's **State**
+All figures open bare with sculpted chest, nipple, pelvic, gluteal and
+five-toe foot anatomy. Pubic hair follows the fitted grooming. A portrait
+or reconstructed face leaves these defaults intact. The studio bar's **State**
 switch (**Relaxed / Cold / Semi / Aroused**) morphs physiological state live
 across nipples, areolae, and pelvic anatomy in every view, including with
 reconstructed faces. Everyone starts in **Idle**. The **Motion** switch
@@ -99,8 +99,8 @@ the same endpoint saves the local fit once the sheet establishes eligibility.
 Subsequent visits reuse the stored values. Configuring a model later allows
 a local fit to gain an extraction. **Refresh anatomy** re-runs extraction
 while keeping each subject's seed, portrait and edits. **Adjust anatomy**
-disclosure lets you tweak core measurements, regional proportions, bust volume
-and silhouette, butt silhouette, skin tone/undertone/freckles, and grooming via
+lets you change measurements, regional proportions, bust volume and shape,
+butt shape, vulva shape where applicable, skin tone, undertone, freckles and grooming via
 `PATCH /api/figure/:characterId/subjects/:subjectId` with optimistic concurrency
 and **Reset to card** (zero tokens).
 
@@ -929,6 +929,22 @@ Switching **State** updates the relief buffers in place. **Clothed** adds
 knit training clothes and 2×2 ribbed cotton crew socks with elastic bands
 and flatlock seams.
 
+**Clay** uses the same fit and motion with a matte blue-grey finish and
+soft fill light. It skips skin textures, skin scattering and pubic strands.
+The camera can tilt lower and magnify up to 3× without crossing the floor
+or body. A view preset resets magnification.
+
+In Clay, `render/vulva.ts` builds a continuous surface from the mons to the
+perineum. It turns over the outer and inner labia, under the clitoral hood
+and into the vestibule and vaginal lining. The urethral opening has a
+separate recess. The skin follows each outer edge's position, slope and
+width in the moving pelvic frame to keep the join closed during flexion.
+
+The eight profiles in `body/sections.ts` vary the outline of the free margins
+independently of outer coverage. They draw on [adult labial contours](https://www.frontiersin.org/journals/surgery/articles/10.3389/fsurg.2022.961247/full).
+The photographs show the folds extended sideways. Resting projection,
+thickness, drape and response to movement are modelling estimates.
+
 Skin colour combines melanin, blood and warm or cool undertones. Seven
 synthesized maps describe variations on the shared template. Their channels
 are linear data. The person's seed places the detail before shaping or motion.
@@ -1005,9 +1021,9 @@ most of the work is in not shading what nobody sees:
   `primitive-index`). A pass over the picture then works out position, normal,
   and analytic texture/UV gradients from that number and shades every pixel
   once, eliminating quad overshading and depth overdraw. Stencil marks tell
-  skin, attached parts, hair, and people apart. A device without the feature, or
-  with too few bindings, shades the same materials as it draws them; the studio
-  tries the feature once instead of trusting the device's word.
+  skin, attached parts, hair and people apart. Clay draws untextured
+  attachments directly. On devices without the feature or with too few
+  bindings, the studio shades all materials as it draws them.
 - **Hidden strands stay out.** Off-screen hair keeps moving and casting
   shadows, but skips the visibility pass. For visible volumes, `render/sieve.ts`
   draws the pieces the last frame showed, tests the active pieces against the
@@ -1083,7 +1099,7 @@ Opening a figure loads three.js, the simulation engine, the 9.03 MB
 `assets/body.gnm` model and 3.13 MB of AVIF surface textures through
 `loader.ts`. `app/preload.ts` never prefetches them.
 
-The first close-up requests `assets/face-hd.avif` (4.11 MB). Its 4096 × 4096
+The first textured close-up requests `assets/face-hd.avif` (4.11 MB). Its 4096 × 4096
 GNM Head chart and the 512 × 512 base map (`pores.avif`) come from the same
 height field. The studio shares one GPU upload across people and switches
 the existing pore sampler between near and distant views. The base material
@@ -1104,6 +1120,8 @@ frame meets one after another, which takes seconds for the first figure a
 machine ever draws. So a figure is made from its description first, without a
 body, with a stand-in for everything that will grow on it (`Figure.rehearse`).
 `Darkroom.prepare` compiles the stand-ins while the body is calculated.
+Each studio does this once for skin and once per pelvic anatomy in Clay,
+where the female sculpt needs an additional surface computation.
 Once the scalp is fitted, it compiles the selected hairstyle's materials and
 compute passes with the same directional light before drawing the first frame.
 Only small shadow shaders are left to the frames. A new material belongs

@@ -268,7 +268,7 @@ export function uploadScans(renderer: THREE.WebGPURenderer, scans: Scans): void 
 const sq = (v: N): N => v.mul(v);
 
 /** Fast deterministic 3D lattice hash in `[0, 1)^3` (6 FMAs + 2 fract, zero trig). */
-const hash33 = (cell: N): N => {
+export const hash33 = (cell: N): N => {
   const p = fract(cell.mul(vec3(0.1031, 0.103, 0.0973))).toVar();
   p.addAssign(dot(p, vec3(p.y, p.x, p.z).add(33.33)));
   return fract(

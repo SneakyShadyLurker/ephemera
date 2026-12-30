@@ -4,6 +4,7 @@ import type { Grid } from "../body/collider.ts";
 import type { GroomedHair } from "../body/groom.ts";
 import type { Strands } from "../body/plant.ts";
 import { blank } from "./blank.ts";
+import { finishClay } from "./clay.ts";
 import { HairDynamics } from "./hair.ts";
 import { HairLighting, StudioLighting } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
@@ -586,6 +587,7 @@ export function scalpMeshes(
   dye: Dye,
   pixel: Uniform<number>,
   counting: Counting | null,
+  clay: boolean,
 ) {
   const { count, points } = plan;
   const at = acquireHairOutput(renderer, count * points);
@@ -615,7 +617,8 @@ export function scalpMeshes(
   );
   for (const { at, axis, radius } of plan.bands) {
     const velvet = new THREE.MeshPhysicalNodeMaterial({ color: 0x30252b, roughness: 0.87 });
-    velvet.setupLightingModel = () => new StudioLighting(null, false) as never;
+    if (clay) finishClay(velvet);
+    else velvet.setupLightingModel = () => new StudioLighting(null, false) as never;
     marks(velvet);
     const band = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.0038, 10, 32), velvet);
     band.position.set(...at);

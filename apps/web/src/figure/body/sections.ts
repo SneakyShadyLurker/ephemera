@@ -1,4 +1,10 @@
-import type { BreastShape, ButtShape, FigureIntimate, NippleShape } from "@ephemera/core";
+import type {
+  BreastShape,
+  ButtShape,
+  FigureIntimate,
+  NippleShape,
+  VulvaShape,
+} from "@ephemera/core";
 import type { OutlineRow } from "./fit.ts";
 import { clamp, smooth } from "./model.ts";
 
@@ -19,6 +25,51 @@ export function section(values: readonly number[], t: number): number {
   const m1 = i + 1 === end ? 0 : slope(b - a, values[i + 2]! - b);
   return a + s * (m0 + s * (3 * (b - a) - 2 * m0 - m1 + s * (m0 + m1 - 2 * (b - a))));
 }
+
+interface LabialSection {
+  /** Relative reach on either side of the individual's peak, anterior to posterior. */
+  margin: readonly [0, number, number, number, 1, number, number, number, 0];
+  /** Transverse gap between the outer folds, sampled along the entire cleft. */
+  parting: readonly [0, number, number, number, 0];
+}
+
+/** Sculpting profiles informed by adult outlines (doi:10.3389/fsurg.2022.961247,
+ * figures 1 to 3). The published folds lie flat. Resting projection and
+ * the way the outer folds cover them are artistic estimates. */
+export const LABIA: Readonly<Record<VulvaShape, LabialSection>> = {
+  closed: {
+    margin: [0, 0.21, 0.61, 0.89, 1, 0.92, 0.64, 0.26, 0],
+    parting: [0, 0.04, 0.06, 0.03, 0],
+  },
+  tulip: {
+    margin: [0, 0.31, 0.73, 0.97, 1, 0.83, 0.51, 0.14, 0],
+    parting: [0, 0.3, 0.65, 0.24, 0],
+  },
+  horseshoe: {
+    margin: [0, 0.17, 0.63, 0.94, 1, 0.77, 0.49, 0.25, 0],
+    parting: [0, 0.99, 0.7, 0.24, 0],
+  },
+  curtain: {
+    margin: [0, 0.38, 0.65, 0.86, 1, 0.98, 0.82, 0.37, 0],
+    parting: [0, 0.22, 0.56, 0.6, 0],
+  },
+  butterfly: {
+    margin: [0, 0.55, 0.92, 0.84, 1, 0.94, 0.67, 0.28, 0],
+    parting: [0, 0.64, 0.81, 0.49, 0],
+  },
+  asymmetric: {
+    margin: [0, 0.19, 0.56, 0.93, 1, 0.91, 0.78, 0.35, 0],
+    parting: [0, 0.5, 0.67, 0.47, 0],
+  },
+  puffy: {
+    margin: [0, 0.34, 0.79, 0.96, 1, 0.97, 0.77, 0.4, 0],
+    parting: [0, 0.07, 0.15, 0.06, 0],
+  },
+  open: {
+    margin: [0, 0.54, 0.82, 0.95, 1, 0.93, 0.78, 0.44, 0],
+    parting: [0, 0.76, 1, 0.86, 0],
+  },
+};
 
 type Pole = readonly [1, number, number, number, 0];
 

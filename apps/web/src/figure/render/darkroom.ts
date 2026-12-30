@@ -2,6 +2,7 @@ import * as THREE from "three/webgpu";
 import type { Figure } from "./figure.ts";
 import { pigment, scattered } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
+import { viewSpan } from "./orbit.ts";
 import { spread } from "./samples.ts";
 import { Depths, LATE, type Sieve } from "./sieve.ts";
 import type { Counting, HairMeshes } from "./strands.ts";
@@ -384,11 +385,12 @@ export class Darkroom {
     transport.jitterDelta.value.set(offsetX, offsetY).sub(this.lastOffset);
     this.lastOffset.set(offsetX, offsetY);
     transport.sample.value.set(...spread(sample, 2));
+    transport.clay.value = Number(figures.some((figure) => figure.clay));
     transport.advanced.value = Number(advanced);
     transport.history.value = Math.min(sample / (sample + 1), this.tracing.value ? 0.94 : 0.88);
     transport.scene.reset();
     for (const figure of figures) figure.addTo(transport.scene);
-    this.projection.value = this.height / (2 * Math.tan((camera.fov * Math.PI) / 360));
+    this.projection.value = this.height / viewSpan(camera);
     this.near.value = camera.near;
     this.far.value = camera.far;
     if (this.count !== null && this.counted !== null) {

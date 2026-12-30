@@ -159,6 +159,34 @@ export class StudioLighting extends Physical {
   }
 }
 
+/** A broad, soft fill just above the lens keeps the return walls of
+ * unpigmented folds readable even when the studio window is behind them. */
+export class ClayLighting extends StudioLighting {
+  constructor() {
+    super(null, false);
+  }
+
+  override direct(data: Lit, builder: Builder): void {
+    super.direct({ ...data, lightColor: data.lightColor.mul(0.73) }, builder);
+  }
+
+  override indirectDiffuse(builder: Builder): void {
+    const fill = normalView
+      .dot(vec3(-0.31, 0.21, 0.927))
+      .add(0.26)
+      .max(0);
+    builder.context.irradiance.addAssign(vec3(fill.mul(0.52).add(0.28)));
+    super.indirectDiffuse(builder);
+  }
+
+  override finish(builder: Builder): void {
+    super.finish(builder);
+    // Transport squares this channel to recover diffuse reflectance.
+    // Leave scattering and its diffusion radius at zero for solid clay.
+    pigment.assign(vec4(sqrt(diffuseContribution), 0));
+  }
+}
+
 /** Light on the room, where the people hide too little of the window to be worth asking. */
 export class RoomLighting extends StudioLighting {
   protected override readonly hidden = false;

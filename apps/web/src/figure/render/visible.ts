@@ -578,6 +578,7 @@ export function attachedMeshes(
 export interface SkinOpening {
   projection: Uniform<THREE.Matrix4>;
   clothed: Uniform<number>;
+  templateHalfWidth: number | N;
 }
 
 export function insideOpening(at: N, templateX: N, opening: SkinOpening): N {
@@ -586,7 +587,7 @@ export function insideOpening(at: N, templateX: N, opening: SkinOpening): N {
     .dot(local.xz)
     .lessThan(1)
     .and(local.y.abs().lessThan(1))
-    .and(templateX.abs().lessThan(0.022))
+    .and(templateX.abs().lessThan(opening.templateHalfWidth))
     .and(opening.clothed.lessThan(0.5));
 }
 
