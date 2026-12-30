@@ -182,13 +182,20 @@ describe("figure profiles store and API", () => {
   it("upgrades a saved fit once, preserves identity and refits when only the appearance block changes", async () => {
     const { app, stores, calls } = setup();
     const entry = makeEntry();
-    const text = "29 years old. Height 169cm, 60kg. Waist 63cm, hips 94cm. Narrow hips. Legs long.";
+    const text =
+      "29 years old. Height 169cm, 60kg. Waist 63cm, hips 94cm. Narrow hips. Legs long. Pendulous labia minora.";
     const source = { ...card, description: `<appearance>${text}</appearance>` };
     const id = stores.characters.create(source);
     const url = `/api/figure/${id}`;
     stores.castSheets.put(id, { fingerprint: fingerprintOf(source), entries: [entry] });
     const portraitFace = { coefficients: Array<number>(FIGURE_PORTRAIT_COEFFICIENTS).fill(0.07) };
-    const extracted = { name: entry.anchor.name, heightCm: 172, weightKg: 62, waistCm: 70 };
+    const extracted = {
+      name: entry.anchor.name,
+      heightCm: 172,
+      weightKg: 62,
+      waistCm: 70,
+      intimate: { vulva: { shape: "closed" as const, minoraScale: 0.48, clitorisScale: 1.14 } },
+    };
     const overrides = { height: 176 };
     const prior = resolveFigureSubject({
       entry,
@@ -225,6 +232,7 @@ describe("figure profiles store and API", () => {
         spec: {
           height: 176,
           weight: 60,
+          intimate: { vulva: { shape: "curtain", minora: "prominent", clitorisScale: 1.14 } },
           girths: { waist: 63, hips: 94 },
           proportions: { hipBreadth: -1 },
         },

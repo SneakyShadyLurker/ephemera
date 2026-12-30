@@ -8,6 +8,7 @@ import {
   isNippleAppearanceNoun,
   nippleNegativeCues,
   noncurrent,
+  vulvaCues,
   withAppearanceCues,
   withoutDeniedMarks,
 } from "./appearance.ts";
@@ -2150,6 +2151,8 @@ export function readFigure(
     cardSeat,
     buildText: bodyTerms(anchor.build),
     genitalsText: anchor.genitals,
+    vulvaText: [vulvaCues(appearance), anchor.genitals].filter(Boolean).join(", "),
+    suggestedVulva: extracted?.intimate?.vulva,
     skinText: anchor.skin,
     negativeAppearanceText: nippleNegativeCues(appearance),
     male,

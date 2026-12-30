@@ -655,6 +655,58 @@ describe("figure profile helpers", () => {
     expect(Math.abs(asymEdited.spec.intimate.breasts.asymmetry)).toBeGreaterThanOrEqual(0.16);
     expect(Math.abs(asymEdited.spec.intimate.vulva.asymmetry)).toBeGreaterThanOrEqual(0.38);
 
+    // Explicit, region-specific card prose survives a conflicting extraction.
+    // A user-selected silhouette still owns the saved result.
+    const wording = {
+      entry: makeEntry("66666666-6666-4666-8666-666666666666", "Maren", "female", {
+        age: "30",
+        genitals: "shaved",
+      }),
+      appearance:
+        "An innie navel, full lips and dangling inner lips. The right labium minus is longer than the left. A butterfly tattoo.",
+      extracted: {
+        name: "Maren",
+        intimate: { vulva: { shape: "closed" as const, minoraScale: 0.48, asymmetry: 0.4 } },
+      },
+    };
+    const fromCard = resolveFigureSubject(wording);
+    expect(fromCard.spec.intimate.vulva.shape).toBe("curtain");
+    expect(fromCard.spec.intimate.vulva.minoraScale).toBeGreaterThan(1.2);
+    expect(fromCard.spec.intimate.vulva.asymmetry).toBeLessThan(-0.35);
+    for (const [appearance, expected] of [
+      ["Genitals: cute little flower bud.", "tulip"],
+      ["Her labia minora are longer than her labia majora, not a butterfly.", "curtain"],
+      ["Her labia minora are dark and flared.", "butterfly"],
+      ["Her vulva is shaved and puffy.", "puffy"],
+      ["Her vulva has a small clit and dangling lips.", "curtain"],
+      ["Her vulva is shaved and she has full lips. A butterfly tattoo.", "closed"],
+    ] as const) {
+      expect(resolveFigureSubject({ ...wording, appearance }).spec.intimate.vulva.shape).toBe(
+        expected,
+      );
+    }
+    expect(
+      resolveFigureSubject({ ...wording, appearance: "Her vulva is shaved and an outtie." }).spec
+        .intimate.vulva.minora,
+    ).toBe("prominent");
+    for (const appearance of ["Her vulva isn't an innie.", "Her labia minora aren’t tucked."]) {
+      expect(resolveFigureSubject({ ...wording, appearance }).spec.intimate.vulva.minora).not.toBe(
+        "tucked",
+      );
+    }
+    const fromEdit = resolveFigureSubject({
+      ...wording,
+      prior: fromCard,
+      overrides: { intimate: { vulvaShape: "tulip" } },
+    });
+    expect(fromEdit.spec.intimate.vulva.shape).toBe("tulip");
+    expect(fromEdit.seed).toBe(fromCard.seed);
+    const unrelated = resolveFigureSubject({
+      ...wording,
+      appearance: "An outie navel. A butterfly tattoo. Her sister has dangling labia.",
+    });
+    expect(unrelated.spec.intimate.vulva.shape).toBe("closed");
+
     // Unspecified gender (male === 0.5) honors explicit bust volume overrides.
     const otherEntry = makeEntry("44444444-4444-4444-8444-444444444444", "Alex", "other", {});
     const otherWithBust = resolveFigureSubject({

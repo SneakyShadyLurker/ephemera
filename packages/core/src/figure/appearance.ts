@@ -1,7 +1,7 @@
 import { castFieldLimit } from "../cast/limits.ts";
 import type { CastAnchor, CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
-import { isSeatShape } from "./intimate.ts";
+import { isSeatShape, vulvaContinuation } from "./intimate.ts";
 import {
   BUILD_WORDS,
   bodyTerms,
@@ -565,6 +565,50 @@ const APPEARANCE_OTHER_PERSON =
   /\b(?:another|other|than|beside|partner|brother|sister|mother|father)\b/i;
 const APPEARANCE_DEPICTION =
   /\b(?:tattoo|photo(?:graph)?|picture|portrait|painting|print) (?:of|showing|depicting)\b/i;
+
+/** Keep ambiguous words such as "innie", "petals" and "lips" anchored to
+ * their own anatomical subject, including short coordinated descriptions. */
+export function vulvaCues(source: string): string {
+  const region =
+    /\b(?:vulva|vagina|pussy|genitals?|labia(?: (?:majora|minora))?|labium(?: (?:majus|minus))?|(?:inner|outer) (?:lips?|labia)|clitoris|clit|clitoral hood)\b/i;
+  if (!region.test(source)) return "";
+  const parts: string[] = [];
+  for (const sentence of source.split(/[;.!?\r\n]+/)) {
+    const subject = sentence.replace(
+      /\bthan (?:the |her )?(?:other|left|right|(?:inner|outer) (?:lips|labia)|labia (?:minora|majora))\b/gi,
+      "",
+    );
+    if (
+      PAST_OR_PLANNED.test(subject) ||
+      APPEARANCE_OTHER_PERSON.test(subject) ||
+      APPEARANCE_DEPICTION.test(subject)
+    )
+      continue;
+    let noun = "";
+    for (const raw of sentence.split(/,|\b(?:and|but)\b/i)) {
+      const part = raw.trim();
+      if (!part) continue;
+      if (
+        /\b(?:belly[- ]?button|navel|nipples?|areolae?|tattoos?|piercings?|jewel(?:le)?ry|prints?|flowers?(?![- ]bud\b))\b/i.test(
+          part,
+        )
+      ) {
+        noun = "";
+        continue;
+      }
+      const local = part.match(region)?.[0];
+      if (local) {
+        noun = local;
+        parts.push(part);
+      } else if (noun) {
+        const continuation = vulvaContinuation(part, noun);
+        if (continuation) parts.push(continuation);
+        else noun = "";
+      }
+    }
+  }
+  return parts.join(", ");
+}
 
 // Split a sentence at an explicit contrast or temporal transition ONLY when followed by an
 // independent present subject+verb clause ("used to ..., but her nipples are not inverted",

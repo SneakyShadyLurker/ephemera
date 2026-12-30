@@ -9,7 +9,7 @@ import type { HairCondition, HairStyle } from "./hair.ts";
  */
 
 /** Bump for a new fit. Retain the source reading, seed, portrait and edits when rebuilding. */
-export const FIGURE_PROFILE_VERSION = 6;
+export const FIGURE_PROFILE_VERSION = 7;
 
 /** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
 export const FIGURE_APPEARANCE_FIELDS = [

@@ -29,8 +29,30 @@ export function section(values: readonly number[], t: number): number {
 interface LabialSection {
   /** Relative reach on either side of the individual's peak, anterior to posterior. */
   margin: readonly [0, number, number, number, 1, number, number, number, 0];
+  /** Reach in mm and lateral sweep over the five stations of the free edge. */
+  reach: number;
+  sweep: readonly [0, number, number, number, 0];
   /** Transverse gap between the outer folds, sampled along the entire cleft. */
   parting: readonly [0, number, number, number, 0];
+}
+
+/** Outer half-width in mm before fitting and taper. The middle section
+ * also sets the minimum clearance for roots planted on the surrounding skin. */
+export function majoraHalfWidth(fullness: number, spread: number, s = 0.45): number {
+  const bulge = smooth(1.05, 1.42, fullness) * Math.exp(-(((s - 0.45) / 0.26) ** 2));
+  return 14.2 + 1.35 * spread + 3.2 * (fullness - 0.94) + 2.45 * bulge;
+}
+
+/** Rest-space support of the outer cushions, mirrored by the body compute pass. */
+export function majoraZone(y: number, z: number, length: number): number {
+  const lo = 0.041 - (length - 1) * 0.008;
+  const hi = 0.118 + (length - 1) * 0.012;
+  return (
+    smooth(lo, lo + 0.032, z) *
+    smooth(hi, hi - 0.018, z) *
+    smooth(0.764, 0.786, y) *
+    smooth(0.816, 0.788, y)
+  );
 }
 
 /** Sculpting profiles informed by adult outlines (doi:10.3389/fsurg.2022.961247,
@@ -39,34 +61,50 @@ interface LabialSection {
 export const LABIA: Readonly<Record<VulvaShape, LabialSection>> = {
   closed: {
     margin: [0, 0.21, 0.61, 0.89, 1, 0.92, 0.64, 0.26, 0],
+    reach: 8.8,
+    sweep: [0, 0.04, 0.1, 0.08, 0],
     parting: [0, 0.04, 0.06, 0.03, 0],
   },
   tulip: {
     margin: [0, 0.31, 0.73, 0.97, 1, 0.83, 0.51, 0.14, 0],
+    reach: 11.6,
+    sweep: [0, 0.53, 0.72, 0.28, 0],
     parting: [0, 0.3, 0.65, 0.24, 0],
   },
   horseshoe: {
     margin: [0, 0.17, 0.63, 0.94, 1, 0.77, 0.49, 0.25, 0],
+    reach: 11.4,
+    sweep: [0, 1, 0.5, 0.24, 0],
     parting: [0, 0.99, 0.7, 0.24, 0],
   },
   curtain: {
     margin: [0, 0.38, 0.65, 0.86, 1, 0.98, 0.82, 0.37, 0],
+    reach: 14.1,
+    sweep: [0, 0.21, 0.38, 0.58, 0],
     parting: [0, 0.22, 0.56, 0.6, 0],
   },
   butterfly: {
-    margin: [0, 0.55, 0.92, 0.84, 1, 0.94, 0.67, 0.28, 0],
+    margin: [0, 0.42, 0.81, 0.95, 1, 0.93, 0.74, 0.34, 0],
+    reach: 12.26,
+    sweep: [0, 0.78, 1, 0.74, 0],
     parting: [0, 0.64, 0.81, 0.49, 0],
   },
   asymmetric: {
     margin: [0, 0.19, 0.56, 0.93, 1, 0.91, 0.78, 0.35, 0],
+    reach: 12.4,
+    sweep: [0, 0.32, 0.76, 0.46, 0],
     parting: [0, 0.5, 0.67, 0.47, 0],
   },
   puffy: {
     margin: [0, 0.34, 0.79, 0.96, 1, 0.97, 0.77, 0.4, 0],
+    reach: 9.4,
+    sweep: [0, 0.12, 0.2, 0.1, 0],
     parting: [0, 0.07, 0.15, 0.06, 0],
   },
   open: {
     margin: [0, 0.54, 0.82, 0.95, 1, 0.93, 0.78, 0.44, 0],
+    reach: 11.2,
+    sweep: [0, 0.73, 0.94, 0.62, 0],
     parting: [0, 0.76, 1, 0.86, 0],
   },
 };

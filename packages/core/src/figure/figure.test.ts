@@ -1394,10 +1394,46 @@ describe("the looks", () => {
       ["shaved, asymmetric labia", "asymmetric"],
       ["shaved, puffy vulva", "puffy"],
       ["shaved, open vulva, parted outer lips", "open"],
+      ["labia minora neatly tucked inside the labia majora", "closed"],
+      ["the labia majora completely cover the labia minora", "closed"],
+      ["short inner lips", "closed"],
+      ["peekaboo petals", "tulip"],
+      ["vulva open at the top", "horseshoe"],
+      ["her vulva is open anteriorly", "horseshoe"],
+      ["the outer lips are parted at the top", "horseshoe"],
+      ["anteriorly parted labia majora", "horseshoe"],
+      ["dangling lips", "curtain"],
+      ["dangly little petals", "curtain"],
+      ["pendulous labia minora", "curtain"],
+      ["inner lips that hang down", "curtain"],
+      ["inner lips that droop", "curtain"],
+      ["frilly petals", "butterfly"],
+      ["right labium minus is longer", "asymmetric"],
+      ["one inner lip is longer than the other", "asymmetric"],
+      ["one inner lip hangs lower than the other", "asymmetric"],
+      ["left labia minora are slightly fuller", "asymmetric"],
+      ["pillowy labia majora", "puffy"],
+      ["outer labia are parted", "open"],
+      ["outer lips that are open", "open"],
+      ["outtie, neither dangling inner lips nor ribbon petals", "butterfly"],
+      ["outie, not flared labia minora", "curtain"],
+      ["outtie, she does not have dangling inner lips", "butterfly"],
     ];
     for (const [text, expected] of vulvaCases) {
-      expect(drawn({ genitals: text }).intimate.vulva.shape).toBe(expected);
+      expect(drawn({ genitals: text }).intimate.vulva.shape, text).toBe(expected);
     }
+    const outie = drawn({ genitals: "outie" }).intimate.vulva;
+    expect(drawn({ genitals: "she doesn't have an outtie vulva" }).intimate.vulva.minora).not.toBe(
+      "prominent",
+    );
+    expect(drawn({ genitals: "outtie" }).intimate.vulva).toEqual(outie);
+    expect(drawn({ genitals: "inner lips that stick out" }).intimate.vulva).toEqual(outie);
+    expect(
+      drawn({ genitals: "labia minora protrude beyond the labia majora" }).intimate.vulva,
+    ).toEqual(outie);
+    expect(
+      drawn({ genitals: "right labium minus is longer" }).intimate.vulva.asymmetry,
+    ).toBeLessThan(-0.35);
 
     const closedV = drawn({ genitals: "shaved, closed innie" }).intimate.vulva;
     const tulipV = drawn({ genitals: "shaved, tulip vulva" }).intimate.vulva;
@@ -1425,6 +1461,16 @@ describe("the looks", () => {
     expect(drawn({ genitals: "not butterfly" }).intimate.vulva.shape).not.toBe("butterfly");
     expect(drawn({ genitals: "not puffy" }).intimate.vulva.shape).not.toBe("puffy");
     expect(drawn({ genitals: "outie, not curtain" }).intimate.vulva.shape).toBe("butterfly");
+    // Neither adjective in a shared-noun denial should change the flare.
+    const excluded = drawn({ genitals: "outie, neither curtain nor butterfly" }).intimate.vulva;
+    for (const phrase of [
+      "neither dangling nor flared",
+      "inner lips are not flared or dangling",
+      "labia minora are neither winged nor pendulous",
+      "not draped or winged",
+    ]) {
+      expect(drawn({ genitals: `outie, ${phrase}` }).intimate.vulva, phrase).toEqual(excluded);
+    }
     expect(
       drawn({ genitals: "curtain labia, darker edges, exposed clit" }).intimate.vulva
         .marginDarkening,
@@ -1456,6 +1502,7 @@ describe("the looks", () => {
     // Primary anatomy beats weak secondary hints & negated hints.
     expect(drawn({ genitals: "penis, pubic mound" }, "other").intimate.anatomy).toBe("male");
     expect(drawn({ genitals: "vulva, no foreskin" }, "male").intimate.anatomy).toBe("female");
+    expect(drawn({ genitals: "clitoral glans, outtie" }).intimate.anatomy).toBe("female");
 
     // Approximate, hyphenated, and unpunctuated adjacent measurements.
     const approx = drawn({ genitals: "penis, around 7 inches long" }, "male").intimate.penis;

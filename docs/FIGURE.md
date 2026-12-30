@@ -310,7 +310,31 @@ abdominal adjustment that prevents growth.
   asymmetry, hood coverage, and margin pigmentation (`intimate.ts`) calibrated
   by skin tone, ancestry, and seed.
 
-The local parser vocabulary lives in `packages/core/src/figure/words.ts`.
+The local reader accepts these descriptions in the genital field. In a
+card's `<appearance>` block it requires a nearby anatomical noun, so an
+innie navel, facial lips or a butterfly tattoo do not set a profile.
+Short descriptions can share that noun, as in "her labia minora are dark
+and flared". Negations include contractions such as "isn't an innie".
+
+| Profile | Example descriptions |
+|---|---|
+| `closed` | tucked or hidden labia minora, innie, closed bud |
+| `tulip` | peeking inner lips, peekaboo petals, flower bud |
+| `horseshoe` | anteriorly parted, open at the top, V-shaped cleft |
+| `curtain` | pendulous labia minora, dangling lips, ribbon petals |
+| `butterfly` | flared or winged labia, frilly petals |
+| `asymmetric` | uneven labia, one-sided, right labium minus longer |
+| `puffy` | plump labia majora, pillowy outer lips |
+| `open` | separated outer lips, exposed vestibule, wide cleft |
+
+An outie (also spelled outtie) indicates prominent inner folds. The seed
+selects a flared or draped profile unless the card is more specific.
+An explicit left or right side also applies to a named profile.
+The reader honours exclusions and keeps a conflicting automatic estimate
+from replacing a stated shape. A saved shape edit takes precedence.
+
+Shared vocabulary lives in `packages/core/src/figure/words.ts`. The shape
+and exclusion patterns live in `intimate.ts`.
 The `facts` list summarises the main traits and marks estimates and user
 edits. New seeds use the card ID and normalized cast name so namesakes on
 different cards vary even before their first save.
@@ -1011,8 +1035,9 @@ frame before subdivision.
   smoothing on the control mesh and a local estimate of the subdivided
   surface. They leave the simulated masses and velocities alone.
 - **Pelvic motion.** During a bend, `sim/pelvic.ts` fits a shared position and
-  pitch to the central skin controls so the vulva, vaginal lining and skin
-  opening move together. Four elastic modes approximate the response to
+  pitch to the central skin controls so the folds, lining and underlying
+  skin move together. The inner thighs yield against the current outer
+  contour during a stride. Four elastic modes approximate the response to
   changes in gravity, inertia and thigh pressure. The material parameters
   are estimates.
 - **Dynamic skin strain shading.** Per-half-edge rest length comparison
@@ -1142,10 +1167,9 @@ muscle, areola, mons, labia majora, gluteal, perianal, cloth, seam, and nail
 relief. Closed high-poly individual bare toes with
 overlapping interdigital web patches (`render/feet.ts`), bilateral high-poly 3D
 nipple papillae anchored to the refined chest limit surface
-(`render/nipples.ts`), and pelvic anatomy (`render/anatomy.ts`) share the
-body's skin shader and screen-space subsurface scattering. The vestibule
-continues into a folded vaginal lining. The surface and shadow passes use
-the same opening projection so the body mesh leaves the entrance clear.
+(`render/nipples.ts`), and pelvic anatomy (`render/anatomy.ts` and
+`render/vulva.ts`) share the body's skin shader and screen-space subsurface
+scattering.
 Switching **State** updates the relief buffers in place. **Clothed** adds
 knit training clothes and 2×2 ribbed cotton crew socks with elastic bands
 and flatlock seams.
@@ -1156,11 +1180,23 @@ and pubic strands.
 The camera can tilt lower and magnify up to 3× without crossing the floor
 or body. A view preset resets magnification.
 
-In Clay, `render/vulva.ts` builds a continuous surface from the mons to the
-perineum. It turns over the outer and inner labia, under the clitoral hood
-and into the vestibule and vaginal lining. The urethral opening has a
-separate recess. The skin follows each outer edge's position, slope and
-width in the moving pelvic frame to keep the join closed during flexion.
+Both finishes use the same closed pelvic mesh. In `render/vulva.ts`,
+417 cross sections run from the mons to the perineum. Each inner fold
+has two walls and a rolled free edge. A groove separates it from the
+outer fold. The hood rolls over a rounded glans. The vestibule includes
+the urethral recess, an entrance rim and a folded,
+blind-ended lining. Neighbouring parts share edges. Separate UV charts
+meet at the fold roots so the depth of the lining does not stretch
+surface detail on the exterior. The shoulders and both ends blend back
+into the body's surface. Only the sculpted folds form the central crease.
+The shadow mesh samples the same positions at every other row and column.
+
+The body follows each outer edge's position, width and slope. The central
+skin turns underneath the folds and sits behind the lining. At either end,
+the join tapers back to the moving body. Thigh contact
+uses the measured width on each side and the lower of the two margins
+so a crossing thigh clears the longer fold. All passes keep the skin
+intact when a moving thigh crosses the axis of the entrance.
 
 The eight profiles in `body/sections.ts` vary the outline of the free margins
 independently of outer coverage. They draw on [adult labial contours](https://www.frontiersin.org/journals/surgery/articles/10.3389/fsurg.2022.961247/full).
@@ -1359,8 +1395,8 @@ frame meets one after another, which takes seconds for the first figure a
 machine ever draws. So a figure is made from its description first, without a
 body, with a stand-in for everything that will grow on it (`Figure.rehearse`).
 `Darkroom.prepare` compiles the stand-ins while the body is calculated.
-Each studio does this once for skin and once per pelvic anatomy in Clay,
-where the female sculpt needs an additional surface computation.
+Each studio does this once per finish and pelvic anatomy. The female
+sculpt binds an additional buffer for its moving outer contour.
 Once the scalp is fitted, it compiles the selected hairstyle's materials and
 compute passes with the same directional light before drawing the first frame.
 Only small shadow shaders are left to the frames. A new material belongs

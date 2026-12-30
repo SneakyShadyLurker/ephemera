@@ -692,25 +692,6 @@ export function attachedMeshes(
   };
 }
 
-/** Clip only the overlying body, never the attached lining. Interpolate
- * the projected position before testing the ellipse so a coarse shadow
- * triangle can contain the entire opening without losing it. */
-export interface SkinOpening {
-  projection: Uniform<THREE.Matrix4>;
-  clothed: Uniform<number>;
-  templateHalfWidth: number | N;
-}
-
-export function insideOpening(at: N, templateX: N, opening: SkinOpening): N {
-  const local = varying(opening.projection.mul(vec4(at, 1)).xyz, "vOpening");
-  return local.xz
-    .dot(local.xz)
-    .lessThan(1)
-    .and(local.y.abs().lessThan(1))
-    .and(templateX.abs().lessThan(opening.templateHalfWidth))
-    .and(opening.clothed.lessThan(0.5));
-}
-
 export interface SkinSeen extends Seen {
   /** Switches between full L6 (with optional per-band indirect offsets) and L2 medium mesh. */
   setMesh(useMedium: boolean, bandOffsets: number[] | null): void;
@@ -724,7 +705,6 @@ export function skinMeshes(
   surface: Surface,
   numbers: N | null,
   dress: (site: Site) => THREE.NodeMaterial,
-  opening?: SkinOpening,
 ): SkinSeen {
   // One node each: a chip may read as few as eight buffers in one pass, and a second node counts twice.
   const positions = read(surface.position);
@@ -736,7 +716,6 @@ export function skinMeshes(
     const material = dress(site);
     const nodes = material as unknown as Record<string, N>;
     nodes.positionNode = place.xyz;
-    if (opening) nodes.maskNode = insideOpening(place.xyz, site.rest.x, opening).equal(false);
     const shown = new THREE.Mesh(weave.fine, material);
     shown.receiveShadow = true;
     shown.frustumCulled = false;
@@ -756,20 +735,7 @@ export function skinMeshes(
     const id = useTriBase
       ? varying(instanceIndex, "vTriBase").setInterpolation("flat", "first").add(prim).toVar()
       : prim.toVar();
-    const mat = countedMaterial(place.xyz, id);
-    if (opening) {
-      // This pass supplies fragmentNode directly, bypassing NodeMaterial's
-      // diffuse mask. Discard before writing a triangle ID, stencil or depth.
-      const nodes = mat as unknown as Record<string, N>;
-      const number = nodes.fragmentNode!;
-      const tx = varying(read(weave.rest).element(vertexIndex).x, "vOpeningX");
-      const cut = insideOpening(place.xyz, tx, opening);
-      nodes.fragmentNode = Fn(() => {
-        cut.discard();
-        return number;
-      })();
-    }
-    return mat;
+    return countedMaterial(place.xyz, id);
   };
   let fineWrapper: THREE.BufferGeometry | null = null;
   let fineGeom = weave.fine;

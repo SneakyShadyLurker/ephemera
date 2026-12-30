@@ -310,8 +310,8 @@ export class Studio {
     // If the calculation fails before the scans arrive, cancel the other branch too.
     const pending = new AbortController();
     const alive = AbortSignal.any([signal, this.life.signal, pending.signal]);
-    // Both finishes share a CPU fit. Only female clay uses the fitted bed compute pass.
-    const variant = clay ? `clay:${spec.intimate.anatomy}` : "skin";
+    // The fitted bed adds a storage binding for both finishes.
+    const variant = `${clay ? "clay" : "skin"}:${spec.intimate.anatomy}`;
     const first = !this.rehearsed.has(variant);
     let figure = null as Figure | null;
     const describe = async () => {

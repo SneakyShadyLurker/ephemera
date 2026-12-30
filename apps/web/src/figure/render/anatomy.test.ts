@@ -11,22 +11,7 @@ import { atOnce } from "../body/work.ts";
 import { Engine } from "../sim/engine.ts";
 import { PelvicFrame, pelvicAnchors } from "../sim/pelvic.ts";
 import { fakeRenderer, shippedModel, specOf } from "../testing.ts";
-import {
-  CLIT_RINGS,
-  CLIT_SEGS,
-  createFemalePelvis,
-  createMalePelvis,
-  HOOD_RINGS,
-  HOOD_SEGS,
-  MIN_RINGS,
-  MIN_SEGS,
-  SCROT_RINGS,
-  SCROT_SEGS,
-  SHAFT_RINGS,
-  SHAFT_SEGS,
-  VEST_RINGS,
-  VEST_SEGS,
-} from "./anatomy.ts";
+import { createMalePelvis, SCROT_RINGS, SCROT_SEGS, SHAFT_RINGS, SHAFT_SEGS } from "./anatomy.ts";
 import { bodyBoundsBoxes, geometryBounds } from "./figure.ts";
 import {
   anchorOnSurface,
@@ -44,7 +29,7 @@ import { clampFloorRise, clearRayIntervals, Orbit, rayBoxExit, rayBoxInterval } 
 import { hairMeshes } from "./strands.ts";
 import { Studio } from "./studio.ts";
 import { buildMeshTopology, type MeshTopology, refineTopology } from "./surface.ts";
-import { createClayVulva, vulvaBed } from "./vulva.ts";
+import { createFemalePelvis, VULVA_GRID, vulvaBed } from "./vulva.ts";
 
 let model: BodyModel;
 let femaleSkin: Float32Array;
@@ -198,9 +183,9 @@ function segmentHitsTriangle(
   return t > 1e-5 && t < 1 - 1e-5;
 }
 
-/** At the canal axis, check the depth and template guards on each
- * intersected triangle of the unembossed body or its shadow caster. */
-function assertOpeningClearsSkin(pos: Float32Array, idx: Uint32Array, m: THREE.Matrix4): void {
+/** Before fitting the recess, the axis must still meet the supported strip
+ * of both body meshes. No faces may be missing through flexion or squeeze. */
+function assertAxisRegistration(pos: Float32Array, idx: Uint32Array, m: THREE.Matrix4): void {
   const scratch = new THREE.Vector3();
   const point = (i: number) =>
     scratch
@@ -280,15 +265,20 @@ function trianglesIntersect(
   );
 }
 
-/** Checks that nonadjacent ring strips of a tube component never self-intersect (exact Möller-Trumbore with X sweep-and-prune). */
-function assertNoNonadjacentStripIntersections(
+/** Test nonadjacent strips by X sweep and exact intersection. Folded sections
+ * can also turn back on themselves within the same row or the next. */
+function assertNoStripIntersections(
   geo: THREE.BufferGeometry,
   triOffset: number,
   rings: number,
   segs: number,
+  folded = false,
 ): void {
   const p = geo.getAttribute("position").array as Float32Array;
   const idx = geo.getIndex()!.array;
+  // Project along the depth of a recessed section for pruning only. A long
+  // return wall would otherwise overlap hundreds of unrelated row bounds.
+  const along = (i: number) => p[i + 2]! + (folded ? 0.42 * p[i + 1]! : 0);
   const stripTris = segs * 2;
   const strips = rings - 1;
   const totalTris = strips * stripTris;
@@ -326,15 +316,17 @@ function assertNoNonadjacentStripIntersections(
       const x1 = Math.max(p[a]!, p[b]!, p[c]!);
       const y0 = Math.min(p[a + 1]!, p[b + 1]!, p[c + 1]!);
       const y1 = Math.max(p[a + 1]!, p[b + 1]!, p[c + 1]!);
-      const z0 = Math.min(p[a + 2]!, p[b + 2]!, p[c + 2]!);
-      const z1 = Math.max(p[a + 2]!, p[b + 2]!, p[c + 2]!);
+      const z0 = Math.min(along(a), along(b), along(c));
+      const z1 = Math.max(along(a), along(b), along(c));
       tMinX[local] = x0;
       tMaxX[local] = x1;
       tMinY[local] = y0;
       tMaxY[local] = y1;
       tMinZ[local] = z0;
       tMaxZ[local] = z1;
-      tOrder[local] = local;
+      // The order along X barely changes from one row to the next,
+      // including where the margins fold back over themselves.
+      tOrder[local] = r ? tOrder[local - stripTris]! + stripTris : local;
       if (x0 < bx0) bx0 = x0;
       if (x1 > bx1) bx1 = x1;
       if (y0 < by0) by0 = y0;
@@ -348,7 +340,7 @@ function assertNoNonadjacentStripIntersections(
     sMaxY[r] = by1;
     sMinZ[r] = bz0;
     sMaxZ[r] = bz1;
-    // Insertion sort strip triangles by tMinX (nearly sorted around ring, O(stripTris) typical).
+    // Restore the exact order for this row.
     for (let t = 1; t < stripTris; t++) {
       const key = tOrder[baseLocal + t]!;
       const keyX = tMinX[key]!;
@@ -369,7 +361,7 @@ function assertNoNonadjacentStripIntersections(
     const r1z0 = sMinZ[r1]!;
     const r1z1 = sMaxZ[r1]!;
     const base1 = r1 * stripTris;
-    for (let r2 = r1 + 2; r2 < strips; r2++) {
+    for (let r2 = folded ? r1 : r1 + 2; r2 < strips; r2++) {
       if (
         r1x1 < sMinX[r2]! ||
         sMaxX[r2]! < r1x0 ||
@@ -398,7 +390,7 @@ function assertNoNonadjacentStripIntersections(
         if (aMaxY < r2y0 || r2y1 < aMinY || aMaxZ < r2z0 || r2z1 < aMinZ) continue;
         const i1 = (triOffset + l1) * 3;
         const tri1: [number, number, number] = [idx[i1]!, idx[i1 + 1]!, idx[i1 + 2]!];
-        for (let t2 = jStart; t2 < stripTris; t2++) {
+        for (let t2 = r1 === r2 ? t1 + 1 : jStart; t2 < stripTris; t2++) {
           const l2 = tOrder[base2 + t2]!;
           if (tMinX[l2]! > aMaxX) break;
           if (
@@ -410,9 +402,14 @@ function assertNoNonadjacentStripIntersections(
           ) {
             continue;
           }
+          if (r2 - r1 <= 1) {
+            // Adjacent cells share an edge or a corner, including at the seam.
+            const distance = Math.abs(((l1 - base1) >> 1) - ((l2 - base2) >> 1));
+            if (distance <= 1 || distance === segs - 1) continue;
+          }
           const i2 = (triOffset + l2) * 3;
           if (trianglesIntersect(p, tri1, [idx[i2]!, idx[i2 + 1]!, idx[i2 + 2]!])) {
-            expect(true).toBe(false);
+            throw new Error(`Intersecting strips ${r1} and ${r2}, triangles ${l1} and ${l2}`);
           }
         }
       }
@@ -845,7 +842,7 @@ describe("high-poly intimate anatomy meshes", () => {
         // Each side begins with two cap fans, then its ring strips.
         for (let side = 0; side < anchors.length; side++) {
           const firstStrip = 2 * NIPPLE_SEGS * (1 + side * NIPPLE_RINGS);
-          assertNoNonadjacentStripIntersections(geo, firstStrip, NIPPLE_RINGS, NIPPLE_SEGS);
+          assertNoStripIntersections(geo, firstStrip, NIPPLE_RINGS, NIPPLE_SEGS);
         }
         const { areolaDomeLift, invertDip } = nippleStateMetrics(spec, shape.bust, state);
         const offsets = anchors.map(({ pos, N }, i) => {
@@ -1064,71 +1061,31 @@ describe("high-poly intimate anatomy meshes", () => {
       expect(allFinite(rig.shown.geometry)).toBe(true);
       expect(signedVolume(rig.shown.geometry)).toBeGreaterThan(0);
       expect(minTriangleArea(rig.shown.geometry)).toBeGreaterThan(1e-11);
-      assertNoNonadjacentStripIntersections(
-        rig.shown.geometry,
-        offShaftTris,
-        SHAFT_RINGS,
-        SHAFT_SEGS,
-      );
-      assertNoNonadjacentStripIntersections(
-        rig.shown.geometry,
-        offScrotTris,
-        SCROT_RINGS,
-        SCROT_SEGS,
-      );
+      assertNoStripIntersections(rig.shown.geometry, offShaftTris, SHAFT_RINGS, SHAFT_SEGS);
+      assertNoStripIntersections(rig.shown.geometry, offScrotTris, SCROT_RINGS, SCROT_SEGS);
       const coldZ = zSpan(rig.shown.geometry);
 
       rig.update("relaxed");
       expect(allFinite(rig.shown.geometry)).toBe(true);
       expect(signedVolume(rig.shown.geometry)).toBeGreaterThan(0);
       expect(minTriangleArea(rig.shown.geometry)).toBeGreaterThan(1e-11);
-      assertNoNonadjacentStripIntersections(
-        rig.shown.geometry,
-        offShaftTris,
-        SHAFT_RINGS,
-        SHAFT_SEGS,
-      );
-      assertNoNonadjacentStripIntersections(
-        rig.shown.geometry,
-        offScrotTris,
-        SCROT_RINGS,
-        SCROT_SEGS,
-      );
+      assertNoStripIntersections(rig.shown.geometry, offShaftTris, SHAFT_RINGS, SHAFT_SEGS);
+      assertNoStripIntersections(rig.shown.geometry, offScrotTris, SCROT_RINGS, SCROT_SEGS);
 
       rig.update("semi");
       expect(allFinite(rig.shown.geometry)).toBe(true);
       expect(signedVolume(rig.shown.geometry)).toBeGreaterThan(0);
       expect(minTriangleArea(rig.shown.geometry)).toBeGreaterThan(1e-11);
-      assertNoNonadjacentStripIntersections(
-        rig.shown.geometry,
-        offShaftTris,
-        SHAFT_RINGS,
-        SHAFT_SEGS,
-      );
-      assertNoNonadjacentStripIntersections(
-        rig.shown.geometry,
-        offScrotTris,
-        SCROT_RINGS,
-        SCROT_SEGS,
-      );
+      assertNoStripIntersections(rig.shown.geometry, offShaftTris, SHAFT_RINGS, SHAFT_SEGS);
+      assertNoStripIntersections(rig.shown.geometry, offScrotTris, SCROT_RINGS, SCROT_SEGS);
       const semiZ = zSpan(rig.shown.geometry);
 
       rig.update("aroused");
       expect(allFinite(rig.shown.geometry)).toBe(true);
       expect(signedVolume(rig.shown.geometry)).toBeGreaterThan(0);
       expect(minTriangleArea(rig.shown.geometry)).toBeGreaterThan(1e-11);
-      assertNoNonadjacentStripIntersections(
-        rig.shown.geometry,
-        offShaftTris,
-        SHAFT_RINGS,
-        SHAFT_SEGS,
-      );
-      assertNoNonadjacentStripIntersections(
-        rig.shown.geometry,
-        offScrotTris,
-        SCROT_RINGS,
-        SCROT_SEGS,
-      );
+      assertNoStripIntersections(rig.shown.geometry, offShaftTris, SHAFT_RINGS, SHAFT_SEGS);
+      assertNoStripIntersections(rig.shown.geometry, offScrotTris, SCROT_RINGS, SCROT_SEGS);
       const erectZ = zSpan(rig.shown.geometry);
 
       expect(semiZ).toBeGreaterThan(coldZ + 0.02);
@@ -1304,7 +1261,7 @@ describe("high-poly intimate anatomy meshes", () => {
     expect(rightDown.rightY).toBeLessThan(rightDown.leftY - 0.001);
   });
 
-  it("clears the skin and shadow caster along the canal axis under compression", () => {
+  it("keeps skin and shadow coverage at the canal axis under compression", () => {
     const spec = specOf({
       gender: "female",
       genitals: "open vulva",
@@ -1317,6 +1274,7 @@ describe("high-poly intimate anatomy meshes", () => {
       spec,
       "relaxed",
       new THREE.MeshBasicMaterial(),
+      vulvaBed(new THREE.Matrix4()),
     );
     const fine = refineTopology(topology, femaleSkin, 4);
     const hips = new THREE.Matrix4().makeRotationX(0.7);
@@ -1329,10 +1287,9 @@ describe("high-poly intimate anatomy meshes", () => {
       [fine, topology.coarseIndex, hips],
       [fine, topology.fineIndex, mount],
     ] as const) {
-      // The unembossed body has triangles crossing the axis. The depth
-      // and lateral guards must still include those triangles on both meshes.
+      // Check the supported region before and after the tissue transform.
       const m = projection.clone().multiply(transform);
-      assertOpeningClearsSkin(pos, idx, m);
+      assertAxisRegistration(pos, idx, m);
     }
   });
 
@@ -1345,7 +1302,14 @@ describe("high-poly intimate anatomy meshes", () => {
       genitals: "open vulva",
     });
     const { rig, skin } = atOnce(new Engine(model).build(spec));
-    const pelvis = createFemalePelvis(model, skin, spec, "relaxed", new THREE.MeshBasicMaterial());
+    const pelvis = createFemalePelvis(
+      model,
+      skin,
+      spec,
+      "relaxed",
+      new THREE.MeshBasicMaterial(),
+      vulvaBed(new THREE.Matrix4()),
+    );
     const poser = new Poser(model);
     const evaluate = (time: number | null) =>
       poser.evaluate(
@@ -1432,27 +1396,27 @@ describe("high-poly intimate anatomy meshes", () => {
       const mount = base.delta.clone().multiply(tissue.local);
       const projection = pelvis.opening!.clone().multiply(mount.invert());
       const fine = refineTopology(topology, controls, 4);
-      assertOpeningClearsSkin(fine, topology.coarseIndex, projection);
-      assertOpeningClearsSkin(fine, topology.fineIndex, projection.clone().multiply(tissue.world));
+      assertAxisRegistration(fine, topology.coarseIndex, projection);
+      assertAxisRegistration(fine, topology.fineIndex, projection.clone().multiply(tissue.world));
     }
   }, 30000);
 
   it("keeps the clay margins folded, the canal open and the two sides independently shaped", () => {
     const material = new THREE.MeshBasicMaterial();
-    const inspect = (genitals: string) => {
-      const spec = specOf({ genitals, height: "168cm", weight: "60kg" });
+    const shape = (genitals: string, name?: string) =>
+      specOf({ ...(name ? { name } : {}), genitals, height: "168cm", weight: "60kg" });
+    const inspect = (spec: FigureSpec, skin = femaleSkin) => {
       const bed = vulvaBed(new THREE.Matrix4());
-      const rig = createClayVulva(model, femaleSkin, spec, "relaxed", material, bed);
+      const rig = createFemalePelvis(model, skin, spec, "relaxed", material, bed, true);
       const mesh = rig.shown.geometry;
       const p = mesh.getAttribute("position");
-      const stride = p.count / bed.rows.count;
-      const half = (stride - 1) / 2;
+      const { stride, center: half, rows } = VULVA_GRID;
       const projection = (side: number) => {
         let height = 0;
-        for (let row = 0; row < bed.rows.count; row++) {
+        for (let row = 0; row < rows; row++) {
           const center = row * stride + half;
           for (let i = 1; i < half; i++) {
-            height = Math.max(height, bed.rows.getY(row) - p.getY(center + side * i));
+            height = Math.max(height, bed.rows.getY(row) - p.getY(center - side * i));
           }
         }
         return height;
@@ -1462,7 +1426,7 @@ describe("high-poly intimate anatomy meshes", () => {
       // Check the actual return walls in a cut across the entrance.
       // A height field can have two peaks but cannot turn back in x.
       let throat = half;
-      for (let i = half; i < p.count; i += stride) if (p.getY(i) > p.getY(throat)) throat = i;
+      for (let i = half; i < rows * stride; i += stride) if (p.getY(i) > p.getY(throat)) throat = i;
       const shoulder = () => bed.rows.getY((throat - half) / stride);
       expect(p.getY(throat) - shoulder()).toBeGreaterThan(0.06);
       const axis = new THREE.Vector3().fromBufferAttribute(p, throat).applyMatrix4(rig.opening!);
@@ -1482,7 +1446,7 @@ describe("high-poly intimate anatomy meshes", () => {
         let outermost = 0;
         let undercut = 0;
         for (let i = 1; i <= half; i++) {
-          const x = side * (p.getX(throat + side * i) - p.getX(throat));
+          const x = side * (p.getX(throat - side * i) - p.getX(throat));
           outermost = Math.max(outermost, x);
           undercut = Math.max(undercut, outermost - x);
         }
@@ -1498,16 +1462,45 @@ describe("high-poly intimate anatomy meshes", () => {
         return width;
       };
       const previous = lumenWidth();
+      assertNoStripIntersections(mesh, 0, rows, stride - 1, true);
       rig.update("aroused");
       expect(rig.caster.geometry.getAttribute("position")).toBe(p);
       expect(lumenWidth()).toBeGreaterThan(previous);
       expect(minTriangleArea(mesh)).toBeGreaterThan(1e-11);
-      assertNoNonadjacentStripIntersections(mesh, 0, bed.rows.count, stride - 1);
+      assertNoStripIntersections(mesh, 0, rows, stride - 1, true);
       return { left, right };
     };
-    const covered = inspect("closed vulva, tucked labia");
-    const draped = inspect("curtain labia");
-    const uneven = inspect("asymmetric labia, left lip longer");
+    // This short cleft with a projecting hood used to intersect the
+    // returning outer fold several rows behind the hood's own root.
+    const covered = inspect(shape("closed vulva, tucked labia", "Sample Number 3"));
+    // On the shorter side the inner margin must also clear the glans when
+    // the cleft is at its shortest and the glans at its largest.
+    const compact = shape("shaved, closed vulva", "Sample Number 0");
+    Object.assign(compact.intimate.vulva, {
+      cleftLength: 0.82,
+      clitorisScale: 1.45,
+      asymmetry: 0.55,
+    });
+    inspect(compact);
+    // At minimum thigh clearance the two thick return walls still
+    // have to fit either side of the centre on a tall body.
+    const narrow = specOf({
+      name: "Sample Number 0",
+      height: "195cm",
+      weight: "131kg",
+      genitals: "shaved, closed vulva",
+    });
+    Object.assign(narrow.intimate.vulva, {
+      majoraFullness: 0.62,
+      majoraSpread: 0.55,
+      minoraThickness: 1.45,
+      minoraRuffle: 1,
+      minoraScale: 0.45,
+      asymmetry: 0.55,
+    });
+    inspect(narrow, posedSkin(model, narrow));
+    const draped = inspect(shape("curtain labia"));
+    const uneven = inspect(shape("asymmetric labia, left lip longer"));
     expect(draped.left + draped.right).toBeGreaterThan(covered.left + covered.right + 0.006);
     expect(uneven.left).toBeGreaterThan(uneven.right + 0.004);
   });
@@ -1528,7 +1521,10 @@ describe("high-poly intimate anatomy meshes", () => {
     const rigs = new Map<string, ReturnType<typeof createFemalePelvis>>();
     for (const [key, genitals] of shapeSpecs) {
       const spec = specOf({ gender: "female", genitals, height: "168cm", weight: "60kg" });
-      rigs.set(key, createFemalePelvis(model, femaleSkin, spec, "relaxed", mat));
+      rigs.set(
+        key,
+        createFemalePelvis(model, femaleSkin, spec, "relaxed", mat, vulvaBed(new THREE.Matrix4())),
+      );
     }
     const smallClit = createFemalePelvis(
       model,
@@ -1536,7 +1532,9 @@ describe("high-poly intimate anatomy meshes", () => {
       specOf({ gender: "female", genitals: "small clitoris", height: "168cm", weight: "60kg" }),
       "relaxed",
       mat,
+      vulvaBed(new THREE.Matrix4()),
     );
+    const contact = vulvaBed(new THREE.Matrix4());
     const plumpButterfly = createFemalePelvis(
       model,
       plumpFemaleSkin,
@@ -1550,103 +1548,123 @@ describe("high-poly intimate anatomy meshes", () => {
       }),
       "relaxed",
       mat,
+      contact,
     );
 
-    const tubeTris = (rings: number, segs: number) => (rings - 1) * segs * 2 + segs * 2;
-    const offMinLTris = 0;
-    const offMinRTris = offMinLTris + tubeTris(MIN_RINGS, MIN_SEGS);
-    const offHoodTris = offMinRTris + tubeTris(MIN_RINGS, MIN_SEGS);
-    const offClitTris = offHoodTris + tubeTris(HOOD_RINGS, HOOD_SEGS);
-    const offVestTris = offClitTris + tubeTris(CLIT_RINGS, CLIT_SEGS);
-
-    for (const st of ["relaxed", "cold", "semi", "aroused"] as const) {
+    const { rows, stride, center, floor, crown, margin, sulcus, back } = VULVA_GRID;
+    for (const st of ["cold", "semi", "aroused", "relaxed"] as const) {
       for (const rig of [...rigs.values(), smallClit, plumpButterfly]) {
         rig.update(st);
         expect(allFinite(rig.shown.geometry)).toBe(true);
         expect(signedVolume(rig.shown.geometry)).toBeGreaterThan(0);
         expect(minTriangleArea(rig.shown.geometry)).toBeGreaterThan(1e-11);
         assertContinuousUVs(rig.shown.geometry);
-        assertNoNonadjacentStripIntersections(rig.shown.geometry, offMinLTris, MIN_RINGS, MIN_SEGS);
-        assertNoNonadjacentStripIntersections(rig.shown.geometry, offMinRTris, MIN_RINGS, MIN_SEGS);
-        assertNoNonadjacentStripIntersections(
-          rig.shown.geometry,
-          offHoodTris,
-          HOOD_RINGS,
-          HOOD_SEGS,
-        );
-        assertNoNonadjacentStripIntersections(
-          rig.shown.geometry,
-          offClitTris,
-          CLIT_RINGS,
-          CLIT_SEGS,
-        );
-        // The canal is continuous with the vestibule. Its inner surface
-        // recedes relative to the rim but never meets the outer envelope.
         const geo = rig.shown.geometry;
-        const pos = geo.getAttribute("position").array;
-        const first = pos.length / 3 - (VEST_RINGS * (VEST_SEGS + 1) + 2 * VEST_SEGS + 2);
-        const row = first + Math.round(0.63 * (VEST_RINGS - 1)) * (VEST_SEGS + 1);
-        const height = (k: number) => pos[3 * (row + k) + 1]!;
-        expect(height(VEST_SEGS / 4) - height(0)).toBeGreaterThan(0.055);
-        const bottom = row + VEST_SEGS / 4;
-        const lip = bottom - Math.round(0.15 * (VEST_RINGS - 1)) * (VEST_SEGS + 1);
+        // The entire shell is one strip sequence. This also catches crossings
+        // between modules, which separate per-component checks would miss.
+        assertNoStripIntersections(geo, 0, rows, stride - 1, true);
+        const pos = geo.getAttribute("position");
+        let bottom = center;
+        let wall = Infinity;
+        for (let r = 0; r < rows; r++) {
+          const base = r * stride;
+          const i = base + center;
+          if (pos.getY(i) > pos.getY(bottom)) bottom = i;
+          wall = Math.min(wall, pos.getY(base + back) - pos.getY(i));
+          // A swinging thigh must clear the free edge even where it
+          // flares past the outer shoulder or hangs below its opposite.
+          if (rig === plumpButterfly) {
+            const bounds = contact.rows;
+            const mid = contact.chart.value.x;
+            for (const side of [-1, 1]) {
+              const radius = side > 0 ? bounds.getX(rows + r) : bounds.getZ(rows + r);
+              const low = side > 0 ? bounds.getY(rows + r) : bounds.getW(rows + r);
+              for (let k = floor; k < sulcus; k++) {
+                const j = i - side * k;
+                if (side * (pos.getX(j) - mid) > radius + 1e-6 || pos.getY(j) < low - 1e-6)
+                  throw new Error(`Exposed fold beyond contact at row ${r}, column ${k}`);
+              }
+            }
+          }
+          // The UV seam must be coincident all the way along the return.
+          for (let k = 0; k < 3; k++) {
+            if (pos.array[base * 3 + k] !== pos.array[(base + stride - 1) * 3 + k])
+              throw new Error(`Open seam at row ${r}`);
+          }
+        }
+        expect(wall).toBeGreaterThan(0);
+        expect(pos.getY(bottom) - pos.getY(bottom - crown)).toBeGreaterThan(0.055);
+        const lip = bottom - Math.round(0.125 * (rows - 1)) * stride;
         expect(geo.getAttribute("anat").getW(bottom)).toBeLessThan(0.02);
         const uv = geo.getAttribute("uv");
         expect(uv.getY(bottom) - uv.getY(lip)).toBeGreaterThan(1.6);
-        // Columns must resynchronize after the return from the canal.
+        // The recess has its own UV chart. Its depth must not compress
+        // the adjacent free edge or open a crack at either root.
+        expect(uv.getY(bottom - margin) - uv.getY(lip - margin)).toBeLessThan(0.7);
+        const face = geo.index!.array;
+        const normal = geo.getAttribute("normal");
         let shear = 0;
         let maxVStep = 0;
-        for (let r = 0; r < VEST_RINGS; r++) {
-          const start = first + r * (VEST_SEGS + 1);
-          for (let k = 0; k <= VEST_SEGS; k++) {
-            const i = start + k;
-            const v = uv.getY(i);
-            if (k) shear = Math.max(shear, Math.abs(v - uv.getY(i - 1)));
-            if (r) maxVStep = Math.max(maxVStep, Math.abs(v - uv.getY(i - VEST_SEGS - 1)));
+        for (let r = 0; r < rows - 1; r++) {
+          for (let k = 0; k < stride - 1; k++) {
+            const i = (r * (stride - 1) + k) * 6;
+            const a = uv.getY(face[i]!);
+            const b = uv.getY(face[i + 1]!);
+            const c = uv.getY(face[i + 2]!);
+            const d = uv.getY(face[i + 5]!);
+            shear = Math.max(shear, Math.abs(a - b), Math.abs(c - d));
+            maxVStep = Math.max(maxVStep, Math.abs(a - d), Math.abs(b - c));
+            if (Math.abs(k - center) !== floor) continue;
+            for (const [left, right] of [
+              [face[i - 5]!, face[i]!],
+              [face[i - 4]!, face[i + 5]!],
+            ] as const) {
+              for (let axis = 0; axis < 3; axis++) {
+                if (
+                  pos.array[3 * left + axis] !== pos.array[3 * right + axis] ||
+                  normal.array[3 * left + axis] !== normal.array[3 * right + axis]
+                )
+                  throw new Error(`Split root at row ${r}, column ${k}`);
+              }
+            }
           }
         }
-        expect(shear).toBeLessThan(1 / VEST_SEGS);
+        expect(shear).toBeLessThan(1 / (stride - 1));
         expect(maxVStep).toBeLessThan(0.25);
-        // Trace the centre and 16 points on the cut perimeter back into the vestibule.
-        // Work in the same dimensionless chart as the fragment mask.
+        // A ray must meet actual front-facing geometry at the centre and
+        // around the rim, even on the sparse caster. Exclude the hidden back.
         const projected = new THREE.Vector3();
         const point = (i: number) =>
-          projected
-            .fromArray(pos, i * 3)
-            .applyMatrix4(rig.opening!)
-            .toArray();
-        const rays = Array.from({ length: 17 }, (_, i) => {
-          const a = (i * Math.PI) / 8;
-          const x = i ? Math.cos(a) : 0;
-          const z = i ? Math.sin(a) : 0;
-          return { start: [x, -1, z] as const, end: [x, i ? 0.16 : 4, z] as const, hit: false };
-        });
-        const idx = geo.getIndex()!.array;
-        for (let t = offVestTris * 3; t < idx.length; t += 3) {
-          const a = point(idx[t]!);
-          if (Math.abs(a[0]) > 1.5 || Math.abs(a[2]) > 1.5) continue;
-          const b = point(idx[t + 1]!);
-          const c = point(idx[t + 2]!);
-          for (const ray of rays) ray.hit ||= segmentHitsTriangle(ray.start, ray.end, a, b, c);
+          projected.fromBufferAttribute(pos, i).applyMatrix4(rig.opening!).toArray();
+        const m = rig.opening!.elements;
+        const inRim = (i: number) =>
+          Math.abs(pos.getX(i) * m[0] + m[12]) <= 1.5 &&
+          Math.abs(pos.getY(i) * m[6] + pos.getZ(i) * m[10] + m[14]) <= 1.5;
+        for (const mesh of [rig.shown, rig.caster]) {
+          const rays = Array.from({ length: 17 }, (_, i) => {
+            const a = (i * Math.PI) / 8;
+            const x = i ? Math.cos(a) : 0;
+            const z = i ? Math.sin(a) : 0;
+            return { start: [x, -1, z] as const, end: [x, i ? 0.16 : 4, z] as const, hit: false };
+          });
+          const idx = mesh.geometry.index!.array;
+          const step = mesh === rig.shown ? 1 : 2;
+          const strip = (6 * (stride - 1)) / step;
+          for (let t = 0; t < (strip * (rows - 1)) / step; t += 3) {
+            const first = idx[t]!;
+            if (t % strip >= (6 * 2 * center) / step || !inRim(first)) continue;
+            const a = point(first);
+            const b = point(idx[t + 1]!);
+            const c = point(idx[t + 2]!);
+            for (const ray of rays) ray.hit ||= segmentHitsTriangle(ray.start, ray.end, a, b, c);
+          }
+          expect(rays.filter((ray) => !ray.hit)).toEqual([]);
         }
-        expect(rays.every((ray) => ray.hit)).toBe(true);
-        let wall = Infinity;
-        for (let k = 1; k < VEST_SEGS / 2; k++) {
-          wall = Math.min(wall, height(VEST_SEGS - k) - height(k));
-        }
-        expect(wall).toBeGreaterThan(0);
         expect(rig.tissue).toBeDefined();
-        assertNoNonadjacentStripIntersections(
-          rig.shown.geometry,
-          offVestTris,
-          VEST_RINGS,
-          VEST_SEGS,
-        );
       }
     }
 
     // Morphological verification across distinct shapes at rest.
-    for (const rig of rigs.values()) rig.update("relaxed");
     const closed = rigs.get("closed")!;
     const curtain = rigs.get("curtain")!;
     const butterfly = rigs.get("butterfly")!;
@@ -1657,66 +1675,39 @@ describe("high-poly intimate anatomy meshes", () => {
     expect(yMin(curtain.shown.geometry)).toBeLessThan(yMin(closed.shown.geometry) - 0.004);
     expect(yMin(butterfly.shown.geometry)).toBeLessThan(yMin(closed.shown.geometry) - 0.004);
 
-    // Butterfly wings flare significantly wider laterally than sleek vertical curtain petals.
-    const xSpan = (geo: THREE.BufferGeometry) => {
-      const p = geo.getAttribute("position").array as Float32Array;
-      let lo = Infinity;
-      let hi = -Infinity;
-      for (let i = 0; i < p.length; i += 3) {
-        if (p[i]! < lo) lo = p[i]!;
-        if (p[i]! > hi) hi = p[i]!;
+    // Compare free edges, keeping the outer cushions out of the measurement.
+    const edge = (geo: THREE.BufferGeometry, side: 1 | -1) => {
+      const p = geo.getAttribute("position");
+      let width = -Infinity;
+      let low = Infinity;
+      for (let i = center; i < rows * stride; i += stride) {
+        width = Math.max(width, side * (p.getX(i - side * margin) - p.getX(i)));
+        low = Math.min(low, p.getY(i - side * margin));
       }
-      return hi - lo;
+      return { width, low };
     };
+    const xSpan = (geo: THREE.BufferGeometry) => edge(geo, 1).width + edge(geo, -1).width;
     expect(xSpan(butterfly.shown.geometry)).toBeGreaterThan(xSpan(curtain.shown.geometry) + 0.003);
-
-    // Asymmetric (left lip longer) drops markedly lower on the left petal (component 0) than the right petal (component 1).
-    const minVertCount = MIN_RINGS * (MIN_SEGS + 1) + 2 * MIN_SEGS + 2;
-    const compYMin = (geo: THREE.BufferGeometry, vStart: number, vCount: number) => {
-      const p = geo.getAttribute("position").array as Float32Array;
-      let lo = Infinity;
-      for (let v = vStart; v < vStart + vCount; v++) {
-        if (p[3 * v + 1]! < lo) lo = p[3 * v + 1]!;
-      }
-      return lo;
-    };
-    expect(compYMin(asymmetric.shown.geometry, 0, minVertCount)).toBeLessThan(
-      compYMin(asymmetric.shown.geometry, minVertCount, minVertCount) - 0.005,
+    expect(edge(asymmetric.shown.geometry, 1).low).toBeLessThan(
+      edge(asymmetric.shown.geometry, -1).low - 0.005,
     );
 
-    // Horseshoe peaks anteriorly (upper rings s~0.17-0.36) while curtain drapes posteriorly (s~0.57-0.76).
-    const ringExtent = (geo: THREE.BufferGeometry, ringStart: number, ringEnd: number) => {
-      const p = geo.getAttribute("position").array as Float32Array;
-      const stride = MIN_SEGS + 1;
+    // Compare height above the groove in the anterior and posterior thirds.
+    const reach = (geo: THREE.BufferGeometry, from: number, to: number) => {
+      const p = geo.getAttribute("position");
       let sum = 0;
-      let count = 0;
-      for (let r = ringStart; r <= ringEnd; r++) {
-        let minY = Infinity;
-        let maxY = -Infinity;
-        let minZ = Infinity;
-        let maxZ = -Infinity;
-        for (let k = 0; k < MIN_SEGS; k++) {
-          const vi = r * stride + k;
-          const y = p[3 * vi + 1]!;
-          const z = p[3 * vi + 2]!;
-          if (y < minY) minY = y;
-          if (y > maxY) maxY = y;
-          if (z < minZ) minZ = z;
-          if (z > maxZ) maxZ = z;
-        }
-        sum += Math.hypot(maxY - minY, maxZ - minZ);
-        count++;
+      const a = Math.round(from * (rows - 1)),
+        b = Math.round(to * (rows - 1));
+      for (let r = a; r <= b; r++) {
+        const i = r * stride + center;
+        sum += p.getY(i - sulcus) - p.getY(i - margin);
       }
-      return sum / count;
+      return sum / (b - a + 1);
     };
-    const rAnt0 = Math.round(0.17 * (MIN_RINGS - 1));
-    const rAnt1 = Math.round(0.36 * (MIN_RINGS - 1));
-    const rPost0 = Math.round(0.57 * (MIN_RINGS - 1));
-    const rPost1 = Math.round(0.76 * (MIN_RINGS - 1));
-    const hsAnterior = ringExtent(horseshoe.shown.geometry, rAnt0, rAnt1);
-    const hsPosterior = ringExtent(horseshoe.shown.geometry, rPost0, rPost1);
-    const ctAnterior = ringExtent(curtain.shown.geometry, rAnt0, rAnt1);
-    const ctPosterior = ringExtent(curtain.shown.geometry, rPost0, rPost1);
+    const hsAnterior = reach(horseshoe.shown.geometry, 0.405, 0.52);
+    const hsPosterior = reach(horseshoe.shown.geometry, 0.65, 0.765);
+    const ctAnterior = reach(curtain.shown.geometry, 0.405, 0.52);
+    const ctPosterior = reach(curtain.shown.geometry, 0.65, 0.765);
     expect(hsAnterior).toBeGreaterThan(hsPosterior * 1.15);
     expect(ctPosterior).toBeGreaterThan(ctAnterior * 1.15);
 
