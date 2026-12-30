@@ -756,20 +756,66 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     expect(Math.max(...trace.slice(-6).map(Math.abs))).toBeLessThan(-0.2 * rebound);
   }, 60_000);
 
-  it("keeps the shoulder fold open in the lean and releases both hip layers after the hand lifts", () => {
+  it("drives the shimmy through the ribs and releases both hip layers after the palm strike", () => {
     const { model } = engine;
     const { rig } = sharedCurvyShape;
-    const style = idleStyle(curvySpec, model, rig);
-    const idle = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style);
+    const load = forwardLoad(model, rig, curvySpec.weight);
+    const style = idleStyle(curvySpec, model, rig, load);
+    const idle = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style, load);
     const live = new DynamicTissueCpu(model, rig);
     const n = live.colored.baseNodes;
-    // The thin fold at the front of the shoulder used to turn inside
-    // out as the arms followed the hip through the first shoulder roll.
+    // Measure lateral travel relative to the moving rib cage. A rigid
+    // side-to-side swing alone must not count as a tissue response.
+    const chest = model.jointNames.indexOf("spine_3");
+    const sway: number[] = [];
     live.rebase(idle(3.95));
     for (let f = 1; f <= 51; f++) {
-      live.step(idle(3.95 + f / 60), 1 / 60);
+      const pose = live.step(idle(3.95 + f / 60), 1 / 60);
       expect(live.volumeStats().minJ).toBeGreaterThan(0);
+      const m = invertRigidMat4(pose.boneMatrices, chest);
+      let sum = 0,
+        mass = 0;
+      for (let i = 0; i < n; i++) {
+        const j = 2 * n + i;
+        if (!rig.overhang[i] || !rig.nodeInvMass[j]) continue;
+        const k = 3 * j;
+        const lateral =
+          m[0]! * (live.x[k]! - live.borderTarget[k]!) +
+          m[4]! * (live.x[k + 1]! - live.borderTarget[k + 1]!) +
+          m[8]! * (live.x[k + 2]! - live.borderTarget[k + 2]!);
+        sum += lateral / rig.nodeInvMass[j]!;
+        mass += 1 / rig.nodeInvMass[j]!;
+      }
+      sway.push(sum / mass);
     }
+    expect(Math.max(...sway)).toBeGreaterThan(0.002);
+    expect(Math.min(...sway)).toBeLessThan(-0.002);
+    const { surface, deep, opposite, released, contactFrames } = measureIdleStrike(
+      live,
+      idle,
+      12,
+      30,
+      75,
+    );
+    // Release within a quarter second of contact.
+    expect(contactFrames).toBeLessThanOrEqual(7);
+    expect(surface).toBeGreaterThan(0.003);
+    expect(surface).toBeLessThan(0.016);
+    expect(deep).toBeGreaterThan(0.001);
+    expect(deep).toBeLessThan(surface);
+    expect(opposite).toBeLessThan(0.0002);
+    expect(released).toBeLessThan(0.00025);
+  }, 30_000);
+
+  function measureIdleStrike(
+    live: DynamicTissueCpu,
+    idle: (t: number) => PoseFrame,
+    start: number,
+    hz: number,
+    frames: number,
+  ) {
+    const { model, rig } = live;
+    const n = live.colored.baseNodes;
     // Keep the entire turn and all other contacts identical. With no
     // pressure from the hand, the difference should vanish on release.
     const control = new DynamicTissueCpu(model, { ...rig, palmRate: new Float32Array(n) });
@@ -781,17 +827,21 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         Math.abs(model.template[v]!) > 0.06 && y > 0.73 && y < 0.93 && model.template[v + 2]! < 0
       );
     });
-    live.rebase(idle(12));
-    control.rebase(idle(12));
+    live.rebase(idle(start));
+    control.rebase(idle(start));
     let surface = 0,
       deep = 0,
       opposite = 0,
-      released = 0;
-    for (let f = 1; f <= 75; f++) {
-      const frame = idle(12 + f / 30);
-      const pose = live.step(frame, 1 / 30);
-      control.step(frame, 1 / 30);
+      released = 0,
+      contactFrames = 0;
+    for (let f = 1; f <= frames; f++) {
+      const t = start + f / hz;
+      const frame = idle(t);
+      const pose = live.step(frame, 1 / hz);
+      control.step(frame, 1 / hz);
+      expect(live.volumeStats().minJ).toBeGreaterThan(0);
       const m = invertRigidMat4(pose.boneMatrices, hips);
+      let pressure = 0;
       for (const i of sites) {
         const left = model.template[3 * model.cage.nodes[i]!]! > 0;
         for (const layer of [1, 2]) {
@@ -803,19 +853,16 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
           const inward =
             -0.8 * (m[0]! * x + m[4]! * y + m[8]! * z) + 0.6 * (m[2]! * x + m[6]! * y + m[10]! * z);
           if (!left) opposite = Math.max(opposite, Math.hypot(x, y, z));
-          else if (f >= 72) released = Math.max(released, Math.hypot(x, y, z));
-          else if (layer === 2) surface = Math.max(surface, inward);
+          else if (t >= 14.4) released = Math.max(released, Math.hypot(x, y, z));
+          else if (layer === 2) pressure = Math.max(pressure, inward);
           else deep = Math.max(deep, inward);
         }
       }
+      surface = Math.max(surface, pressure);
+      if (pressure > 0.001) contactFrames++;
     }
-    expect(surface).toBeGreaterThan(0.003);
-    expect(surface).toBeLessThan(0.016);
-    expect(deep).toBeGreaterThan(0.001);
-    expect(deep).toBeLessThan(surface);
-    expect(opposite).toBeLessThan(0.0002);
-    expect(released).toBeLessThan(0.00025);
-  }, 30_000);
+    return { surface, deep, opposite, released, contactFrames };
+  }
 
   it("carries a local gluteal impulse into the deeper layer and dissipates the rebound", () => {
     const { rig } = sharedCurvyShape;
@@ -1016,7 +1063,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       expect(1 / (hz * motionSubsteps(1 / hz))).toBeLessThanOrEqual(0.0045);
   });
 
-  it("keeps the loaded lower fold open as Idle twists the ribs away from the hips", () => {
+  it("keeps the hip, chest and arm folds open through the Idle dip, strike and release", () => {
     const spec = {
       ...specOf({
         age: "30",
@@ -1030,13 +1077,17 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     const { model } = engine;
     const { rig } = atOnce(engine.build(spec));
     const dyn = new DynamicTissueCpu(model, rig);
-    const style = idleStyle(spec, model, rig);
     const load = forwardLoad(model, rig, spec.weight);
-    const pose = (i: number) => sampleMotion("idle", 14.55 + i / 48, 0, rig.legLength, style, load);
-    dyn.rebase(pose(0));
-    for (let i = 1; i <= 8; i++) {
-      dyn.step(pose(i), 1 / 48);
-      expect(dyn.volumeStats().minJ).toBeGreaterThan(0);
+    const style = idleStyle(spec, model, rig, load);
+    const pose = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style, load);
+    // The wider arm path must still make contact with the rear hip.
+    expect(measureIdleStrike(dyn, pose, 12.875, 48, 12).surface).toBeGreaterThan(0.001);
+    for (const start of [4.25, 12.125, 14.25, 14.55, 19]) {
+      dyn.rebase(pose(start));
+      for (let i = 1; i <= 12; i++) {
+        dyn.step(pose(start + i / 48), 1 / 48);
+        expect(dyn.volumeStats().minJ).toBeGreaterThan(0);
+      }
     }
   });
 

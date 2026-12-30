@@ -21,13 +21,17 @@ const unit = (x: number, y: number, z: number): Vec => {
   return [x / d, y / d, z / d];
 };
 
-// The thumb side stands a little proud of the flank. The fingertips follow
-// the curve towards the back of the thigh. Both axes are in hip rest space.
-export const HIP_NORMAL = unit(0.7, 0.1, -0.735);
-export const HIP_FINGERS = unit(-0.14, -1, -0.198 / 0.735);
+// Face the rounded back of the hip. The fingers lie diagonally across
+// the cheek, tangent to the pad in hip rest space.
+export const HIP_NORMAL = unit(0.37, 0.08, -0.93);
+export const HIP_FINGERS = unit(-0.63, -1, (0.63 * HIP_NORMAL[0] + HIP_NORMAL[1]) / HIP_NORMAL[2]);
 
 /** Fit the centre of the loaded palm once, after standing equilibrium. */
-export function hipContact(model: BodyModel, rig: DynamicRigData): Vec | undefined {
+export function hipContact(
+  model: BodyModel,
+  rig: DynamicRigData,
+  clearance: number,
+): Vec | undefined {
   const { nodes } = model.cage;
   const { joints, settledCage: skin, floorY } = rig;
   const joint = (name: string) => 3 * model.jointNames.indexOf(name);
@@ -41,7 +45,7 @@ export function hipContact(model: BodyModel, rig: DynamicRigData): Vec | undefin
     const dy = skin[k + 1]! + floorY - y;
     if (Math.abs(dy) > 0.07) continue;
     // Keep the aim near the top of the thigh, even on a wider lower hip.
-    const score = 0.8 * skin[k]! - 0.6 * skin[k + 2]! - 12 * dy ** 2;
+    const score = HIP_NORMAL[0] * skin[k]! + HIP_NORMAL[2] * skin[k + 2]! - 12 * dy ** 2;
     if (score > best) {
       best = score;
       site = i;
@@ -56,11 +60,17 @@ export function hipContact(model: BodyModel, rig: DynamicRigData): Vec | undefin
   const width = long(span(0), span(1), span(2));
   const length = long(reach(0), reach(1), reach(2));
   const h = 3 * (2 * nodes.length + site);
-  const x = skin[h]!,
-    cy = skin[h + 1]!,
-    z = skin[h + 2]!;
   const [nx, ny, nz] = HIP_NORMAL;
   const [ux, uy, uz] = HIP_FINGERS;
+  // Set the heel of the palm high on the curve, with the pad centred
+  // just below it. The arm can then open without locking at impact.
+  const slide = 0.06 * length;
+  // When the upper arm needs room, slide across the palm towards the
+  // outer curve before fitting pressure. This leaves the shoulder open.
+  const lateral = 0.8 * width * clearance;
+  const x = skin[h]! + slide * ux + lateral * (uy * nz - uz * ny),
+    cy = skin[h + 1]! + slide * uy + lateral * (uz * nx - ux * nz),
+    z = skin[h + 2]! + slide * uz + lateral * (ux * ny - uy * nx);
   // First touch occurs at the most prominent point under the rounded
   // pad. A plane through one sample misses the curvature at its heel.
   let touch = 0;
@@ -83,7 +93,7 @@ export function hipContact(model: BodyModel, rig: DynamicRigData): Vec | undefin
   // Take up the heel pad and a fraction of the available soft depth.
   // Limit travel by hand size even on very deep columns.
   const k = 3 * site;
-  const depth = long(x - skin[k]!, cy - skin[k + 1]!, z - skin[k + 2]!);
-  const offset = touch - Math.min(0.42 * width, 0.2 * width + 0.23 * depth);
+  const depth = long(skin[h]! - skin[k]!, skin[h + 1]! - skin[k + 1]!, skin[h + 2]! - skin[k + 2]!);
+  const offset = touch - Math.min(0.225 * width, 0.145 * width + 0.11 * depth);
   return [x + nx * offset, cy + floorY + ny * offset, z + nz * offset];
 }

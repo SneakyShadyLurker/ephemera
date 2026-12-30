@@ -340,11 +340,12 @@ Drag up or down to change the viewing angle. Scroll or pinch to zoom.
 Use Shift-drag, right-drag or two fingers to pan. **Front**, **Side**,
 **Back** and **Face** turn and frame the figures for you.
 
-Every figure starts in **Idle**. The 20-second loop combines
-breathing, shifts of weight and small changes of expression. Female
-figures also lean forward and step into a side view with a hand on the
-hip. With reduced motion on, **Idle** skips the steps. You can still
-turn the figures with their feet on the rug.
+Every figure starts in **Idle**. The 24-second loop combines breathing,
+shifts of weight and small changes of expression. Female figures dip
+forward for a shoulder shimmy, sway their hips and step around for an
+over-the-shoulder glance and a playful slap on the rear. With reduced
+motion on, everyone stays in a relaxed stance. You can still turn the
+figures with their feet on the rug.
 Choose **Turn**, **Walk**, or **Bend**
 to change the movement. **Path tracing** starts on and adds indirect light
 while the figure moves. Switch it off to reduce GPU load.
