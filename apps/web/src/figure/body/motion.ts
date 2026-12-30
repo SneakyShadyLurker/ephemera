@@ -1,5 +1,6 @@
 import { canShowFigure, type FigureSpec } from "@ephemera/core";
 import type { DynamicRigData } from "../sim/dynamic.ts";
+import { type EnsemblePart, ensembleIdle, exchange } from "./ensemble.ts";
 import { hipContact } from "./hand.ts";
 import { danceIdle, easeQuintic, gesture, IDLE_SECONDS, idleExpression } from "./idle.ts";
 import { type BodyModel, clamp, mix, smooth } from "./model.ts";
@@ -22,7 +23,8 @@ const TAU = Math.PI * 2;
 
 export { IDLE_SECONDS };
 export const BEND_SECONDS = 4.8;
-export type IdleStyle = "relaxed" | { readonly hip: Vec };
+export type IdleStyle =
+  "relaxed" | { readonly hip: Vec; readonly rightHip: Vec | undefined; readonly fullness: number };
 
 /** Fitted and extracted ages can be clamped to 18 even for younger subjects. */
 export function idleStyle(
@@ -33,7 +35,12 @@ export function idleStyle(
 ): IdleStyle {
   if (!canShowFigure(spec) || spec.male >= 0.5) return "relaxed";
   const hip = hipContact(model, rig, load.clearance);
-  return hip ? { hip } : "relaxed";
+  if (!hip) return "relaxed";
+  // How much room the thigh and abdomen need in a forward fold,
+  // independent of the chest's forward load.
+  const { radii, legLength } = rig;
+  const fullness = smooth(0.227, 0.3, (radii.thigh + radii.trunkHalfZ) / legLength);
+  return { hip, rightHip: hipContact(model, rig, load.clearance, "right"), fullness };
 }
 
 /** Forward moment carried by the torso relative to the body's own weight
@@ -62,8 +69,7 @@ export function forwardLoad(model: BodyModel, rig: DynamicRigData, weight: numbe
   };
 }
 
-// Wrap the performance, never the running physics clock. A small lead or
-// delay keeps a group from hitting the same mark at exactly the same time.
+// Wrap the individual rhythms, never the running physics clock.
 const idleTime = (time: number, phase: number) =>
   (((time + 1.15 * Math.sin(phase)) % IDLE_SECONDS) + IDLE_SECONDS) % IDLE_SECONDS;
 
@@ -168,11 +174,12 @@ export function faceAt(
   motion: FigureMotion,
   time: number,
   phase: number,
-  frame: Pick<PoseFrame, "breath" | "blink">,
+  frame: Pick<PoseFrame, "breath" | "blink" | "expression">,
   style: IdleStyle,
 ) {
   const { breath, blink } = frame;
-  const [smile, brow, jaw] = expressionAt(motion, time, phase, breath, blink, style);
+  const [smile, brow, jaw] =
+    frame.expression ?? expressionAt(motion, time, phase, breath, blink, style);
   const p = ((motion === "idle" ? idleTime(time, phase) : time) * TAU) / IDLE_SECONDS;
   const pulse = (rate: number, offset: number) =>
     smooth01((Math.cos(rate * p + phase + offset) - 0.67) / 0.33);
@@ -209,6 +216,8 @@ export function sampleMotion(
   legLength = 0.84,
   style: IdleStyle = "relaxed",
   load?: ReturnType<typeof forwardLoad>,
+  part?: EnsemblePart,
+  heading = 0,
 ): PoseFrame {
   const idle = motion === "idle";
   const t = idle ? idleTime(time, seedPhase) : time;
@@ -221,13 +230,11 @@ export function sampleMotion(
   const [gazeYaw, gazePitch] = gazeAngles(t, seedPhase, idle);
 
   const idleBreath = idle ? breathCycle(t, 6 / IDLE_SECONDS, seedPhase * 0.37) : 0;
+  const cue = idle && part ? exchange(time, part, heading) : undefined;
   if (idle && style !== "relaxed") {
-    return danceIdle(t, seedPhase, legLength, style.hip, room, balance, {
-      breath: idleBreath,
-      blink,
-      gazeYaw,
-      gazePitch,
-    });
+    const face = { breath: idleBreath, blink, gazeYaw, gazePitch };
+    if (cue) return ensembleIdle(time, cue, seedPhase, legLength, style, room, balance, face);
+    return danceIdle(t, seedPhase, legLength, style.hip, room, balance, face);
   }
 
   const rot = new Map<string, Vec>();
@@ -273,6 +280,13 @@ export function sampleMotion(
       add(`${side}_elbow`, -0.08 + 0.045 * sign * sway, 0, 0);
       add(`${side}_hand`, 0.055 * drift, 0, -0.06 * sway);
     }
+    // A companion in a mixed row can return a glance without leaving the
+    // planted stance. Reduced motion never receives a part.
+    if (cue) {
+      add("spine_3", 0, 0.22 * cue.turn, 0);
+      add("neck", 0.36 * cue.pitch, 0.44 * cue.turn, 0);
+      add("head", 0.44 * cue.pitch + cue.nod, 0.5 * cue.turn, -0.07 * cue.turn);
+    }
     const scale = legLength / 0.84;
     return {
       rotations: rot,
@@ -284,8 +298,8 @@ export function sampleMotion(
       ],
       blink,
       breath,
-      gazeYaw: 0.74 * gazeYaw - 0.052 * drift,
-      gazePitch,
+      gazeYaw: 0.74 * gazeYaw - 0.052 * drift + (cue?.eyes ?? 0),
+      gazePitch: gazePitch + 0.2 * (cue?.pitch ?? 0),
     };
   }
 

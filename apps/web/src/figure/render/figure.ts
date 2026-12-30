@@ -3,6 +3,7 @@ import * as THREE from "three/webgpu";
 import { growBeard } from "../body/beard.ts";
 import { fitBlink, type Lashes } from "../body/brows.ts";
 import { Collider, type Grid } from "../body/collider.ts";
+import type { EnsemblePart } from "../body/ensemble.ts";
 import { random } from "../body/face.ts";
 import { type GroomedHair, prepareHair } from "../body/groom.ts";
 import { type BodyModel, clamp, FACIAL_STRIDE, inRegion } from "../body/model.ts";
@@ -426,6 +427,7 @@ export class Figure {
   private readonly standInvMats = new Map<number, THREE.Matrix4>();
   private readonly seedPhase: number;
   private idle: IdleStyle = "relaxed";
+  private part: EnsemblePart | undefined;
   private readonly jointIdx: Readonly<Record<string, number>>;
   private readonly pelvisSpring = createSpring();
   private pelvisPivot = new THREE.Vector3(0, 0.8, 0.08);
@@ -1300,7 +1302,16 @@ export class Figure {
 
     const motion = playback === "relaxedIdle" ? "idle" : playback;
     const style = playback === "relaxedIdle" ? "relaxed" : this.idle;
-    const frame = sampleMotion(motion, time, this.seedPhase, body.rig.legLength, style, this.load);
+    const frame = sampleMotion(
+      motion,
+      time,
+      this.seedPhase,
+      body.rig.legLength,
+      style,
+      this.load,
+      playback === "idle" ? this.part : undefined,
+      heading,
+    );
     const action = faceAt(motion, time, this.seedPhase, frame, style);
     this.drive.expression.value.set(...action.expression);
     this.drive.accents.value.set(...action.accents);
@@ -1560,7 +1571,19 @@ export class Figure {
   }
 
   /** Puts the figure in the row; its skin and hairs mark their pixels with numbers from `mark` on, and the next free one is returned. */
-  stand(x: number, mark: number): number {
+  stand(x: number, mark: number, part?: EnsemblePart): number {
+    // A row change can put the same rig in a different pose on the very
+    // next tick. Never carry the velocity of that cut into the solver.
+    const prior = this.part;
+    if (
+      this.activeMotion === "idle" &&
+      (prior?.index !== part?.index ||
+        prior?.dancer !== part?.dancer ||
+        prior?.previous !== part?.previous ||
+        prior?.next !== part?.next)
+    )
+      this.lastMotionTime = -1;
+    this.part = part;
     for (const group of [this.group, this.counted]) {
       group.position.x = x;
       group.updateMatrixWorld(true);

@@ -31,30 +31,33 @@ export function hipContact(
   model: BodyModel,
   rig: DynamicRigData,
   clearance: number,
+  side: "left" | "right" = "left",
 ): Vec | undefined {
   const { nodes } = model.cage;
   const { joints, settledCage: skin, floorY } = rig;
+  // Measure each side independently in the same outward-facing coordinates.
+  const sign = side === "left" ? 1 : -1;
   const joint = (name: string) => 3 * model.jointNames.indexOf(name);
   const y = joints[joint("hips") + 1]! - 0.044 * rig.legLength;
   let best = -Infinity;
   let site = -1;
   for (let i = 0; i < nodes.length; i++) {
     const v = 3 * nodes[i]!;
-    if (model.template[v]! < 0.06 || model.template[v + 2]! > 0) continue;
+    if (sign * model.template[v]! < 0.06 || model.template[v + 2]! > 0) continue;
     const k = 3 * (2 * nodes.length + i);
     const dy = skin[k + 1]! + floorY - y;
     if (Math.abs(dy) > 0.07) continue;
     // Keep the aim near the top of the thigh, even on a wider lower hip.
-    const score = HIP_NORMAL[0] * skin[k]! + HIP_NORMAL[2] * skin[k + 2]! - 12 * dy ** 2;
+    const score = HIP_NORMAL[0] * sign * skin[k]! + HIP_NORMAL[2] * skin[k + 2]! - 12 * dy ** 2;
     if (score > best) {
       best = score;
       site = i;
     }
   }
   if (site < 0) return undefined;
-  const w = joint("left_hand"),
-    a = joint("left_hand_index_1"),
-    b = joint("left_hand_pinky_1");
+  const w = joint(`${side}_hand`),
+    a = joint(`${side}_hand_index_1`),
+    b = joint(`${side}_hand_pinky_1`);
   const span = (d: number) => joints[a + d]! - joints[b + d]!;
   const reach = (d: number) => 0.5 * (joints[a + d]! + joints[b + d]!) - joints[w + d]!;
   const width = long(span(0), span(1), span(2));
@@ -68,16 +71,16 @@ export function hipContact(
   // When the upper arm needs room, slide across the palm towards the
   // outer curve before fitting pressure. This leaves the shoulder open.
   const lateral = 0.8 * width * clearance;
-  const x = skin[h]! + slide * ux + lateral * (uy * nz - uz * ny),
+  const x = sign * skin[h]! + slide * ux + lateral * (uy * nz - uz * ny),
     cy = skin[h + 1]! + slide * uy + lateral * (uz * nx - ux * nz),
     z = skin[h + 2]! + slide * uz + lateral * (ux * ny - uy * nx);
   // First touch occurs at the most prominent point under the rounded
   // pad. A plane through one sample misses the curvature at its heel.
   let touch = 0;
   for (let i = 0; i < nodes.length; i++) {
-    if (rig.palmRate[i]! <= 0) continue;
+    if (sign * rig.palmRate[i]! <= 0) continue;
     const k = 3 * (2 * nodes.length + i);
-    const dx = skin[k]! - x,
+    const dx = sign * skin[k]! - x,
       dy = skin[k + 1]! - cy,
       dz = skin[k + 2]! - z;
     const d2 = dx * dx + dy * dy + dz * dz;
@@ -95,5 +98,5 @@ export function hipContact(
   const k = 3 * site;
   const depth = long(skin[h]! - skin[k]!, skin[h + 1]! - skin[k + 1]!, skin[h + 2]! - skin[k + 2]!);
   const offset = touch - Math.min(0.225 * width, 0.145 * width + 0.11 * depth);
-  return [x + nx * offset, cy + floorY + ny * offset, z + nz * offset];
+  return [sign * (x + nx * offset), cy + floorY + ny * offset, z + nz * offset];
 }

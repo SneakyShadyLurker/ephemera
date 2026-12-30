@@ -352,12 +352,14 @@ Drag up or down to change the viewing angle. Scroll or pinch to zoom.
 Use Shift-drag, right-drag or two fingers to pan. **Front**, **Side**,
 **Back** and **Face** turn and frame the figures for you.
 
-Every figure starts in **Idle**. The 24-second loop combines breathing,
-shifts of weight and small changes of expression. Female figures dip
-forward for a shoulder shimmy, sway their hips and step around for an
-over-the-shoulder glance and a playful slap on the rear. With reduced
-motion on, everyone stays in a relaxed stance. You can still turn the
-figures with their feet on the rug.
+Every figure starts in **Idle**. A single figure moves in a 24-second
+loop. Female figures dip forward for a shoulder shimmy, sway their hips
+and step around for an over-the-shoulder glance and a playful slap on
+the rear. With several people in view, the group follows a 48-second
+routine. Neighbours trade looks and smiles. The dancers take turns
+leading, each with her own rhythm. Showing one person alone brings back
+the solo loop. With reduced motion on, everyone stays in a relaxed
+stance. You can still turn the figures with their feet on the rug.
 Choose **Turn**, **Walk**, or **Bend**
 to change the movement. **Path tracing** starts on and adds indirect light
 while the figure moves. Switch it off to reduce GPU load.

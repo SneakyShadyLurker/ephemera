@@ -812,21 +812,23 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     expect(Math.min(...sway)).toBeLessThan(-0.002);
     expect(Math.min(...opening)).toBeGreaterThan(0.005);
     expect(Math.max(...opening) - Math.min(...opening)).toBeGreaterThan(0.002);
-    const { surface, deep, opposite, released, contactFrames } = measureIdleStrike(
-      live,
-      idle,
-      12,
-      30,
-      75,
-    );
-    // Release within a quarter second of contact.
-    expect(contactFrames).toBeLessThanOrEqual(7);
-    expect(surface).toBeGreaterThan(0.003);
-    expect(surface).toBeLessThan(0.016);
-    expect(deep).toBeGreaterThan(0.001);
-    expect(deep).toBeLessThan(surface);
-    expect(opposite).toBeLessThan(0.0002);
-    expect(released).toBeLessThan(0.00025);
+    // The answering dancer strikes with the other palm. Check actual
+    // compression and release against the same turn with no hand pressure.
+    const reply = { index: 1, dancer: 1, previous: 0, next: undefined };
+    const duet = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style, load, reply);
+    for (const { surface, deep, opposite, released, contactFrames } of [
+      measureIdleStrike(live, idle, 12, 30, 75),
+      measureIdleStrike(live, duet, 13, 30, 60, "right", 14.88),
+    ]) {
+      // Release within a quarter second of contact.
+      expect(contactFrames).toBeLessThanOrEqual(7);
+      expect(surface).toBeGreaterThan(0.003);
+      expect(surface).toBeLessThan(0.016);
+      expect(deep).toBeGreaterThan(0.001);
+      expect(deep).toBeLessThan(surface);
+      expect(opposite).toBeLessThan(0.0002);
+      expect(released).toBeLessThan(0.00025);
+    }
   }, 30_000);
 
   function measureIdleStrike(
@@ -835,8 +837,11 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     start: number,
     hz: number,
     frames: number,
+    hand: "left" | "right" = "left",
+    releaseAt = 14.4,
   ) {
     const { model, rig } = live;
+    const side = hand === "left" ? 1 : -1;
     const n = live.colored.baseNodes;
     // Keep the entire turn and all other contacts identical. With no
     // pressure from the hand, the difference should vanish on release.
@@ -865,7 +870,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       const m = invertRigidMat4(pose.boneMatrices, hips);
       let pressure = 0;
       for (const i of sites) {
-        const left = model.template[3 * model.cage.nodes[i]!]! > 0;
+        const sameSide = side * model.template[3 * model.cage.nodes[i]!]! > 0;
         for (const layer of [1, 2]) {
           const j = 3 * (layer * n + i);
           const x = live.x[j]! - control.x[j]!,
@@ -873,9 +878,10 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
             z = live.x[j + 2]! - control.x[j + 2]!;
           // Project inwards from the rear flank in the rotating pelvis frame.
           const inward =
-            -0.8 * (m[0]! * x + m[4]! * y + m[8]! * z) + 0.6 * (m[2]! * x + m[6]! * y + m[10]! * z);
-          if (!left) opposite = Math.max(opposite, Math.hypot(x, y, z));
-          else if (t >= 14.4) released = Math.max(released, Math.hypot(x, y, z));
+            -0.8 * side * (m[0]! * x + m[4]! * y + m[8]! * z) +
+            0.6 * (m[2]! * x + m[6]! * y + m[10]! * z);
+          if (!sameSide) opposite = Math.max(opposite, Math.hypot(x, y, z));
+          else if (t >= releaseAt) released = Math.max(released, Math.hypot(x, y, z));
           else if (layer === 2) pressure = Math.max(pressure, inward);
           else deep = Math.max(deep, inward);
         }
@@ -1101,15 +1107,36 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     const dyn = new DynamicTissueCpu(model, rig);
     const load = forwardLoad(model, rig, spec.weight);
     const style = idleStyle(spec, model, rig, load);
-    const pose = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style, load);
-    // The wider arm path must still make contact with the rear hip.
-    expect(measureIdleStrike(dyn, pose, 12.875, 48, 12).surface).toBeGreaterThan(0.001);
-    for (const start of [4.25, 12.125, 14.25, 14.55, 19]) {
-      dyn.rebase(pose(start));
-      for (let i = 1; i <= 12; i++) {
-        dyn.step(pose(start + i / 48), 1 / 48);
-        expect(dyn.volumeStats().minJ).toBeGreaterThan(0);
+    const checkFolds = (pose: (t: number) => PoseFrame, starts: readonly number[]) => {
+      for (const start of starts) {
+        dyn.rebase(pose(start));
+        for (let i = 1; i <= 12; i++) {
+          dyn.step(pose(start + i / 48), 1 / 48);
+          expect(dyn.volumeStats().minJ).toBeGreaterThan(0);
+        }
       }
+    };
+    const solo = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style, load);
+    // The wider arm path must still make contact with the rear hip.
+    expect(measureIdleStrike(dyn, solo, 12.875, 48, 12).surface).toBeGreaterThan(0.001);
+    checkFolds(solo, [4.25, 12.125, 14.25, 14.55, 19]);
+    // On the return step a full counter-turn used to pinch the lower
+    // ribs as the right hand came free. Exercise both sides under load.
+    for (const [index, hand, dip, strike] of [
+      [0, "left", 6.42, 36.87],
+      [1, "right", 29.89, 13.54],
+    ] as const) {
+      const part = {
+        index,
+        dancer: index,
+        previous: index ? 0 : undefined,
+        next: index ? undefined : 0,
+      };
+      const duet = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style, load, part);
+      const release = strike + 1.22;
+      const contact = measureIdleStrike(dyn, duet, strike - 0.125, 48, 12, hand, release);
+      expect(contact.surface).toBeGreaterThan(0.001);
+      checkFolds(duet, [dip - 0.125, release]);
     }
   });
 

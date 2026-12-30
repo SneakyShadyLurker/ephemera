@@ -681,16 +681,26 @@ frame before subdivision.
   The selected animation keeps playing.
   An instant preset change carries the standing load into the new orientation
   without adding an impact.
-- **Idle.** Pose, breathing, gaze, blinks, expression and wind repeat every
-  24 seconds. The clock keeps running so tissue and hair keep their velocities.
-  A small timing offset staggers people in a row. Female figures face front
-  for most of the dance (`body/idle.ts`). They bend at the hips, shimmy through
-  the ribs and shoulders, rise into a hip sway and step around for a glance
-  over the shoulder and a quick palm strike. The hand opens beside the face
-  on the return. Chest width and forward load limit the bend, twist and reach.
-  The solver fits each step to the legs and soles. Only the lifted foot turns,
-  with the heel rising first and the toes flexing through the step. With
-  reduced motion on, everyone shifts weight between planted feet.
+- **Idle.** A single figure follows a 24-second loop (`body/idle.ts`).
+  Female figures face front for most of the dance. They bend at the hips,
+  shimmy through the ribs and shoulders, rise into a hip sway and step
+  around for a glance over the shoulder and a quick palm strike.
+  The hand opens beside the face on the return.
+  With two or more people in view, a separate 48-second loop
+  (`body/ensemble.ts`) pairs glances, invitations and replies across the
+  row. The dancers take turns leading. One steps out for a deep dip while
+  another frames her face. They turn in opposite directions and reach
+  with opposite hands, each fitted to that side of the settled hip.
+  Companions can return a look without stepping. As the player turns
+  the figures in place, the glance stays directed along the row and
+  the inviting hand changes sides through profile. Changing the visible row
+  refits the parts and resets motion history only where the pose changes.
+  The clock runs through each loop so tissue and hair keep their velocities.
+  Chest width and forward load limit the bend, twist and reach. The group
+  routine also allows room for the thighs and abdomen in the fold.
+  The solver fits each step to the legs and soles. Only the lifted foot
+  turns, with the heel rising first and the toes flexing through the step.
+  With reduced motion on, everyone shifts weight between planted feet.
 - **Walk.** Each foot supports the body for 60% of a stride. Both feet
   briefly carry weight as the leading heel lands and the trailing foot
   rolls onto its toes. The solver uses the fitted soles and leg lengths
@@ -819,7 +829,8 @@ frame before subdivision.
   space between the elbows, the arms swing outward before the hands
   reach forward and stay wide on the return. Idle and Walk also shift
   the swing back as width and forward load increase. Full-body framing
-  leaves room for turns and for the hands during a squat or solo Idle dance.
+  leaves room for turns and for the hands during a squat or Idle dance.
+  In a group, Face allows for the drop and forward travel of each dip.
   Camera clearance follows the fitted volume with the ribs.
   After smoothing, the lower breast stays supported by the ribs and
   the two sides of the gluteal cleft stay on their sides of the pelvis.

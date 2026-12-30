@@ -64,6 +64,7 @@ export interface PoseFrame {
   readonly feet?: readonly [Footprint, Footprint];
   /** Reach the fitted rear hip. Lift clear of the surface before and after the strike. */
   readonly hipHold?: {
+    readonly side?: "left" | "right";
     readonly point: Vec;
     readonly weight: number;
     readonly press: number;
@@ -78,6 +79,8 @@ export interface PoseFrame {
   /** Subtle gaze yaw/pitch (radians) added onto `left_eye` and `right_eye`. */
   readonly gazeYaw: number;
   readonly gazePitch: number;
+  /** Smile, brow and jaw accents timed to a gesture. */
+  readonly expression?: Vec;
 }
 
 interface Footprint {
@@ -797,29 +800,34 @@ export class Poser {
     worldT: Vec[],
   ): void {
     const hips = this.jointMap.get("hips")!;
-    const shoulder = this.jointMap.get("left_shoulder")!;
-    const arm = this.jointMap.get("left_arm")!;
-    const elbow = this.jointMap.get("left_elbow")!;
-    const hand = this.jointMap.get("left_hand")!;
-    const a = this.at(J, "left_arm"),
-      b = this.at(J, "left_elbow"),
-      c = this.at(J, "left_hand");
+    const side = hold.side ?? "left";
+    const sign = side === "left" ? 1 : -1;
+    const reflect = ([x, y, z]: Vec): Vec => [sign * x, y, z];
+    const shoulder = this.jointMap.get(`${side}_shoulder`)!;
+    const arm = this.jointMap.get(`${side}_arm`)!;
+    const elbow = this.jointMap.get(`${side}_elbow`)!;
+    const hand = this.jointMap.get(`${side}_hand`)!;
+    const a = this.at(J, `${side}_arm`),
+      b = this.at(J, `${side}_elbow`),
+      c = this.at(J, `${side}_hand`);
     const upper = sub(b, a),
       lower = sub(c, b);
-    const index = this.at(J, "left_hand_index_1"),
-      pinky = this.at(J, "left_hand_pinky_1");
+    const index = this.at(J, `${side}_hand_index_1`),
+      pinky = this.at(J, `${side}_hand_pinky_1`);
     const palm = sub(offset(index, sub(pinky, index), 0.5), c);
     const across = sub(index, pinky);
-    const palmQ = aim(IDENTITY_Q, palm, HIP_FINGERS);
-    const inward = cross(palm, across);
-    const [nx, ny, nz] = HIP_NORMAL;
+    const palmQ = aim(IDENTITY_Q, palm, reflect(HIP_FINGERS));
+    // The knuckles wind the other way on the opposite hand.
+    const inward = side === "left" ? cross(palm, across) : cross(across, palm);
+    const normal = reflect(HIP_NORMAL);
+    const [nx, ny, nz] = normal;
     const flat = aim(palmQ, inward, [-nx, -ny, -nz]);
     // Let the wrist trail the backswing. At impact the whole pad
     // lands tangent to the cheek.
     const aligned = quatMul(quatAxisAngle([1, 0, 0], 0.37 * hold.lift), flat);
     const width = long(...across);
-    const centre = offset(hold.point, HIP_NORMAL, (1 - hold.press) * 0.53 * width);
-    const raised = offset(centre, [2.41, 0.68, -1.12], hold.lift * width);
+    const centre = offset(hold.point, normal, (1 - hold.press) * 0.53 * width);
+    const raised = offset(centre, [sign * 2.41, 0.68, -1.12], hold.lift * width);
     const wrist = offset(raised, quatRotate(aligned, palm), -PALM.centre);
     const aimAt = offset(worldT[hips]!, quatRotate(worldQ[hips]!, wrist), 1);
     const start = offset(worldT[shoulder]!, quatRotate(worldQ[shoulder]!, a), 1);
@@ -837,7 +845,7 @@ export class Poser {
             target,
             (armLength - soft * Math.exp((armLength - distance) / soft - 1)) / distance,
           );
-    const pole = quatRotate(worldQ[shoulder]!, [1, 0, 0.14]);
+    const pole = quatRotate(worldQ[shoulder]!, [sign, 0, 0.14]);
     const toElbow = hinge(span, pole, long(...upper), long(...lower));
     const q = aim(quatMul(worldQ[shoulder]!, local[arm]!), upper, toElbow);
     const s = aim(quatMul(q, local[elbow]!), lower, sub(span, toElbow));
@@ -850,7 +858,7 @@ export class Poser {
     reach(hand, s, quatMul(worldQ[hips]!, aligned));
     // In the scan the thumb opposes the palm. Abduct it into the open
     // hand instead of driving it through the body as the others uncurl.
-    const thumb = sub(this.at(J, "left_hand_thumb_4"), this.at(J, "left_hand_thumb_1"));
+    const thumb = sub(this.at(J, `${side}_hand_thumb_4`), this.at(J, `${side}_hand_thumb_1`));
     const scale = long(...inward);
     const open = offset(
       thumb,
@@ -861,7 +869,7 @@ export class Poser {
     for (const finger of Object.keys(CURL)) {
       const straighten = finger === "thumb" ? 1 : 0.69 + 0.22 * hold.press - 0.63 * hold.lift;
       for (let k = 1; k <= 3; k++) {
-        const j = this.jointMap.get(`left_hand_${finger}_${k}`)!;
+        const j = this.jointMap.get(`${side}_hand_${finger}_${k}`)!;
         const target = finger === "thumb" && k === 1 ? thumbQ : IDENTITY_Q;
         local[j] = blendRotation(local[j]!, target, straighten * hold.weight);
       }
@@ -989,9 +997,11 @@ export class Poser {
     // 1. Forward kinematics over all 64 control joints in world rigid-transform form `(q_w, t_w)`.
     const worldQ: Quat[] = new Array<Quat>(count);
     const worldT: Vec[] = new Array<Vec>(count);
+    const hold = frame?.hipHold;
+    const reachingArm = hold?.side === "right" ? "right_arm" : "left_arm";
     for (let j = 0; j < count; j++) {
-      if (frame?.hipHold && jointNames[j] === "left_arm") {
-        this.reachHip(J, baseQuats, localQ, deltaAngle, frame.hipHold, worldQ, worldT);
+      if (hold && jointNames[j] === reachingArm) {
+        this.reachHip(J, baseQuats, localQ, deltaAngle, hold, worldQ, worldT);
       }
       const q = localQ[j]!;
       const jx = J[3 * j]!;
