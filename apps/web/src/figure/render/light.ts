@@ -1,9 +1,12 @@
 import * as THREE from "three/webgpu";
+import { shade } from "./daylight.ts";
 import { type N, tsl } from "./nodes.ts";
-import { SUNLIGHT, type Transmission } from "./sunlight.ts";
+import type { RayScene } from "./rays.ts";
+import type { Transmission } from "./sunlight.ts";
 
 const {
   asin,
+  cameraWorldMatrix,
   cos,
   diffuseContribution,
   exp,
@@ -12,7 +15,9 @@ const {
   max,
   normalView,
   positionViewDirection,
+  positionWorld,
   property,
+  roughness,
   smoothstep,
   sqrt,
   vec3,
@@ -32,6 +37,7 @@ interface Lit {
 interface Builder {
   context: {
     radiance: N;
+    irradiance: N;
     reflectedLight: { directDiffuse: N; directSpecular: N; indirectDiffuse: N };
   };
 }
@@ -43,6 +49,7 @@ const Physical = THREE.PhysicalLightingModel as unknown as new (
   clearcoat: boolean;
   clearcoatRadiance: N;
   direct(data: Lit, builder: Builder): void;
+  indirect(builder: Builder): void;
   indirectDiffuse(builder: Builder): void;
   indirectSpecular(builder: Builder): void;
   finish(builder: Builder): void;
@@ -53,6 +60,9 @@ export class StudioLighting extends Physical {
   private readonly tint: N | null;
   private readonly spread: N;
   private readonly cavity: N;
+  private people: RayScene | undefined;
+  /** Whether the people hide some of the window from here that is worth asking about. */
+  protected readonly hidden: boolean = true;
 
   /** `tint` is the root of the surface's colour, for skin alone: its light scatters by `spread`. */
   constructor(
@@ -69,15 +79,22 @@ export class StudioLighting extends Physical {
   }
 
   override direct(data: Lit, builder: Builder): void {
+    this.people = data.lightNode?.light?.userData.people as RayScene | undefined;
     const transmission = data.lightNode?.light?.userData.transmission as Transmission | undefined;
-    if (!transmission || this.tint === null) {
-      super.direct(data, builder);
-      return;
-    }
     const facing = normalView.dot(data.lightDirection).toVar();
     const lit = facing.greaterThan(0);
+    if (!transmission || this.tint === null) {
+      // What faces away from the sun needs no look at its shadows.
+      const received = vec3(0).toVar();
+      If(lit, () => {
+        received.assign(data.lightColor);
+      });
+      super.direct({ ...data, lightColor: received }, builder);
+      return;
+    }
     const transmits = this.spread.greaterThan(0.25).and(facing.lessThan(0));
-    // Reading lightColor runs the shadow filter and measures the light path through thin tissue.
+    // Reading lightColor runs the shadow filter. From behind it measures the light path
+    // through thin tissue instead, and answers only whether the room lets the sun in.
     const received = vec3(0).toVar();
     transmission.transmissionOnly.assign(lit.equal(false));
     If(lit.or(transmits), () => {
@@ -94,12 +111,31 @@ export class StudioLighting extends Physical {
         .mul(smoothstep(0.25, 0.55, this.spread))
         .mul(0.38 / Math.PI);
       data.reflectedLight.directDiffuse.addAssign(
-        diffuseContribution
-          .mul(vec3(...SUNLIGHT))
-          .mul(transmitted)
-          .mul(weight),
+        diffuseContribution.mul(received).mul(transmitted).mul(weight),
       );
     });
+  }
+
+  /** The picture of the room knows nothing of the people in it. Take away what they hide of the window. */
+  override indirect(builder: Builder): void {
+    const { people } = this;
+    if (people && this.hidden) {
+      const n = normalView.transformDirection(cameraWorldMatrix).toVar();
+      const from = positionWorld.add(n.mul(0.012)).toVar();
+      const window = shade((towards, half) => people.open(from, n, towards, half));
+      window.irradiance(builder.context.irradiance, n);
+      const r = positionViewDirection
+        .negate()
+        .reflect(normalView)
+        .transformDirection(cameraWorldMatrix)
+        .toVar();
+      const { radiance } = builder.context;
+      const before = radiance.toVar();
+      window.radiance(radiance, r, roughness);
+      if (this.clearcoat)
+        this.clearcoatRadiance.assign(this.clearcoatRadiance.sub(before.sub(radiance)).max(0));
+    }
+    super.indirect(builder);
   }
 
   override indirectSpecular(builder: Builder): void {
@@ -118,6 +154,15 @@ export class StudioLighting extends Physical {
     }
     scattered.assign(vec4(directDiffuse.add(indirectDiffuse).div(this.tint.max(0.02)), 1));
     pigment.assign(vec4(this.tint, this.spread));
+  }
+}
+
+/** Light on the room, where the people hide too little of the window to be worth asking. */
+export class RoomLighting extends StudioLighting {
+  protected override readonly hidden = false;
+
+  constructor() {
+    super(null, false);
   }
 }
 
@@ -195,41 +240,12 @@ export class HairLighting extends StudioLighting {
     );
   }
 
+  protected override readonly hidden = false;
+
   override indirectSpecular(): void {}
 
   override indirectDiffuse(builder: Builder): void {
     super.indirectDiffuse(builder);
     builder.context.reflectedLight.indirectDiffuse.mulAssign(this.shade);
   }
-}
-
-type Vec = [number, number, number];
-
-/** Diffuse return from the plaster above and warm textiles below. No direct lobes. */
-export function sky(_x: number, y: number, _z: number): Vec {
-  const t = 0.5 + 0.5 * y;
-  return [0.14 + 0.095 * t, 0.096 + 0.146 * t, 0.074 + 0.19 * t];
-}
-
-/** Integrate the reflected light reaching an unobstructed floor. */
-export function skyTexture(w = 256, h = 128): { map: THREE.DataTexture; floor: number } {
-  let floor = 0;
-  const data = new Float32Array(4 * w * h);
-  for (let j = 0; j < h; j++) {
-    const theta = ((j + 0.5) / h - 0.5) * Math.PI;
-    const y = Math.sin(theta);
-    const colour = sky(0, y, 0);
-    const solidAngle = (2 * Math.PI ** 2 * Math.cos(theta)) / h;
-    floor += colour[1] * Math.max(0, y) * solidAngle;
-    const pixel = [...colour, 1];
-    for (let i = 0; i < w; i++) {
-      data.set(pixel, 4 * (j * w + i));
-    }
-  }
-  const map = new THREE.DataTexture(data, w, h, THREE.RGBAFormat, THREE.FloatType);
-  map.mapping = THREE.EquirectangularReflectionMapping;
-  map.magFilter = THREE.LinearFilter;
-  map.minFilter = THREE.LinearFilter;
-  map.needsUpdate = true;
-  return { map, floor };
 }

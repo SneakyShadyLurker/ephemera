@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sky, skyTexture } from "./light.ts";
+import { sky, skyTexture } from "./daylight.ts";
 import { spread } from "./samples.ts";
 
 /** Every way to cut the unit square into `count` equal boxes, a power of two to a side. */
@@ -32,7 +32,7 @@ describe("subpixel and lighting samples", () => {
   it("measure the same light on an open floor as the environment map", () => {
     const { map, floor } = skyTexture();
     // Independent cosine-weighted directions over the upper hemisphere.
-    const count = 128;
+    const count = 4096;
     let measured = 0;
     for (let i = 0; i < count; i++) {
       const [u, v] = spread(i, 1);

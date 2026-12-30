@@ -63,6 +63,7 @@ type Method =
   | "toUint"
   | "toVar"
   | "transformDirection"
+  | "reflect"
   | "cross";
 export type N = { readonly [K in Member]: N } & {
   readonly [K in Method]: (...args: readonly unknown[]) => N;
@@ -75,6 +76,7 @@ type Function =
   | "Break"
   | "Loop"
   | "abs"
+  | "acos"
   | "agxToneMapping"
   | "asin"
   | "atan"
@@ -148,6 +150,7 @@ type Value =
   | "positionView"
   | "positionViewDirection"
   | "positionWorld"
+  | "roughness"
   | "screenCoordinate"
   | "screenSize"
   | "screenUV"

@@ -54,6 +54,7 @@ import {
   hairMeshes,
   scalpMeshes,
 } from "./strands.ts";
+import { CASTERS } from "./sunlight.ts";
 import { personal, Surface, type Weave } from "./surface.ts";
 import {
   type AttachedKind,
@@ -67,9 +68,6 @@ import {
 } from "./visible.ts";
 
 const { storage, uniform, vertexIndex } = tsl;
-
-/** What casts shadows stands on a layer of its own. */
-export const CASTERS = 1;
 
 const vector = (rgb: readonly [number, number, number]) => new THREE.Vector3(...rgb);
 

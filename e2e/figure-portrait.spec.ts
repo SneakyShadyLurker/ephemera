@@ -359,6 +359,13 @@ test("cancel, blank image and changed portrait leave the card's figure intact", 
   page.on("request", (req) => {
     if (req.url().includes("/assets/parts-")) parts.push(req.url());
   });
+  // A blank picture takes the worker no time. Keep its first job from it until that is cancelled.
+  await page.addInitScript(() => {
+    const { postMessage } = Worker.prototype;
+    Worker.prototype.postMessage = () => {
+      Worker.prototype.postMessage = postMessage;
+    };
+  });
   await openFigure(page, id);
   const start = page.getByRole("button", { name: "Reconstruct face" });
   await expect(start).toBeEnabled({ timeout: 35_000 });

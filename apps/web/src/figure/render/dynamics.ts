@@ -1707,7 +1707,9 @@ export class GpuDynamics {
                 Loop({ start: s, end: en, type: "uint", condition: "<" }, ({ i }: { i: N }) => {
                   const { active, J0, g } = evalTet(vTetIdxRO.element(i), v);
                   if (liveMode && first) {
-                    If(active.and(J0.lessThan(0)), () => stepLimit.assign(MAX_ELASTIC_STEP));
+                    If(active.and(J0.lessThan(0)), () => {
+                      stepLimit.assign(MAX_ELASTIC_STEP);
+                    });
                   }
                   const norm2 = dot(g, g).toVar();
                   If(active.and(norm2.greaterThan(1e-18)), () => {

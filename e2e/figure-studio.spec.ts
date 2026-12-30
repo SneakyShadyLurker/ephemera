@@ -297,6 +297,11 @@ test("no large shader is left for a frame to compile", async ({ page, request })
   page.on("response", (response) => {
     if (response.url().includes(".gnm")) sent.push(response.headers()["content-encoding"]);
   });
+  // The renderer and the graphics driver report what they could not make sense of here.
+  const complaints: string[] = [];
+  page.on("console", (message) => {
+    if (["warning", "error"].includes(message.type())) complaints.push(message.text());
+  });
   // A driver compiles what is asked for the plain way one after another, and takes seconds to.
   await page.addInitScript(() => {
     const { createShaderModule } = GPUDevice.prototype;
@@ -306,18 +311,22 @@ test("no large shader is left for a frame to compile", async ({ page, request })
       code.set(made, description.code);
       return made;
     };
-    const ahead = new Set<string>();
+    // Each device compiles for itself: what an earlier studio had ready is no help to the next.
+    const ahead = new WeakMap<GPUDevice, Set<string>>();
     const late: string[] = [];
     Reflect.set(window, "lateShaders", late);
     const note = (
+      device: GPUDevice,
       kind: "early" | "late",
       stages: (GPUProgrammableStage | undefined)[],
       state = "",
     ) => {
       const text = stages.map((stage) => (stage && code.get(stage.module)) ?? "");
       const key = text.join("\n") + state;
-      if (kind === "early") ahead.add(key);
-      else if (!ahead.has(key) && Math.max(...text.map(({ length }) => length)) > 10_000) {
+      const ready = ahead.get(device) ?? new Set();
+      ahead.set(device, ready);
+      if (kind === "early") ready.add(key);
+      else if (!ready.has(key) && Math.max(...text.map(({ length }) => length)) > 10_000) {
         late.push(text.at(-1)?.slice(0, 200) ?? "");
       }
     };
@@ -326,22 +335,22 @@ test("no large shader is left for a frame to compile", async ({ page, request })
     const { prototype } = GPUDevice;
     const plain = prototype.createRenderPipeline;
     prototype.createRenderPipeline = function (d) {
-      note("late", [d.vertex, d.fragment], stateOf(d));
+      note(this, "late", [d.vertex, d.fragment], stateOf(d));
       return plain.call(this, d);
     };
     const beside = prototype.createRenderPipelineAsync;
     prototype.createRenderPipelineAsync = function (d) {
-      note("early", [d.vertex, d.fragment], stateOf(d));
+      note(this, "early", [d.vertex, d.fragment], stateOf(d));
       return beside.call(this, d);
     };
     const compute = prototype.createComputePipeline;
     prototype.createComputePipeline = function (d) {
-      note("late", [d.compute]);
+      note(this, "late", [d.compute]);
       return compute.call(this, d);
     };
     const computeBeside = prototype.createComputePipelineAsync;
     prototype.createComputePipelineAsync = function (d) {
-      note("early", [d.compute]);
+      note(this, "early", [d.compute]);
       return computeBeside.call(this, d);
     };
   });
@@ -365,6 +374,15 @@ test("no large shader is left for a frame to compile", async ({ page, request })
     };
   });
   expect(early).toEqual({ scans: 11, early: 0 });
+
+  // The tab keeps the calculated body, and the next studio still has every shader to make.
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(plate(page)).toHaveCount(0);
+  await page.goBack();
+  await expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+  await drawFrames(page);
+  expect(await page.evaluate(() => Reflect.get(window, "lateShaders") as string[])).toEqual([]);
+  expect(complaints).toEqual([]);
 });
 
 test("a group stands side by side, and one of them alone", async ({ page, request }) => {

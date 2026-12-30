@@ -1,10 +1,11 @@
 import * as THREE from "three/webgpu";
 import { BROW, type Lashes, type Lid, UPPER_LASH } from "../body/brows.ts";
 import { type BodyModel, clamp, inRegion, smooth } from "../body/model.ts";
+import { SUN } from "./daylight.ts";
 import { StudioLighting } from "./light.ts";
 import { motionOutput, type N, tsl, type Uniform } from "./nodes.ts";
 import { triangles } from "./subdivide.ts";
-import { reflection, SUN } from "./sunlight.ts";
+import { reflection } from "./sunlight.ts";
 import { mountedMotion } from "./visible.ts";
 
 const {

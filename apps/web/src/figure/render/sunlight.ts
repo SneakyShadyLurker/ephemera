@@ -1,7 +1,10 @@
 import * as THREE from "three/webgpu";
+import { SUN, SUNLIGHT } from "./daylight.ts";
 import { type N, tsl } from "./nodes.ts";
 
 const {
+  cameraWorldMatrix,
+  Fn,
   float,
   If,
   interleavedGradientNoise,
@@ -11,79 +14,276 @@ const {
   smoothstep,
   texture,
   textureLoad,
+  uniform,
+  vec2,
   vec3,
+  vec4,
   vogelDiskSample,
 } = tsl;
 
-/** Room coordinates turn with the architecture. Light stays fixed as the camera moves. */
-export const ROOM_YAW = 0.21;
-export const SUN = new THREE.Vector3(-1, 0.51, 0.48)
-  .normalize()
-  .applyAxisAngle(new THREE.Vector3(0, 1, 0), ROOM_YAW);
-export const SUNLIGHT = [4.8, 4.12, 3.36] as const;
+/** The axes of the picture the sun sees: to its right and up. */
+const RIGHT = new THREE.Vector3(0, 1, 0).cross(SUN).normalize();
+const UP = SUN.clone().cross(RIGHT);
 const PENUMBRA = 0.024;
+/** Metres around a point that are searched for what blocks its light. */
+const SEARCH = 0.018;
+/** The least blur in metres on hair and furniture. A few thick strands stand in for all in the
+ * sun's view, and would show one by one on their neighbours. */
+const LOOSEST = 0.0028;
+/** What the map of the people may hold at most, shared out over however many stand there. */
+const TEXELS = 7_000_000;
+const LONGEST = 4096;
+
+/** What casts shadows stands on layers of its own: the people, who move, and the room, which never does. */
+export const CASTERS = 1;
+export const SET = 3;
 
 export interface Transmission {
   thickness: N;
   transmissionOnly: N;
 }
 
-/** One orthographic projection for the windows, furniture, figures and floor. */
-export function sunlight(sample: N, span: N, casters: number): THREE.DirectionalLight {
-  const light = new THREE.DirectionalLight();
-  light.color.setRGB(...SUNLIGHT);
-  light.castShadow = true;
-  const { shadow } = light;
-  const size = 2560;
-  shadow.autoUpdate = false;
-  shadow.mapSize.set(size, size);
-  shadow.camera.layers.set(casters);
-  shadow.bias = -0.00009;
-  shadow.normalBias = 0.0016;
-  const thickness = property("float");
-  // Only the skin shader sets this flag. For other receivers the WGSL local defaults to false.
-  const transmissionOnly = property("bool");
-  light.userData.transmission = { thickness, transmissionOnly } satisfies Transmission;
-  shadow.filterNode = (input) => {
-    const { depthTexture } = input;
-    const at = input.shadowCoord as unknown as N;
-    const gap = (p: N) => {
-      const depth = textureLoad(depthTexture, ivec2(p.mul(size).clamp(0, size - 1)));
-      return at.z.sub(depth).mul(span).mul(2).toVar();
+/** Where a person may cast a shadow from, through every clip and turn. */
+export interface Stage {
+  x: number;
+  radius: number;
+  top: number;
+}
+
+/**
+ * The stage of someone `height` metres tall at `x`, who needs `half` in the row.
+ * In a squat the fingertips reach up to 0.465 of the height from the feet; the
+ * margin holds the skin around them, soft tissue in motion and the filter.
+ * Raised hands and full hair fit below the top.
+ */
+export const stageOf = (x: number, half: number, height: number): Stage => ({
+  x,
+  radius: Math.max(half, 0.465 * height) + 0.05,
+  top: 1.28 * height,
+});
+
+/** The way a smooth surface faces, in the camera's space. Left at zero where a material names none. */
+export const facet = property("vec3", "sunFacet");
+
+/** The rectangle of the sun's view that holds these people, in metres from the room's origin. */
+export function framed(people: readonly Stage[]) {
+  const box = { left: Infinity, right: -Infinity, bottom: Infinity, top: -Infinity };
+  // How far a flat disc of radius one reaches up the sun's view.
+  const tilt = Math.hypot(UP.x, UP.z);
+  for (const { x, radius, top } of people) {
+    box.left = Math.min(box.left, x * RIGHT.x - radius);
+    box.right = Math.max(box.right, x * RIGHT.x + radius);
+    box.bottom = Math.min(box.bottom, x * UP.x - radius * tilt);
+    box.top = Math.max(box.top, x * UP.x + top * UP.y + radius * tilt);
+  }
+  const width = box.right - box.left;
+  const height = box.top - box.bottom;
+  const texel = Math.max(Math.sqrt((width * height) / TEXELS), Math.max(width, height) / LONGEST);
+  return { ...box, texel, columns: Math.ceil(width / texel), rows: Math.ceil(height / texel) };
+}
+
+/** One of the sun's two pictures of the scene, and what a shader needs to measure in it. */
+class View {
+  readonly light = new THREE.DirectionalLight();
+  /** Metres across, up and deep. */
+  private readonly extent = uniform(new THREE.Vector3(1, 1, 1));
+  private readonly size = uniform(new THREE.Vector2(1, 1));
+
+  constructor(layer: number, normalBias: number) {
+    this.light.castShadow = true;
+    const { shadow } = this.light;
+    shadow.autoUpdate = false;
+    shadow.camera.layers.set(layer);
+    shadow.normalBias = normalBias;
+  }
+
+  /** Looks along the sunlight at `centre`, from `before` metres in front of it to `behind` past it. */
+  aim(
+    centre: THREE.Vector3,
+    [width, height]: readonly [number, number],
+    [columns, rows]: readonly [number, number],
+    [before, behind]: readonly [number, number],
+  ): void {
+    const { light, extent, size } = this;
+    light.target.position.copy(centre);
+    light.position.copy(centre).addScaledVector(SUN, before);
+    for (const object of [light, light.target]) object.updateMatrixWorld();
+    const { camera, mapSize } = light.shadow;
+    camera.left = -width / 2;
+    camera.right = width / 2;
+    camera.bottom = -height / 2;
+    camera.top = height / 2;
+    camera.near = 0;
+    camera.far = before + behind;
+    camera.updateProjectionMatrix();
+    mapSize.set(columns, rows);
+    size.value.copy(mapSize);
+    extent.value.set(width, height, camera.far);
+    light.shadow.needsUpdate = true;
+  }
+
+  /**
+   * How much of the sun a point sees (PCSS for parallel light). The nearest
+   * blockers set how soft the edge is. `measure` hears how deep the point lies
+   * behind the first surface, and may answer that this is all it wants.
+   */
+  visibility(sample: N, measure?: (depth: N) => N): void {
+    const { extent, size } = this;
+    this.light.shadow.filterNode = (input) => {
+      const { depthTexture } = input;
+      const at = input.shadowCoord as unknown as N;
+      const gap = (p: N) =>
+        at.z
+          .sub(textureLoad(depthTexture, ivec2(p.mul(size).clamp(vec2(0), size.sub(1)))))
+          .mul(extent.z)
+          .toVar();
+      const seen = float(1).toVar();
+      const inside = at.xy.sub(0.5).abs();
+      If(inside.x.max(inside.y).lessThan(0.5).and(at.z.lessThan(1)), () => {
+        const centre = gap(at.xy);
+        const enough = measure?.(centre);
+        const look = () => {
+          const angle = interleavedGradientNoise(screenCoordinate.xy)
+            .add(sample.x)
+            .mul(2 * Math.PI)
+            .toVar();
+          // A tilted plane is no shadow on itself: follow its slope from tap to tap.
+          const named = facet.dot(facet).greaterThan(0.25).toVar();
+          const world = cameraWorldMatrix.mul(vec4(facet, 0)).xyz.toVar();
+          const slope = named.select(
+            vec2(world.dot(vec3(RIGHT)), world.dot(vec3(UP)).negate()).div(
+              world.dot(vec3(SUN)).max(0.14),
+            ),
+            vec2(0),
+          );
+          const tilt = slope.toVar();
+          const steep = named.select(float(0.22), 0.6).toVar();
+          const distance = centre.max(0).toVar();
+          const count = centre.greaterThan(0).select(1, 0).toVar();
+          for (let i = 0; i < 4; i++) {
+            const delta = vogelDiskSample(i, 4, angle).mul(SEARCH).toVar();
+            const d = gap(at.xy.add(delta.div(extent.xy)))
+              .add(delta.dot(tilt))
+              .toVar();
+            const blocker = d.greaterThan(delta.length().mul(steep));
+            distance.addAssign(blocker.select(d, 0));
+            count.addAssign(blocker.select(1, 0));
+          }
+          const width = distance
+            .div(count.max(1))
+            .mul(PENUMBRA)
+            .min(0.095)
+            .max(named.select(extent.x.div(size.x).mul(0.55), LOOSEST))
+            .toVar();
+          const sum = float(0).toVar();
+          for (let i = 0; i < 6; i++) {
+            const delta = vogelDiskSample(i, 6, angle).mul(width).toVar();
+            const depth = at.z.add(delta.dot(tilt).div(extent.z));
+            sum.addAssign(texture(depthTexture, at.xy.add(delta.div(extent.xy))).compare(depth));
+          }
+          seen.assign(sum.div(6));
+        };
+        if (enough) If(enough.equal(false), look);
+        else look();
+      });
+      return seen as never;
     };
-    const centre = gap(at.xy);
-    thickness.assign(centre);
-    const visibility = float(0).toVar();
-    If(transmissionOnly.equal(false), () => {
-      const angle = interleavedGradientNoise(screenCoordinate.xy)
-        .add(sample.x)
-        .mul(2 * Math.PI)
-        .toVar();
-      // PCSS for an orthographic shadow camera. Reject small receiver-plane slopes.
-      const distance = centre.max(0).toVar();
-      const count = centre.greaterThan(0).select(1, 0).toVar();
-      for (let i = 0; i < 4; i++) {
-        const delta = vogelDiskSample(i, 4, angle).mul(0.018);
-        const d = gap(at.xy.add(delta.div(span)));
-        const blocker = d.greaterThan(delta.length().mul(0.6));
-        distance.addAssign(blocker.select(d, 0));
-        count.addAssign(blocker.select(1, 0));
-      }
-      const width = distance
-        .div(count.max(1))
-        .mul(PENUMBRA)
-        .min(0.095)
-        .div(span)
-        .max(0.55 / size)
-        .toVar();
-      for (let i = 0; i < 6; i++) {
-        const p = at.xy.add(vogelDiskSample(i, 6, angle).mul(width));
-        visibility.addAssign(texture(depthTexture, p).compare(at.z));
-      }
+  }
+
+  dispose(): void {
+    this.light.dispose();
+  }
+}
+
+/** Both pictures at once. The room's is asked only about what the people leave lit. */
+class SunShadow extends THREE.ShadowBaseNode {
+  private readonly people: THREE.ShadowNode;
+  private readonly room: THREE.ShadowNode;
+
+  constructor(people: THREE.DirectionalLight, room: THREE.DirectionalLight) {
+    super(people);
+    this.people = new THREE.ShadowNode(people);
+    this.room = new THREE.ShadowNode(room);
+  }
+
+  override setup(builder: THREE.NodeBuilder): never {
+    return Fn(() => {
+      this.setupShadowPosition(builder);
+      const seen = float(this.people).toVar();
+      If(seen.greaterThan(0), () => {
+        seen.mulAssign(float(this.room));
+      });
+      return seen;
+    })() as never;
+  }
+
+  /** Each picture renders itself when it is asked to. */
+  override updateBefore(): undefined {
+    return undefined;
+  }
+
+  override dispose(): void {
+    this.people.dispose();
+    this.room.dispose();
+    super.dispose();
+  }
+}
+
+/**
+ * The sunlight and its shadows. The people's map is fitted to them and drawn
+ * again whenever they move; the room stands still, so its own is drawn once.
+ * Nobody appears in the coarse one, which would shade them with stripes.
+ */
+export class Sunlight {
+  private readonly people: View;
+  private readonly room: View;
+  private readonly shadow: SunShadow;
+
+  constructor(sample: N) {
+    this.people = new View(CASTERS, 0.0013);
+    this.room = new View(SET, 0.0016);
+    const { light } = this.people;
+    light.color.setRGB(...SUNLIGHT);
+    light.shadow.bias = -0.00004;
+    this.room.light.shadow.bias = -0.00009;
+    const thickness = property("float");
+    // Only the skin shader sets this flag. For other receivers the WGSL local defaults to false.
+    const transmissionOnly = property("bool");
+    light.userData.transmission = { thickness, transmissionOnly } satisfies Transmission;
+    this.people.visibility(sample, (depth) => {
+      thickness.assign(depth);
+      return transmissionOnly;
     });
-    return visibility.div(6) as never;
-  };
-  return light;
+    this.room.visibility(sample);
+    this.shadow = new SunShadow(light, this.room.light);
+    light.shadow.shadowNode = this.shadow;
+  }
+
+  /** The light to put in the scene. Its `shadow` is the people's, to be drawn again when they move. */
+  get light(): THREE.DirectionalLight {
+    return this.people.light;
+  }
+
+  /** A room `scale` times its own size and `height` metres high, with these people in it. */
+  arrange(scale: number, height: number, people: readonly Stage[]): void {
+    const span = 9.25 * scale;
+    const size = 2560;
+    const middle = new THREE.Vector3(0, (height * scale) / 2, 0);
+    this.room.aim(middle, [span, span], [size, size], [span - 0.1, span]);
+    const box = framed(people);
+    const { texel, columns, rows } = box;
+    const centre = new THREE.Vector3()
+      .addScaledVector(RIGHT, (box.left + box.right) / 2)
+      .addScaledVector(UP, (box.bottom + box.top) / 2);
+    const depth = Math.max(...people.map(({ x, radius, top }) => Math.abs(x) + radius + top));
+    this.people.aim(centre, [columns * texel, rows * texel], [columns, rows], [depth, span]);
+  }
+
+  dispose(): void {
+    this.shadow.dispose();
+    this.people.dispose();
+    this.room.dispose();
+  }
 }
 
 /** The reflection of the same distant source, broadened by the corneal film. */
