@@ -406,6 +406,66 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     checkSteps(idle, IDLE_SECONDS);
   });
 
+  it("stands facing front and changes support smoothly every 30 seconds without stepping", () => {
+    const { model } = engine;
+    const poser = new Poser(model);
+    const hip = 3 * model.jointNames.indexOf("hips");
+    const feet = ["left_foot", "right_foot"].map((name) => 3 * model.jointNames.indexOf(name));
+    const head = 16 * model.jointNames.indexOf("head");
+    const ribs = 16 * model.jointNames.indexOf("spine_3");
+    const hz = 30;
+    for (const [rig, phase, style] of [
+      [sharedCurvyShape.rig, 0, idleStyle(curvySpec, model, sharedCurvyShape.rig)],
+      [sharedMaleShape.rig, 2.4, "relaxed"],
+    ] as const) {
+      const x: number[] = [];
+      let first: Float32Array | undefined;
+      let slip = 0;
+      let facing = 1;
+      let acceleration = 0;
+      for (let i = 0; i <= 93 * hz; i++) {
+        const frame = sampleMotion("standing", i / hz, phase, rig.legLength, style);
+        const { worldJoints, boneMatrices } = poser.evaluate(
+          rig.joints,
+          rig.standingQuats,
+          frame,
+          rig.floorY,
+          undefined,
+          rig.ground,
+        );
+        first ??= worldJoints;
+        for (const foot of feet) {
+          for (let k = foot; k < foot + 3; k++)
+            slip = Math.max(slip, Math.abs(worldJoints[k]! - first[k]!));
+        }
+        facing = Math.min(facing, boneMatrices[head + 10]!, boneMatrices[ribs + 10]!);
+        x.push(worldJoints[hip]! * Math.sign(first[hip]!));
+        if (i >= 2)
+          acceleration = Math.max(
+            acceleration,
+            Math.abs(x[i]! - 2 * x[i - 1]! + x[i - 2]!) * hz ** 2,
+          );
+      }
+      expect(slip).toBeLessThan(0.00005);
+      expect(facing).toBeGreaterThan(Math.cos(Math.PI / 36));
+      expect(acceleration).toBeLessThan(0.5);
+      // Quiet sway stays on the loaded side until the next transfer.
+      for (const [start, end, sign] of [
+        [0, 30, 1],
+        [33, 60, -1],
+        [63, 90, 1],
+      ] as const) {
+        const hold = x.slice(start * hz, end * hz + 1).map((v) => sign * v);
+        expect(Math.min(...hold)).toBeGreaterThan(0.035);
+        const sway = Math.max(...hold) - Math.min(...hold);
+        expect(sway).toBeGreaterThan(0.003);
+        expect(sway).toBeLessThan(0.015);
+        expect(Math.abs(x[(end + 1) * hz]!)).toBeLessThan(0.03);
+        expect(sign * x[(end + 3) * hz]!).toBeLessThan(-0.035);
+      }
+    }
+  });
+
   it("trades glances and takes turns in a group even with identical bodies and seeds", () => {
     const { model } = engine;
     const { rig } = sharedCurvyShape;

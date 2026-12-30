@@ -363,8 +363,12 @@ routine. Neighbours trade looks and smiles. The dancers take turns
 leading, each with her own rhythm. Showing one person alone brings back
 the solo loop. With reduced motion on, everyone stays in a relaxed
 stance. You can still turn the figures with their feet on the rug.
-Choose **Turn**, **Walk**, or **Bend**
-to change the movement. **Path tracing** starts on and adds indirect light
+
+Choose **Standing** for a quiet front view. Everyone stands upright,
+breathes and sways gently, shifting weight from one foot to the other
+every 30 seconds. You can still turn the figures or change the view.
+**Turn**, **Walk** and **Bend** offer more movement.
+**Path tracing** starts on and adds indirect light
 while the figure moves. Switch it off to reduce GPU load.
 
 In **Adjust anatomy**, **Nipple shape** offers ten profiles and **Vulva shape**

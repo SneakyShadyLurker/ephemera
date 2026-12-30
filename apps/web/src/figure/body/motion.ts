@@ -14,12 +14,13 @@ import type { PoseFrame, Vec } from "./pose.ts";
  * volume-preserving bends, soft-tissue inertia, fascial sliding, and skin folds.
  */
 
-export const FIGURE_MOTIONS = ["idle", "turn", "walk", "bend"] as const;
+export const FIGURE_MOTIONS = ["idle", "standing", "turn", "walk", "bend"] as const;
 export type FigureMotion = (typeof FIGURE_MOTIONS)[number];
 /** Separate playback identity so a change of preference rebases even a hidden figure. */
 export type PlaybackMotion = FigureMotion | "relaxedIdle";
 
 const TAU = Math.PI * 2;
+const SHIFT_SECONDS = 30;
 
 export { IDLE_SECONDS };
 export const BEND_SECONDS = 4.8;
@@ -162,7 +163,7 @@ export function expressionAt(
   const pulse = (period: number, shift: number) =>
     smooth01((Math.cos((time * TAU) / period + phase + shift) - 0.38) / 0.62);
   const smile = pulse(12.7, 0.7) * (motion === "turn" ? 0.68 : 0.18);
-  const brow = pulse(6.7, 1.8) * (1 - blink) * 0.63;
+  const brow = pulse(6.7, 1.8) * (1 - blink) * (motion === "standing" ? 0.16 : 0.63);
   const jaw = Math.max(0, breath) * (motion === "walk" || motion === "bend" ? 0.54 : 0.2);
   return [smile, brow, jaw + 0.32 * smile];
 }
@@ -243,6 +244,72 @@ export function sampleMotion(
     if (prev === undefined) rot.set(joint, [x, y, z]);
     else rot.set(joint, [prev[0] + x, prev[1] + y, prev[2] + z]);
   };
+
+  if (motion === "standing") {
+    // Hold the first side for a full interval. Only the transfer repeats:
+    // the eyes, breath and live simulation keep their own continuous time.
+    const clock = Math.max(0, time - SHIFT_SECONDS) % (2 * SHIFT_SECONDS);
+    const first = Math.cos(seedPhase) < 0 ? -1 : 1;
+    const duration = 1.8 + 0.12 * Math.sin(2 * seedPhase) + 0.22 * balance;
+    const support = (delay: number) =>
+      first *
+      (1 - 2 * gesture(clock - delay, 0, duration, SHIFT_SECONDS, SHIFT_SECONDS + duration));
+    const hips = support(0);
+    const ribs = support(0.12);
+    const hands = support(0.24);
+    const crossing = 1 - hips * hips;
+
+    // Small independent corrections over the planted feet, with more
+    // travel fore and aft than across the stance. Vary the breath slightly.
+    const p = (Math.PI * time) / SHIFT_SECONDS;
+    const sway = 0.68 * Math.sin(8 * p + seedPhase) + 0.32 * Math.sin(17 * p + 3 * seedPhase);
+    const drift = 0.72 * Math.sin(7 * p + 2 * seedPhase) + 0.28 * Math.sin(19 * p + seedPhase);
+    const breath = 0.64 * breathCycle(time, 14 / 60, 0.37 * seedPhase + 0.05 * Math.sin(3 * p));
+    const scale = legLength / 0.84;
+    const lateral = 0.054 * hips + 0.0045 * sway;
+    const forward = 0.008 * drift - 0.003 * crossing - 0.014 * balance;
+
+    // Raise the loaded hip and let the opposite knee yield. Reverse the
+    // tilt up the spine so the shoulders settle and the gaze stays level.
+    const roll = 0.061 * hips + 0.006 * sway;
+    const twist = 0.023 * hips + 0.005 * drift;
+    const pitch = 0.008 * drift - 0.024 * breath - 0.022 * balance;
+    add("hips", 0.2 * pitch, twist, roll);
+    add("spine_1", 0.28 * pitch, -0.44 * twist, -0.7 * roll);
+    add("spine_2", 0.32 * pitch, -0.4 * twist, -0.42 * roll);
+    add("spine_3", 0.2 * pitch, -0.012 * ribs, -0.014 * ribs);
+    add("neck", -0.53 * pitch, 0.004 * ribs, 0.012 * ribs);
+    add("head", -0.47 * pitch + 0.004 * sway, 0.006 * drift, 0.008 * hips);
+
+    for (const [side, sign] of [
+      ["left", 1],
+      ["right", -1],
+    ] as const) {
+      const shrug = sign * 0.016 * breath - 0.008 * ribs;
+      add(`${side}_shoulder`, 0, 0, shrug);
+      add(
+        `${side}_arm`,
+        0.035 + 0.13 * carryBack + 0.016 * sign * ribs - 0.008 * drift,
+        0,
+        sign * 0.09 * carryBack - shrug + 0.018 * ribs + 0.035 * (hands - hips),
+      );
+      add(`${side}_elbow`, -0.04 - 0.015 * sign * hands + 0.01 * breath, 0, 0);
+      add(`${side}_hand`, 0.018 * drift, 0, -0.025 * hands);
+    }
+    return {
+      rotations: rot,
+      rootOffset: [scale * lateral, -scale * (0.002 + 0.006 * crossing), scale * forward],
+      feet: [
+        { yaw: 0, lift: 0, stance: { width: 0.82, advance: 0, turnout: 0.075 } },
+        { yaw: 0, lift: 0, stance: { width: 0.82, advance: 0, turnout: -0.075 } },
+      ],
+      openHands: [0.09 + 0.035 * hands, 0.09 - 0.035 * hands],
+      blink,
+      breath,
+      gazeYaw: 0.22 * gazeYaw - 0.012 * ribs,
+      gazePitch: 0.28 * gazePitch,
+    };
+  }
 
   // A quiet, planted alternative for reduced motion and the rest of the cast.
   if (idle) {

@@ -756,7 +756,13 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     expect(Math.max(...trace.slice(-6).map(Math.abs))).toBeLessThan(-0.2 * rebound);
   }, 60_000);
 
-  function measureIdleChest(shape: Shape, live: DynamicTissueCpu, idle: (t: number) => PoseFrame) {
+  function measureChest(
+    shape: Shape,
+    live: DynamicTissueCpu,
+    sample: (t: number) => PoseFrame,
+    start = 3.5,
+    frames = 78,
+  ) {
     const { model } = engine;
     const { rig, traits } = shape;
     const n = live.colored.baseNodes;
@@ -767,12 +773,12 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     const leftDepth: number[] = [];
     const rightDepth: number[] = [];
     const opening: number[] = [];
-    live.rebase(idle(3.5));
-    for (let f = 1; f <= 78; f++) {
-      const time = 3.5 + f / 60;
-      const pose = live.step(idle(time), 1 / 60);
+    live.rebase(sample(start));
+    for (let f = 1; f <= frames; f++) {
+      const time = start + f / 60;
+      const pose = live.step(sample(time), 1 / 60);
       expect(live.volumeStats().minJ).toBeGreaterThan(0);
-      if (time <= 3.95) continue;
+      if (time <= start + 0.45) continue;
       const m = invertRigidMat4(pose.boneMatrices, chest);
       let sum = 0,
         mass = 0,
@@ -822,6 +828,25 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     return { sway, opening, leftDepth, rightDepth };
   }
 
+  it("lets tissue lag the Standing weight shift and settle as the sway continues", () => {
+    const { model } = engine;
+    const { rig } = sharedCurvyShape;
+    const load = forwardLoad(model, rig, curvySpec.weight);
+    const style = idleStyle(curvySpec, model, rig, load);
+    const { sway } = measureChest(
+      sharedCurvyShape,
+      new DynamicTissueCpu(model, rig),
+      (t) => sampleMotion("standing", t, 0, rig.legLength, style, load),
+      29.5,
+      180,
+    );
+    // Measure relative to the moving ribs, from rest through the transfer
+    // and into the last half-second of quiet standing.
+    const travel = (xs: number[]) => Math.max(...xs) - Math.min(...xs);
+    expect(travel(sway)).toBeGreaterThan(0.0004);
+    expect(travel(sway.slice(-30))).toBeLessThan(0.2 * travel(sway));
+  }, 30_000);
+
   it("allows relative motion of both supported poles during the fast Idle turn", () => {
     const spec = {
       ...specOf({ height: "168cm", weight: "60kg", breasts: "EU 75D, silicone augmented breasts" }),
@@ -832,7 +857,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     const load = forwardLoad(engine.model, rig, spec.weight);
     const style = idleStyle(spec, engine.model, rig, load);
     const live = new DynamicTissueCpu(engine.model, rig);
-    const { sway, leftDepth, rightDepth } = measureIdleChest(shape, live, (t) =>
+    const { sway, leftDepth, rightDepth } = measureChest(shape, live, (t) =>
       sampleMotion("idle", t, 0, rig.legLength, style, load),
     );
     for (const travel of [sway, leftDepth, rightDepth]) {
@@ -852,7 +877,7 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     const style = idleStyle(curvySpec, model, rig, load);
     const idle = (t: number) => sampleMotion("idle", t, 0, rig.legLength, style, load);
     const live = new DynamicTissueCpu(model, rig);
-    const { sway, opening } = measureIdleChest(sharedCurvyShape, live, idle);
+    const { sway, opening } = measureChest(sharedCurvyShape, live, idle);
     expect(Math.max(...sway)).toBeGreaterThan(0.002);
     expect(Math.min(...sway)).toBeLessThan(-0.002);
     expect(Math.min(...opening)).toBeGreaterThan(0.005);
@@ -1406,7 +1431,8 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
       bar: 182,
       motionPrimed: true,
     });
-    (fakeStudio as { look: Studio["look"] }).look("face", false);
+    const viewer = fakeStudio as Pick<Studio, "look" | "setMotion">;
+    viewer.look("face", false);
     orbit.update(0);
     expect(orbit.yaw).toBeCloseTo(-0.3);
     expect(fakeStudio.motionPrimed).toBe(false);
@@ -1424,6 +1450,16 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
     }
     expect(minYpx).toBeGreaterThan(15);
 
+    // Wrapped controls leave only 202 px for the full upright figure, including tall hair.
+    viewer.setMotion("standing", true);
+    orbit.update(0);
+    camera.updateMatrixWorld();
+    const height = maleShape.height / 100;
+    const projectY = (y: number) => (1 - p3.set(0, y, 0).project(camera).y) * (384 / 2);
+    expect(projectY(1.05 * height)).toBeGreaterThan(3);
+    expect(projectY(0)).toBeLessThan(384 - 182);
+    viewer.setMotion("walk", true);
+
     // On a phone, Face should fill the width with both heads, not two whole strides.
     Object.assign(canvas, { clientWidth: 390, clientHeight: 800 });
     Object.assign(fakeStudio, {
@@ -1433,15 +1469,28 @@ describe("dynamic volumetric soft tissue and volume-preserving articulation", ()
         ["right", subject(0.5)],
       ]),
     });
-    (fakeStudio as { look: Studio["look"] }).look("face", false);
+    viewer.look("face", false);
     orbit.update(0);
     camera.setViewOffset(390, 800, 0, 182 / 2, 390, 800);
     camera.updateMatrixWorld();
+    const projectX = (x: number) => p3.set(x, orbit.goal.y, 0).project(camera).x * (390 / 2);
+    const distance = orbit.goal.distance;
     for (const x of [-0.5, 0.5]) {
-      const projectX = (dx: number) =>
-        p3.set(x + dx, orbit.goal.y, 0).project(camera).x * (390 / 2);
-      expect(projectX(0.08) - projectX(-0.08)).toBeGreaterThan(42);
-      expect(Math.abs(projectX(Math.sign(x) * 0.1))).toBeLessThan(390 / 2);
+      expect(projectX(x + 0.08) - projectX(x - 0.08)).toBeGreaterThan(42);
+      expect(Math.abs(projectX(x + Math.sign(x) * 0.1))).toBeLessThan(390 / 2);
     }
+
+    // Both heads can move 6 cm outwards at once. Keep the hair inside
+    // the frame and give the space back when the motion changes.
+    viewer.setMotion("standing", true);
+    viewer.look("face", false);
+    orbit.update(0);
+    camera.updateMatrixWorld();
+    for (const x of [-0.56, 0.56]) {
+      expect(Math.abs(projectX(x + Math.sign(x) * 0.11))).toBeLessThan(390 / 2);
+      expect(projectX(x + 0.08) - projectX(x - 0.08)).toBeGreaterThan(40);
+    }
+    viewer.setMotion("walk", true);
+    expect(orbit.goal.distance).toBeCloseTo(distance, 5);
   });
 });

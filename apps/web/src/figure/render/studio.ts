@@ -573,8 +573,14 @@ export class Studio {
       // From the shortest one's chin to the tallest one's crown, using the exact same `free` inset
       // as `Studio.tick`'s `setViewOffset` so wrapped touch controls never clip the crown.
       const span = ((tallest - shortest) * EYE_LINE) / 2;
-      // Allow room for the outer heads, without including their stride in the close-up.
-      const outer = Math.max(0, ...row.map((figure) => Math.abs(figure.group.position.x)));
+      // Standing can move each head about 4% of body height either way.
+      // Frame around the same mean as live tracking. One sitter can shift
+      // against all the others, moving their head farther from that mean.
+      const shifting = this.motion === "standing" && !alone;
+      const centres = row.map((figure) => figure.group.position.x);
+      if (shifting) view.x = centres.reduce((sum, x) => sum + x, 0) / row.length;
+      const sway = shifting ? 2 * 0.04 * tallest * (1 - 1 / row.length) : 0;
+      const outer = Math.max(0, ...centres.map((x) => Math.abs(x - view.x))) + sway;
       const frame = alone ? row[0]?.faceFrame : undefined;
       // When one person dips, tracking the row leaves half that travel
       // on either side of the centre. Reserve it once, including depth,
@@ -603,8 +609,12 @@ export class Studio {
         this.half + (alone ? (dancing ? 0.05 : 0) : 0.2),
         ...row.map((figure, i) => Math.abs(figure.group.position.x) + heights[i]! * reach),
       );
+      // The upright crown can reach the top on a short, wide canvas.
+      // Add room for tall hair above it without lowering the feet into the bar.
+      const headroom = this.motion === "standing" ? 0.025 * tallest : 0;
+      view.y += headroom;
       view.distance = Math.max(
-        (tallest * 0.545) / (tangent * free) + 0.2,
+        (tallest * 0.545 + headroom) / (tangent * free) + 0.2,
         wide / slope + (ensemble ? 0 : 0.2),
       );
     }
@@ -636,12 +646,16 @@ export class Studio {
   setMotion(clip: FigureMotion, reducedMotion = false): void {
     const motion = clip === "idle" && reducedMotion ? "relaxedIdle" : clip;
     if (this.motion === motion) return;
-    const groupIdle = this.shown.length > 1 && (this.motion === "idle" || motion === "idle");
+    const refitFaces =
+      this.shown.length > 1 &&
+      (this.motion === "idle" || motion === "idle" || this.motion === "standing");
     this.motion = motion;
     this.motionTime = 0;
     this.motionAccum = 0;
     this.motionPrimed = false;
-    if (this.shown.length && this.orbit.framed && (this.pose !== "face" || groupIdle))
+    // Standing starts head-on, then leaves the view in the player's hands.
+    if (motion === "standing") this.look("front", !reducedMotion);
+    else if (this.shown.length && this.orbit.framed && (this.pose !== "face" || refitFaces))
       this.frameView(!reducedMotion);
     this.wake();
   }
