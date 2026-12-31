@@ -17,6 +17,7 @@ import {
 } from "./graph.ts";
 import {
   consumedNodes,
+  dropUnused,
   isLink,
   isOutputNode,
   linksOf,
@@ -205,17 +206,8 @@ export function finalizeWorkflow(
       skipped.push(`${named(id)}, not the chosen output.`);
     }
   }
-  for (let dropped = true; dropped; ) {
-    dropped = false;
-    const used = consumedNodes(nodes.values());
-    for (const id of nodes.keys()) {
-      if (id !== outputId && consumed.has(id) && !used.has(id)) {
-        nodes.delete(id);
-        skipped.push(`${named(id)}, only a left-out output used it.`);
-        dropped = true;
-      }
-    }
-  }
+  for (const id of dropUnused(nodes, source, new Set([outputId])))
+    skipped.push(`${named(id)}, only a left-out output used it.`);
   if (chosenOutput.class_type !== SAVER) {
     nodes.set(outputId, { class_type: SAVER, inputs: { images: chosenOutput.inputs.images } });
     changed.push(`${named(outputId)} now sends the picture to Ephemera instead of a file.`);

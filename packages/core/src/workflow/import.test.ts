@@ -86,6 +86,19 @@ const flux = (): WorkflowGraph => ({
 });
 
 describe("importing a graph", () => {
+  it("leaves out a second saver with what only it used, so its file reader refuses nothing", () => {
+    const graph: WorkflowGraph = {
+      ...sdxl(),
+      "9": { class_type: "SaveImageWebsocket", inputs: { images: ["8", 0] } },
+      "20": { class_type: "LoadImage", inputs: { image: "before.png" } },
+      "21": { class_type: "ImageScale", inputs: { image: ["20", 0] } },
+      "22": { class_type: "SaveImage", inputs: { images: ["21", 0], filename_prefix: "before" } },
+    };
+    const { normalized } = inspect(graph);
+    expect(Object.keys(normalized.graph)).toEqual(["3", "4", "5", "6", "7", "8", "9"]);
+    expect(normalized.skipped).toHaveLength(4);
+  });
+
   it("turns an export back into its template, the picture scaled to the asked size before the save", () => {
     const exported: WorkflowGraph = structuredClone(mossTemplate);
     Object.assign(exported["4"]?.inputs ?? {}, { text: "a lighthouse at dusk" });

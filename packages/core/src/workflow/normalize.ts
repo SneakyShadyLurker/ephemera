@@ -1,6 +1,6 @@
 import type { Normalized, ReportLine } from "./finalize.ts";
 import type { WorkflowGraph } from "./graph.ts";
-import { consumedNodes, isLink, isOutputNode, SAVER } from "./links.ts";
+import { consumedNodes, dropUnused, isLink, isOutputNode, SAVER } from "./links.ts";
 import type { NodeMetaMap } from "./meta.ts";
 import { type NodeTitles, nodeLabel } from "./report.ts";
 
@@ -27,7 +27,7 @@ const isPreview = (classType: string) => classType.startsWith("Preview");
  * linked sanctioned output is kept; without one, the one image saver (else
  * the one preview) becomes `SaveImageWebsocket` with only its `images`;
  * several stay for the output choice. Every other output node nothing
- * consumes is dropped, alone. `isOutputClass` names the sanctioned output
+ * consumes is dropped with what only it used. `isOutputClass` names the sanctioned output
  * and `isRefused` the always-refused classes, which count as output nodes
  * without meta.
  */
@@ -38,23 +38,23 @@ export function normalizeWorkflow(
   isRefused: ClassPredicate,
   titles?: NodeTitles,
 ): Normalized {
-  const graph = structuredClone(source);
+  const nodes = new Map(Object.entries(structuredClone(source)));
   const changed: ReportLine[] = [];
   const skipped: ReportLine[] = [];
-  const classOf = (id: string) => graph[id]?.class_type ?? "";
+  const classOf = (id: string) => source[id]?.class_type ?? "";
 
-  const images = imageOutputs(graph, meta);
+  const images = imageOutputs(source, meta);
   const sanctioned = images.filter((id) => isOutputClass(classOf(id)));
   const savers = images.filter((id) => !isPreview(classOf(id)));
   const kept = new Set(sanctioned.length > 0 ? sanctioned : savers.length > 0 ? savers : images);
   if (kept.size === 1 && sanctioned.length === 0) {
     const [id] = kept;
-    const node = id === undefined ? undefined : graph[id];
+    const node = id === undefined ? undefined : nodes.get(id);
     if (id !== undefined && node !== undefined) {
       changed.push(
         `${nodeLabel(source, id, meta, titles)} now sends the picture to Ephemera instead of a file.`,
       );
-      graph[id] = { class_type: SAVER, inputs: { images: node.inputs.images } };
+      nodes.set(id, { class_type: SAVER, inputs: { images: node.inputs.images } });
     }
   }
 
@@ -65,9 +65,11 @@ export function normalizeWorkflow(
       isOutputClass(node.class_type) ||
       isRefused(node.class_type);
     if (output && !kept.has(id) && !consumed.has(id)) {
-      delete graph[id];
+      nodes.delete(id);
       skipped.push(`${nodeLabel(source, id, meta, titles)}, nothing depended on it.`);
     }
   }
-  return { graph, changed, skipped };
+  for (const id of dropUnused(nodes, source, kept))
+    skipped.push(`${nodeLabel(source, id, meta, titles)}, only a left-out output used it.`);
+  return { graph: Object.fromEntries(nodes), changed, skipped };
 }

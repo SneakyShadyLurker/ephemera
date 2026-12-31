@@ -23,6 +23,7 @@ export function ProseField({
     const node = field.current;
     if (!node) return;
     node.blur();
+    setEditing(false);
     settledFocus.current = true;
     node.focus({ preventScroll: true });
   };
@@ -48,7 +49,11 @@ export function ProseField({
           onFocus?.(event);
         }}
         onBlur={(event) => {
-          setEditing(false);
+          // A tap elsewhere blurs the field before it clicks. Done leaves once the click has
+          // landed, so what was tapped does not move away from under the finger.
+          setTimeout(() => {
+            if (document.activeElement !== field.current) setEditing(false);
+          });
           onBlur?.(event);
         }}
         onKeyDown={(event) => {

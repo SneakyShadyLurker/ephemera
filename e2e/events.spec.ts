@@ -70,12 +70,12 @@ test("an event made on the Lorebooks screen fires in the chat, rests, and is del
   expect(await exchange()).toHaveLength(1);
 
   await openEvents(page);
-  await page.getByRole("button", { name: "A storm breaks", exact: true }).click();
+  await page.getByRole("button", { name: /^A storm breaks/ }).click();
   await page.getByRole("button", { name: "Delete event" }).click();
   await expect(page.getByRole("button", { name: "Undo" })).toBeFocused();
   expect(await storedEvents(request)).toEqual([]);
   await page.getByRole("button", { name: "Undo" }).click();
-  await expect(page.getByRole("button", { name: "A storm breaks", exact: true })).toBeFocused();
+  await expect(page.getByRole("button", { name: /^A storm breaks/ })).toBeFocused();
   expect(await storedEvents(request)).toMatchObject([{ text: "A storm breaks", cooldown: 1 }]);
 });
 
@@ -88,7 +88,7 @@ test("closing the chat's Events saves the last edit, and asks when it cannot", a
   const open = page.getByRole("button", { name: "Events", exact: true });
   const sheet = page.getByRole("dialog", { name: "Events", exact: true });
   await open.click();
-  await sheet.getByRole("button", { name: "The door opens.", exact: true }).click();
+  await sheet.getByRole("button", { name: /^The door opens\./ }).click();
   await instruction(sheet).fill("The door opens slowly.");
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
@@ -98,7 +98,7 @@ test("closing the chat's Events saves the last edit, and asks when it cannot", a
     route.request().method() === "PATCH" ? route.abort() : route.fallback(),
   );
   await open.click();
-  await sheet.getByRole("button", { name: "The door opens slowly.", exact: true }).click();
+  await sheet.getByRole("button", { name: /^The door opens slowly\./ }).click();
   await instruction(sheet).fill("The door slams.");
   await page.keyboard.press("Escape");
   const warning = page.getByRole("alertdialog", { name: "Leave without saving?" });
@@ -128,7 +128,10 @@ test("a new event on a phone and an open one on the Lorebooks screen fit and pas
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ colorScheme: "light" });
   await openEvents(page);
-  await page.getByRole("button", { name: /^The harbour lantern/ }).click();
+  const row = page.getByRole("button", { name: /^The harbour lantern/ });
+  await expect(row).toBeVisible();
+  await expectSound(page);
+  await row.click();
   await expect(instruction(page)).toBeVisible();
   await expectSound(page);
 });

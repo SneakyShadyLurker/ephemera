@@ -136,7 +136,7 @@ test("on a phone the album fits, a swipe turns the page, and Details holds the w
     await details.getByLabel("Caption").tap();
     await details.getByLabel("Caption").fill("Our first evening");
     await expectSound(page);
-    await details.getByRole("button", { name: "Done" }).tap();
+    // One tap closes the sheet straight from the field, though Done goes as the field loses focus.
     await details.getByRole("button", { name: "Close details" }).tap();
     await expect(details).toHaveCount(0);
     expect(await captionsOf(request, characterId)).toEqual(["", "Our first evening", ""]);

@@ -8,7 +8,7 @@ import {
 } from "@ephemera/core";
 import { useIsPresent } from "motion/react";
 import * as m from "motion/react-m";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { fade, spring } from "@/app/motion.tsx";
 import { useReducedMotion } from "@/app/reduced-motion.ts";
 import { Button } from "@/components/ui/button";
@@ -243,9 +243,6 @@ function EventRowBody({
     );
   };
 
-  const instructionId = useId();
-  const ruleId = useId();
-  const scopeId = useId();
   const blank = fields.name.trim() === "";
   const instruction = blank ? (stored === null ? "New event" : "No instructions") : fields.name;
   const rule = ruleSentence(fields);
@@ -298,12 +295,9 @@ function EventRowBody({
         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3">
           <Collapsible.Trigger
             data-disclosure=""
-            aria-labelledby={instructionId}
-            aria-describedby={`${ruleId} ${scopeId}`}
             className={cn(rowLayout("collection"), "grid-cols-[minmax(0,1fr)_auto] items-start")}
           >
             <span
-              id={instructionId}
               title={blank ? undefined : fields.name}
               className={cn(
                 "font-medium text-ui",
@@ -316,12 +310,10 @@ function EventRowBody({
             <DisclosureChevron className="mt-0.5 text-reed" />
             {/* Chance and scope share one metadata line, wrapping only when it runs out. */}
             <span className={open ? "sr-only" : cn(ROW_META, "col-span-2")}>
-              <span id={ruleId} className="text-pretty">
+              <span className="text-pretty">
                 <RuleText rule={rule} lively={lively} />
               </span>
-              <span id={scopeId} className="text-pretty">
-                {scope}
-              </span>
+              <span className="text-pretty">{scope}</span>
             </span>
           </Collapsible.Trigger>
           {/* Its own grid item: the switch renders an input beside itself, which must not take a cell. */}
