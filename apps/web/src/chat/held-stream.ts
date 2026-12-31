@@ -12,12 +12,6 @@ export interface HeldStreamDeps {
   attach: (offset: number, signal: AbortSignal) => Promise<Reattached>;
   /** Told once a try failed with the page in view, and again when reattaching ended. */
   onReconnecting?: ((reconnecting: boolean) => void) | undefined;
-  /** Whether the page is hidden; the document's own state unless a test gives one. */
-  hidden?: () => boolean;
-  /** Calls `listener` each time the page comes back into view; returns the unsubscribe. */
-  onReturn?: (listener: () => void) => () => void;
-  /** The waits between tries, in ms; `RETRY_DELAYS_MS` unless a test shortens them. */
-  delays?: readonly number[];
   /**
    * How long a connection may say nothing before it is taken as lost and the
    * reply asked for again (`SILENCE_MS`). Only for a reply the server holds:
@@ -81,7 +75,7 @@ export function hiddenSince(): { seen: () => boolean; stop: () => void } {
 
 /**
  * Asks for a held reply's bytes from `offset` on until the server answers. A
- * try it did not answer is repeated after the next of `delays`, and at once,
+ * try it did not answer is repeated after the next of `RETRY_DELAYS_MS`, and at once,
  * with every wait to spend again, when the page comes back into view: a try
  * still unanswered then is dropped, since it went out over a connection the
  * phone ended. `gone` is the server's word, or the waits running out with the
@@ -92,10 +86,6 @@ export async function reattached(
   signal: AbortSignal,
   deps: HeldStreamDeps,
 ): Promise<Reattached> {
-  const hidden = deps.hidden ?? pageHidden;
-  const onReturn = deps.onReturn ?? pageReturn;
-  const delays = deps.delays ?? RETRY_DELAYS_MS;
-
   /** Waits `ms`, or less when the page comes back into view first: true then. */
   const returned = (ms: number): Promise<boolean> =>
     new Promise((resolve, reject) => {
@@ -107,7 +97,7 @@ export async function reattached(
       };
       const aborted = () => settle(() => reject(signal.reason));
       const timer = setTimeout(() => settle(() => resolve(false)), ms);
-      const unsubscribe = onReturn(() => settle(() => resolve(true)));
+      const unsubscribe = pageReturn(() => settle(() => resolve(true)));
       signal.addEventListener("abort", aborted, { once: true });
       if (signal.aborted) aborted();
     });
@@ -118,10 +108,10 @@ export async function reattached(
   try {
     for (;;) {
       signal.throwIfAborted();
-      const away = hidden();
+      const away = pageHidden();
       const dropped = new AbortController();
       let back = false;
-      const unsubscribe = onReturn(() => {
+      const unsubscribe = pageReturn(() => {
         back = true;
         dropped.abort(new TypeError("The page came back before the answer"));
       });
@@ -134,19 +124,19 @@ export async function reattached(
         unsubscribe();
       }
       // Back in view during the try: it met the connection the phone left behind.
-      if (back || (away && !hidden())) {
+      if (back || (away && !pageHidden())) {
         tries = 0;
         continue;
       }
-      if (!hidden()) {
-        if (tries >= delays.length) return "gone";
+      if (!pageHidden()) {
+        if (tries >= RETRY_DELAYS_MS.length) return "gone";
         if (!told) {
           told = true;
           deps.onReconnecting?.(true);
         }
       }
       // In the background nothing gives up: the slowest wait repeats until the page returns.
-      const wait = delays[Math.min(tries, delays.length - 1)] ?? 0;
+      const wait = RETRY_DELAYS_MS[Math.min(tries, RETRY_DELAYS_MS.length - 1)] ?? 0;
       tries += 1;
       if (await returned(wait)) tries = 0;
     }
@@ -193,7 +183,7 @@ export function heldStream(
       },
       Math.min(silence.stalled, 5_000),
     );
-    unsubscribe = (deps.onReturn ?? pageReturn)(() => {
+    unsubscribe = pageReturn(() => {
       clearTimeout(probe);
       const since = activity;
       probe = setTimeout(() => {

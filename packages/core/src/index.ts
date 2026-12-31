@@ -28,7 +28,6 @@ export {
   resumeRequestSchema,
   type SpeakerNames,
   type StreamFailure,
-  scanTextOf,
   streamFailureSchema,
   UPSTREAM_BUSY,
   UPSTREAM_FAILURES,
@@ -69,7 +68,6 @@ export {
   modelsFromCatalog,
   offeredEfforts,
   SENT_EFFORTS,
-  type SentEffort,
 } from "./models.ts";
 export * from "./native-files.ts";
 export {
@@ -174,7 +172,7 @@ export {
   THEMES,
   type Theme,
 } from "./settings.ts";
-export { clipTailToTokens, estimateTokens, utf8Bytes } from "./tokens.ts";
+export { estimateTokens, utf8Bytes } from "./tokens.ts";
 export {
   type CallAccounting,
   type CallPurpose,

@@ -14,7 +14,7 @@ import type { Settings } from "./settings.ts";
  */
 
 /** The efforts the AI SDK can send; "provider-default" sends nothing. */
-export type SentEffort = Exclude<ReasoningEffort, "provider-default">;
+type SentEffort = Exclude<ReasoningEffort, "provider-default">;
 export const SENT_EFFORTS = REASONING_EFFORTS.filter(
   (effort): effort is SentEffort => effort !== "provider-default",
 );

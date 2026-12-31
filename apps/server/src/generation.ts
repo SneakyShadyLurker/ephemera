@@ -95,7 +95,7 @@ export function calibrate(
   calibration.set(model, calibrationRatio(inputTokens, uncalibrated));
 }
 
-export type Prepared =
+type Prepared =
   | {
       ok: true;
       prompt: InspectedPrompt;
@@ -499,5 +499,3 @@ export function createGeneration(
     },
   };
 }
-
-export type Generation = ReturnType<typeof createGeneration>;
