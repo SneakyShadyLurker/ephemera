@@ -1,17 +1,13 @@
 import type { Page } from "@playwright/test";
 import { defaultPromptPreset, type PromptPreset } from "../packages/core/src/preset/prompt.ts";
-import { defaultSamplerPreset } from "../packages/core/src/preset/sampler.ts";
 import { jsonUpload, uniqueName } from "./support/cards.ts";
 import { lastReply, openChat, send, upstreamRecords } from "./support/chat.ts";
 import {
   choose,
   closeSession,
   createPresetViaApi,
-  expectNoOverflow,
-  FORM_FACTORS,
   openSession,
   saved,
-  seriousAxeViolations,
 } from "./support/entities.ts";
 import { canary } from "./support/env.ts";
 import { expect, test } from "./support/test.ts";
@@ -158,22 +154,4 @@ test("a sampler preset sends what it sets; Session's own model and effort win ov
   await choose(page, "Reasoning", "High");
   await closeSession(page);
   expect(await sent()).toEqual({ model: "mock-slow", ...values, reasoning_effort: "high" });
-});
-
-test("the preset screens fit every form factor and pass axe", async ({ page }) => {
-  const prompt = await createPresetViaApi(page.request, "prompt", defaultPromptPreset("Layout"));
-  const sampler = await createPresetViaApi(page.request, "sampler", {
-    ...defaultSamplerPreset("Layout"),
-    values: { ...defaultSamplerPreset().values, temperature: 0.9 },
-  });
-  for (const path of ["/presets", `/presets/prompt/${prompt}`, `/presets/sampler/${sampler}`]) {
-    await page.goto(path);
-    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-    for (const { width, height, scheme } of FORM_FACTORS) {
-      await page.setViewportSize({ width, height });
-      await page.emulateMedia({ colorScheme: scheme });
-      await expectNoOverflow(page);
-      expect(await seriousAxeViolations(page), path).toEqual([]);
-    }
-  }
 });

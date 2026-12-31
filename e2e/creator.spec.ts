@@ -24,12 +24,8 @@ import {
   mark,
   ownerDescription,
 } from "./support/creator-fixtures.ts";
-import {
-  choose,
-  expectNoOverflow,
-  patchSettings,
-  seriousAxeViolations,
-} from "./support/entities.ts";
+import { choose, patchSettings } from "./support/entities.ts";
+import { expectSound } from "./support/layout.ts";
 import { holds } from "./support/scan.ts";
 import { expect, test } from "./support/test.ts";
 
@@ -276,8 +272,7 @@ test("Describe and a painted card fit desktop and phone layouts and pass axe", a
       const action = page.getByRole("button", { name: primary });
       await action.scrollIntoViewIfNeeded();
       await expect(action).toBeInViewport({ ratio: 1 });
-      await expectNoOverflow(page);
-      expect(await seriousAxeViolations(page)).toEqual([]);
+      await expectSound(page);
     }
   };
   await comfy();

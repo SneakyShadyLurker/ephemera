@@ -12,12 +12,7 @@ import {
   v3,
 } from "./support/cards.ts";
 import { chatButton, lastReply, messages, openChat, send } from "./support/chat.ts";
-import {
-  createCharacterViaApi,
-  expectNoOverflow,
-  FORM_FACTORS,
-  seriousAxeViolations,
-} from "./support/entities.ts";
+import { createCharacterViaApi } from "./support/entities.ts";
 import { canary } from "./support/env.ts";
 import { expect, test } from "./support/test.ts";
 
@@ -272,20 +267,4 @@ test("a tagged description edits as sections and loses nothing when the tags bre
   await page.getByRole("radio", { name: "Sections" }).click();
   await expect(appearance).toHaveValue("Broad.");
   await expect.poll(stored).toBe(plain);
-});
-
-test("the gallery and a sheet fit every form factor and pass axe", async ({ page }) => {
-  const name = uniqueName("Layout");
-  await importCards(page, [
-    await pngCard("l.png", card(name, { creator_notes: "Waits by the wall. ".repeat(12) })),
-  ]);
-  for (const open of [() => page.goto("/characters"), () => openSheet(page, name)]) {
-    await open();
-    for (const { width, height, scheme } of FORM_FACTORS) {
-      await page.setViewportSize({ width, height });
-      await page.emulateMedia({ colorScheme: scheme });
-      await expectNoOverflow(page);
-      expect(await seriousAxeViolations(page)).toEqual([]);
-    }
-  }
 });

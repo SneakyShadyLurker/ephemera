@@ -1,11 +1,7 @@
 import type { Page } from "@playwright/test";
 import { uniqueName } from "./support/cards.ts";
-import {
-  createCharacterViaApi,
-  expectNoOverflow,
-  saved,
-  seriousAxeViolations,
-} from "./support/entities.ts";
+import { createCharacterViaApi, saved } from "./support/entities.ts";
+import { expectSound } from "./support/layout.ts";
 import { expect, test } from "./support/test.ts";
 
 /** A sheet's autosave in the browser; its rules are proven in apps/web/src/sheet/autosave.test.ts. */
@@ -91,8 +87,7 @@ test("a save another tab overtook is refused, and Keep mine or Reload resolves i
   await saved(other);
   await description(page).fill("This tab's text.");
   await expect(notice(page)).toBeVisible({ timeout: 15_000 });
-  await expectNoOverflow(page);
-  expect(await seriousAxeViolations(page)).toEqual([]);
+  await expectSound(page);
   expect(await storedCard(page, id)).toMatchObject({ description: "The other tab's text." });
   await notice(page).getByRole("button", { name: "Keep mine" }).click();
   await expect(notice(page)).toHaveCount(0);

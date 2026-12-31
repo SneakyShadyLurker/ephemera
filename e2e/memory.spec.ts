@@ -7,7 +7,7 @@ import {
   turns,
   upstreamRecords,
 } from "./support/chat.ts";
-import { expectNoOverflow, FORM_FACTORS, seriousAxeViolations } from "./support/entities.ts";
+import { DEVICES, expectSound } from "./support/layout.ts";
 import {
   episodeRows,
   exchange,
@@ -123,7 +123,7 @@ test("a chat remembered as it is cleared goes on in the next one, also after a r
   await expect(page.getByText(first)).toHaveCount(0);
   // The ending is remembered whole, its newest turn included.
   expect(await upstreamRecords(first, "memory")).toHaveLength(1);
-  expect(await seriousAxeViolations(page)).toEqual([]);
+  await expectSound(page);
 
   await page.reload();
   await expect(turns(page)).toHaveCount(0);
@@ -305,13 +305,12 @@ test("the memory screen fits a phone and a desktop, and saves what is written on
     data: { cues: ["x".repeat(60)], revision: episode?.revision },
   });
   expect(patched.status()).toBe(200);
-  for (const { width, height, scheme } of FORM_FACTORS) {
-    await page.setViewportSize({ width, height });
-    await page.emulateMedia({ colorScheme: scheme });
+  for (const { viewport, colorScheme } of DEVICES) {
+    await page.setViewportSize(viewport);
+    await page.emulateMedia({ colorScheme });
     await page.goto(`/characters/${characterId}/memory`);
     await expect(episodeRows(page)).toContainText("xxx");
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
+    await expectSound(page);
   }
 
   await page.getByRole("button", { name: "Add a fact" }).click();

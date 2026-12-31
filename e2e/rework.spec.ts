@@ -1,13 +1,8 @@
 import type { Page } from "@playwright/test";
 import { uniqueName } from "./support/cards.ts";
 import { expectUpstreamAborted, upstreamRecords } from "./support/chat.ts";
-import {
-  createCharacterViaApi,
-  expectNoOverflow,
-  saved,
-  seriousAxeViolations,
-  setLorebookViaApi,
-} from "./support/entities.ts";
+import { createCharacterViaApi, saved, setLorebookViaApi } from "./support/entities.ts";
+import { expectSound } from "./support/layout.ts";
 import {
   changes,
   chooseReworkModel,
@@ -193,25 +188,21 @@ test("the composer and the review fit a phone and a desktop and pass axe", async
   const base = baseOf("rwfit");
   await page.setViewportSize({ width: 360, height: 780 });
   await openSheet(page, base, { portrait: true });
-  const fits = async () => {
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-  };
   await openRework(page);
   await expect(
     composer(page).getByRole("button", { name: "Rework", exact: true }),
   ).toBeInViewport();
-  await fits();
+  await expectSound(page);
   await submitRework(page, { request: ownerRequest(base, "kept-fit"), model: "mock-fast" });
   const apply = dock(page).getByRole("button", { name: "Apply 3 changes" });
   await expect(apply).toBeInViewport({ ratio: 1 });
   await expect(changes(page).first()).toBeInViewport();
-  await fits();
+  await expectSound(page);
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(apply).toBeInViewport({ ratio: 1 });
-  await fits();
+  await expectSound(page);
   await dock(page).getByRole("button", { name: "Discard", exact: true }).click();
   await openRework(page);
-  await fits();
+  await expectSound(page);
 });

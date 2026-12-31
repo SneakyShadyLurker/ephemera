@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { plainPng, portraitPair } from "../apps/server/test/image-fixtures.ts";
 import { figureProfileResponseSchema } from "../packages/core/src/figure/index.ts";
 import { SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
-import { expectNoOverflow, seriousAxeViolations, setPortraitViaApi } from "./support/entities.ts";
+import { setPortraitViaApi } from "./support/entities.ts";
 import {
   changed,
   editorOf,
@@ -12,6 +12,7 @@ import {
   plate,
   unreadFigureCard,
 } from "./support/figure.ts";
+import { expectSound } from "./support/layout.ts";
 import { expect, test } from "./support/test.ts";
 
 // Use the real WebGPU studio, production policy, shipped models and CPU WASM.
@@ -109,7 +110,7 @@ test("two people take the two faces of their portrait, and keep them without ano
   // The worker holds the picture, and can send nothing.
   expect(policies[0]).toContain("connect-src 'none'");
   await expect.poll(() => page.workers().length).toBe(0);
-  expect(await seriousAxeViolations(page)).toEqual([]);
+  await expectSound(page);
   await page.getByRole("checkbox", { name: "Match skin tone" }).click();
   await button(page, "Apply face").click();
   await expect(factsOf(page, SHEET_WOMAN)).toContainText("Fitted to portrait");
@@ -222,7 +223,7 @@ test("a face is fitted on a phone from two photos, after a failed download and w
   await expect(button(page, "Face")).toHaveAttribute("aria-pressed", "true");
   await expect(plate(page)).toBeInViewport({ ratio: 0.9 });
   await expect(factsOf(page, SHEET_WOMAN)).toContainText("Fitted to portrait");
-  await expectNoOverflow(page);
+  await expectSound(page);
   await ready(page);
 
   // A later edit leaves the face and the chosen view.

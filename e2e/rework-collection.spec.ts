@@ -13,7 +13,7 @@ import {
   storedCharacter,
   submitCollection,
 } from "./support/collection-rework.ts";
-import { expectNoOverflow, seriousAxeViolations } from "./support/entities.ts";
+import { expectSound } from "./support/layout.ts";
 import { ownerRequest } from "./support/rework-fixtures.ts";
 import { expect, test } from "./support/test.ts";
 
@@ -123,16 +123,9 @@ test("every phase fits a phone and passes axe", async ({ page }) => {
     { name: "Moss", script: "two" },
   ]);
   const base = baseOf("rcphone");
-  const fits = async () => {
-    // The dock's rise is a script animation, which the axe helper does not wait for.
-    const dock = collectionDock(page);
-    if ((await dock.count()) > 0) await expect(dock).toHaveCSS("opacity", "1");
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-  };
   await page.goto("/characters");
   await openCollectionRework(page);
-  await fits();
+  await expectSound(page);
   await submitCollection(page, {
     request: ownerRequest(base, "kept-phone"),
     model: "mock-fast",
@@ -140,10 +133,10 @@ test("every phase fits a phone and passes axe", async ({ page }) => {
   });
   await expect(row(page, "Moss")).toContainText("2 changes");
   await expect(collectionDock(page).getByRole("button", { name: "Stop" })).toBeInViewport();
-  await fits();
+  await expectSound(page);
   await releaseGate(base);
   await expect(dockLine(page)).toHaveText("4 changes in 2 characters to apply");
   await rowButton(page, "Moss").click();
   await expect(review(page, "Moss")).toBeVisible();
-  await fits();
+  await expectSound(page);
 });

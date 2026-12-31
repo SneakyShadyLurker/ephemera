@@ -1,4 +1,3 @@
-import AxeBuilder from "@axe-core/playwright";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import { expect } from "@playwright/test";
 import { blankCard } from "../../packages/core/src/card/schema.ts";
@@ -125,13 +124,6 @@ export async function choose(scope: Page | Locator, label: string, option: strin
   await expect(page.getByRole("listbox")).toHaveCount(0);
 }
 
-/** The form factors a layout is checked at, each in the scheme it is most often seen in. */
-export const FORM_FACTORS = [
-  { name: "phone", width: 390, height: 844, scheme: "dark" },
-  { name: "tablet", width: 820, height: 1180, scheme: "dark" },
-  { name: "desktop", width: 1440, height: 900, scheme: "light" },
-] as const;
-
 /** An autosave landed. Saves wait out a 600 ms pause and queue behind each other, so a loaded machine gets time. */
 export const saved = (page: Page) =>
   expect(page.locator("header").getByText("Saved", { exact: true })).toBeVisible({
@@ -152,82 +144,6 @@ export async function tabTo(
     await page.keyboard.press(backward ? "Shift+Tab" : "Tab");
   }
   await expect(target).toBeFocused();
-}
-
-/** Waits for finite document-timeline animations/transitions to settle, then reports serious or critical axe violations. */
-export async function seriousAxeViolations(page: Page): Promise<string[]> {
-  // Let style/media/viewport changes flush into any CSS transitions or Motion fades before polling.
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-  const sampleTransitions = () =>
-    page.evaluate(() => {
-      const transitions = document
-        .getAnimations()
-        .filter(
-          (animation) =>
-            animation.timeline === document.timeline &&
-            (animation.playState === "running" || animation.pending) &&
-            animation.effect?.getTiming().iterations !== Infinity,
-        );
-      return {
-        at: new Date().toISOString(),
-        time: performance.now(),
-        count: transitions.length,
-        transitions: transitions.slice(0, 30).map((animation) => {
-          const effect = animation.effect;
-          const target = effect instanceof KeyframeEffect ? effect.target : null;
-          return {
-            property: animation instanceof CSSTransition ? animation.transitionProperty : "waapi",
-            state: animation.playState,
-            pending: animation.pending,
-            currentTime: String(animation.currentTime),
-            timeline: animation.timeline && {
-              type: animation.timeline.constructor.name,
-              currentTime: String(animation.timeline.currentTime),
-            },
-            timing: effect?.getComputedTiming(),
-            target: target && {
-              tag: target.tagName,
-              id: target.id.slice(0, 120),
-              classes: Array.from(target.classList)
-                .slice(0, 16)
-                .map((name) => name.slice(0, 120)),
-              connected: target.isConnected,
-            },
-          };
-        }),
-      };
-    });
-  const history: Awaited<ReturnType<typeof sampleTransitions>>[] = [];
-  try {
-    await expect
-      .poll(
-        async () => {
-          const sample = await sampleTransitions();
-          history.push(sample);
-          if (history.length > 12) history.shift();
-          return sample.count;
-        },
-        { timeout: 5_000, intervals: [50, 50, 100] },
-      )
-      .toBe(0);
-  } catch (error) {
-    process.stdout.write(`Axe transition precondition ${JSON.stringify(history)}\n`);
-    throw error;
-  }
-  const { violations } = await new AxeBuilder({ page }).analyze();
-  return violations
-    .filter((violation) => violation.impact === "serious" || violation.impact === "critical")
-    .map(
-      (violation) => `${violation.id}: ${violation.nodes.map((node) => node.target).join(", ")}`,
-    );
-}
-
-/** The page is no wider than the viewport. */
-export async function expectNoOverflow(page: Page) {
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - window.innerWidth,
-  );
-  expect(overflow).toBeLessThanOrEqual(0);
 }
 
 /** A lorebook entry with the card spec's required fields; the rest from `overrides`. */

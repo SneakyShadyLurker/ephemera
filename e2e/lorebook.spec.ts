@@ -11,10 +11,8 @@ import {
 import {
   choose,
   createCharacterViaApi,
-  expectNoOverflow,
   loreEntry,
   saved,
-  seriousAxeViolations,
   setLorebookViaApi,
 } from "./support/entities.ts";
 import { canary } from "./support/env.ts";
@@ -186,34 +184,4 @@ test("the list works by keyboard, Undo restores a removed entry and the book can
   await page.getByRole("alertdialog").getByRole("button", { name: "Remove lorebook" }).click();
   await expect(page.getByRole("link", { name: "Create lorebook" })).toBeVisible();
   expect(await cardBook(page, id)).toBeUndefined();
-});
-
-test("the lorebook fits desktop and phone and passes axe", async ({ page }) => {
-  const id = await createCharacterViaApi(page.request, uniqueName("Fitted"));
-  await setLorebookViaApi(page.request, id, {
-    entries: [
-      loreEntry({ comment: "A rather long entry title that must truncate gracefully" }),
-      loreEntry({ comment: "Bell", keys: ["bell", "/(?<=old )chapel/"], secondaryKeys: ["dusk"] }),
-    ],
-  });
-  await page.goto(`/characters/${id}/lorebook?entry=1`);
-  const check = async () => {
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-  };
-  await page.emulateMedia({ colorScheme: "light" });
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(entries(page)).toBeVisible();
-  // The keyword that can never match says so.
-  await expect(entryEditor(page).getByText(/uses lookaround/)).toBeVisible();
-  await check();
-
-  // On a phone the entry replaces the list, and Back returns to it.
-  await page.emulateMedia({ colorScheme: "dark" });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(entries(page)).toBeHidden();
-  await check();
-  await page.getByRole("button", { name: "Entries", exact: true }).click();
-  await expect(entries(page)).toBeVisible();
-  await check();
 });

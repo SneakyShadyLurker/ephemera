@@ -3,14 +3,8 @@ import { SCENE_METAPROMPTS, sceneMetaprompt } from "../packages/core/src/creator
 import { chooseCharacter, clearChat, lastReply, openChat, send } from "./support/chat.ts";
 import { ART_TIMEOUT, expectBatch, portraits } from "./support/creator.ts";
 import { keptBase, mark } from "./support/creator-fixtures.ts";
-import {
-  choose,
-  closeSession,
-  expectNoOverflow,
-  openSession,
-  patchSettings,
-  seriousAxeViolations,
-} from "./support/entities.ts";
+import { choose, closeSession, openSession, patchSettings } from "./support/entities.ts";
+import { expectSound } from "./support/layout.ts";
 import {
   chatPortrait,
   recordScene,
@@ -152,8 +146,7 @@ test("on a phone a picture can be stopped, says why it failed and is painted aga
   // Whole, its caption included, inside the visible story.
   await expect(sceneItems(page)).toHaveCount(1);
   await expect(sceneItems(page)).toBeInViewport({ ratio: 1 });
-  await expectNoOverflow(page);
-  expect(await seriousAxeViolations(page)).toEqual([]);
+  await expectSound(page);
 });
 
 test("a selfie a turn talks about is developed after it, and the story follows it", async ({
@@ -244,7 +237,7 @@ test("a picture opens larger, and the viewer steps through all of the chat's", a
   await expect(viewer).toContainText("2 / 2");
   await page.keyboard.press("ArrowLeft");
   await expect(viewer).toContainText("1 / 2");
-  expect(await seriousAxeViolations(page)).toEqual([]);
+  await expectSound(page);
   await page.keyboard.press("Escape");
   await expect(viewer).toHaveCount(0);
   await expect(larger.first()).toBeFocused();

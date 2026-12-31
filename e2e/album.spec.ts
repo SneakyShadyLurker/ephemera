@@ -3,8 +3,8 @@ import { albumWith, drawnWidth, openAlbum, prints, storedAlbum, viewer } from ".
 import { uniqueName } from "./support/cards.ts";
 import { clearChat, headerAction } from "./support/chat.ts";
 import { ART_TIMEOUT } from "./support/creator.ts";
-import { expectNoOverflow, seriousAxeViolations } from "./support/entities.ts";
 import { boundHeaders } from "./support/env.ts";
+import { expectSound } from "./support/layout.ts";
 import { exchange, memoryChat, rememberNow, storedMemory } from "./support/memory.ts";
 import { sceneButton, scenePicture } from "./support/scene.ts";
 import { expect, test } from "./support/test.ts";
@@ -63,7 +63,7 @@ test("the viewer steps through the album, saves captions and deletes after a que
   await comfy({ mode: "plain" });
   const characterId = await albumWith(request, uniqueName("Maren"), 3);
   await openAlbum(page, characterId);
-  expect(await seriousAxeViolations(page)).toEqual([]);
+  await expectSound(page);
   await prints(page).first().click();
   const position = viewer(page).getByRole("status").first();
   await expect(position).toContainText("picture 1 of 3");
@@ -71,7 +71,7 @@ test("the viewer steps through the album, saves captions and deletes after a que
   await page.keyboard.press("ArrowRight");
   await page.keyboard.press("ArrowRight");
   await expect(position).toContainText("picture 3 of 3");
-  expect(await seriousAxeViolations(page)).toEqual([]);
+  await expectSound(page);
 
   // A caption that cannot be saved holds its page; saved, it lets go.
   await page.route("**/api/album/pictures/*", (route) =>
@@ -122,7 +122,7 @@ test("on a phone the album fits, a swipe turns the page, and Details holds the w
   try {
     const page = await context.newPage();
     await openAlbum(page, characterId);
-    await expectNoOverflow(page);
+    await expectSound(page);
     await prints(page).first().tap();
     const position = viewer(page).getByRole("status").first();
     await expect(position).toContainText("picture 1 of 3");
@@ -135,7 +135,7 @@ test("on a phone the album fits, a swipe turns the page, and Details holds the w
     const details = page.getByRole("dialog", { name: "Details" });
     await details.getByLabel("Caption").tap();
     await details.getByLabel("Caption").fill("Our first evening");
-    expect(await seriousAxeViolations(page)).toEqual([]);
+    await expectSound(page);
     await details.getByRole("button", { name: "Done" }).tap();
     await details.getByRole("button", { name: "Close details" }).tap();
     await expect(details).toHaveCount(0);

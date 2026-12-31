@@ -3,14 +3,9 @@ import { EVENT_DIRECTION } from "../packages/core/src/events/event.ts";
 import { eventsResponseSchema } from "../packages/core/src/responses.ts";
 import { uniqueName } from "./support/cards.ts";
 import { headerAction, lastReply, send, upstreamRecords } from "./support/chat.ts";
-import {
-  createCharacterViaApi,
-  createEventViaApi,
-  expectNoOverflow,
-  patchSettings,
-  seriousAxeViolations,
-} from "./support/entities.ts";
+import { createCharacterViaApi, createEventViaApi, patchSettings } from "./support/entities.ts";
 import { canary } from "./support/env.ts";
+import { expectSound } from "./support/layout.ts";
 import { expect, test } from "./support/test.ts";
 
 /* Chance 100 always fires and 0 never does, so nothing here is left to chance. */
@@ -115,10 +110,6 @@ test("a new event on a phone and an open one on the Lorebooks screen fit and pas
   page,
   request,
 }) => {
-  const check = async () => {
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-  };
   // The phone's chat menu goes straight to a new event.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ colorScheme: "dark" });
@@ -128,7 +119,7 @@ test("a new event on a phone and an open one on the Lorebooks screen fit and pas
   await expect(
     instruction(page.getByRole("dialog", { name: "Events", exact: true })),
   ).toBeFocused();
-  await check();
+  await expectSound(page);
 
   await createEventViaApi(
     request,
@@ -139,5 +130,5 @@ test("a new event on a phone and an open one on the Lorebooks screen fit and pas
   await openEvents(page);
   await page.getByRole("button", { name: /^The harbour lantern/ }).click();
   await expect(instruction(page)).toBeVisible();
-  await check();
+  await expectSound(page);
 });

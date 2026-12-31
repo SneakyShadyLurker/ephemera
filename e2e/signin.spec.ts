@@ -4,15 +4,13 @@ import { lastReply, openChat, send, turns, upstreamRecords } from "./support/cha
 import { portraitPng } from "./support/creator-fixtures.ts";
 import {
   createCharacterViaApi,
-  expectNoOverflow,
-  FORM_FACTORS,
   patchSettings,
   readSettings,
   saved,
-  seriousAxeViolations,
   setPortraitViaApi,
 } from "./support/entities.ts";
 import { APP_SERVER, boundHeaders, canary, freshUser, swagHeaders } from "./support/env.ts";
+import { expectSoundOnDevices } from "./support/layout.ts";
 import { expire, notice, sendExpired, signInThroughPortal } from "./support/signin.ts";
 import { appOrigin, expect, test } from "./support/test.ts";
 import { codeArrived } from "./support/waits.ts";
@@ -45,12 +43,7 @@ test("a message sent into an expired session waits, and goes out once when the s
   const routes = await sendExpired(page, context, line);
   await expect(lastReply(page)).toHaveAttribute("data-status", "waiting");
   await expect(notice(page)).toContainText("Your message is kept");
-  for (const { width, height, scheme } of [FORM_FACTORS[0], FORM_FACTORS[2]]) {
-    await page.setViewportSize({ width, height });
-    await page.emulateMedia({ colorScheme: scheme });
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-  }
+  await expectSoundOnDevices(page);
   // The other screens still open, and the chat and a new draft are there on the way back.
   const message = page.getByLabel("Message", { exact: true });
   const draft = canary("draft");

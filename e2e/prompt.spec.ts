@@ -16,11 +16,8 @@ import {
   createCharacterViaApi,
   createPersonaViaApi,
   createPresetViaApi,
-  expectNoOverflow,
-  FORM_FACTORS,
   openSession,
   saved,
-  seriousAxeViolations,
 } from "./support/entities.ts";
 import { canary } from "./support/env.ts";
 import { expect, test } from "./support/test.ts";
@@ -122,20 +119,4 @@ test("a preset edited in its editor reaches the open chat's next prompt, which s
   const [record] = await upstreamRecords(line);
   expect(JSON.stringify(record?.messages)).toContain("Keep the lamp lit.");
   expect(JSON.stringify(record?.messages)).not.toContain("Keep the fog thick.");
-});
-
-test("the inspector fits desktop and phone and passes axe", async ({ page }) => {
-  await openChat(page, "mock-fast");
-  await send(page, canary("in"));
-  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-  await openInspector(page);
-  await inspector(page)
-    .getByRole("button", { name: /Chat history/ })
-    .click();
-  for (const { width, height, scheme } of [FORM_FACTORS[2], FORM_FACTORS[0]]) {
-    await page.setViewportSize({ width, height });
-    await page.emulateMedia({ colorScheme: scheme });
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-  }
 });

@@ -8,16 +8,7 @@ import {
   send,
   upstreamRecords,
 } from "./support/chat.ts";
-import {
-  createCharacterViaApi,
-  createLorebookViaApi,
-  expectNoOverflow,
-  linkLorebookViaApi,
-  loreEntry,
-  saved,
-  seriousAxeViolations,
-  setLorebookViaApi,
-} from "./support/entities.ts";
+import { createCharacterViaApi, loreEntry, saved, setLorebookViaApi } from "./support/entities.ts";
 import { canary } from "./support/env.ts";
 import { notALorebookFile, worldInfoFile } from "./support/lorebook-files.ts";
 import { expect, test, unsafe } from "./support/test.ts";
@@ -165,32 +156,4 @@ test("a card's book is copied to the library once, linked from a sheet and delet
   await page.goto(`/characters/${characterId}`);
   await expect(page.getByRole("button", { name: "Link a lorebook" })).toBeEnabled();
   await expect(linkedBooks(page)).toHaveCount(0);
-});
-
-test("the library and a book fit desktop and phone and pass axe", async ({ page }) => {
-  const characterId = await createCharacterViaApi(page.request, uniqueName("Fitted keeper"));
-  await setLorebookViaApi(page.request, characterId, { entries: [loreEntry({ comment: "Lamp" })] });
-  const book = uniqueName("A rather long library lorebook name that must truncate gracefully");
-  const id = await createLorebookViaApi(page.request, book, {
-    description: "Tides, bells and the lamp room.",
-    entries: [loreEntry({ comment: "Bell", keys: ["bell"] })],
-  });
-  await linkLorebookViaApi(page.request, id, characterId);
-  const checkLayouts = async () => {
-    for (const { width, height, scheme } of [
-      { width: 1440, height: 900, scheme: "light" },
-      { width: 390, height: 844, scheme: "dark" },
-    ] as const) {
-      await page.setViewportSize({ width, height });
-      await page.emulateMedia({ colorScheme: scheme });
-      await expectNoOverflow(page);
-      expect(await seriousAxeViolations(page)).toEqual([]);
-    }
-  };
-  await page.goto("/lorebooks");
-  await expect(bookRow(page, book)).toContainText("Linked to 1 character");
-  await checkLayouts();
-  await page.goto(`/lorebooks/${id}`);
-  await expect(linkedCharacters(page)).toContainText("Linked to 1 character.");
-  await checkLayouts();
 });

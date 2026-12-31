@@ -25,12 +25,11 @@ import { ART_TIMEOUT } from "./support/creator.ts";
 import { portraitPng } from "./support/creator-fixtures.ts";
 import {
   createCharacterViaApi,
-  expectNoOverflow,
   patchSettings,
   saved,
-  seriousAxeViolations,
   setPortraitViaApi,
 } from "./support/entities.ts";
+import { expectSound } from "./support/layout.ts";
 import { expect, test } from "./support/test.ts";
 
 /*
@@ -94,7 +93,7 @@ test("the cast follows the story, and the owner's corrections reach the narrator
     hair: "short silver hair",
     outfit: "a red scarf",
   });
-  expect(await seriousAxeViolations(page)).toEqual([]);
+  await expectSound(page);
   await page.keyboard.press("Escape");
   await expect(record).toHaveCount(0);
   await expect(castEntry(page, SEEDED)).toBeFocused();
@@ -144,13 +143,12 @@ test.describe("on a phone", () => {
     await setPortraitViaApi(request, characterId, portraitPng("cast-phone"));
     await page.goto("/");
     await expect(castEntry(page, SEEDED)).toBeVisible();
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
+    await expectSound(page);
 
     await page.getByRole("button", { name: "Show the cast", exact: true }).click();
     const roster = castRecord(page, "Cast");
     await expect(roster).toContainText(KEEPER_WOMAN_OUTFIT);
-    expect(await seriousAxeViolations(page)).toEqual([]);
+    await expectSound(page);
     await roster
       .getByRole("navigation", { name: "Go to someone" })
       .getByRole("button", { name: SHEET_WOMAN })

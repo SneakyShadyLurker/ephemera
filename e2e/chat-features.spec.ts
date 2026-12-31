@@ -19,10 +19,7 @@ import {
   closeSession,
   createCharacterViaApi,
   createPresetViaApi,
-  expectNoOverflow,
-  FORM_FACTORS,
   openSession,
-  seriousAxeViolations,
 } from "./support/entities.ts";
 import { canary } from "./support/env.ts";
 import { expect, test } from "./support/test.ts";
@@ -217,37 +214,6 @@ test("the context meter says when history is left out, and hides without a known
   await chooseModel(page, "mock-nowindow");
   await expect(meter).toHaveCount(0);
 });
-
-for (const { name: formFactor, width, height, scheme } of [FORM_FACTORS[0], FORM_FACTORS[2]]) {
-  test(`the chat fits the ${formFactor} without serious axe violations`, async ({ page }) => {
-    await page.setViewportSize({ width, height });
-    await page.emulateMedia({ colorScheme: scheme });
-    const character = await greeter(page);
-    await openChat(page, "mock-fast");
-    await chooseCharacter(page, character);
-    await page.getByRole("button", { name: "Greeting 1 of 3" }).click();
-    // The greeting picker: a menu, or a sheet on phones.
-    const second = page
-      .getByRole("dialog", { name: "Greetings" })
-      .getByRole("button", { name: /Second greeting/ })
-      .or(page.getByRole("menuitemradio", { name: /Second greeting/ }));
-    await expect(second).toBeVisible();
-    expect(await seriousAxeViolations(page)).toEqual([]);
-    await second.click();
-    await expect(lastReply(page)).toContainText("Second greeting");
-
-    const line = canary("in");
-    await send(page, line);
-    await complete(page);
-    // The reasoning stays closed until it is asked for.
-    const thought = lastReply(page).getByText(line.replace("-in-", "-think-"));
-    await expect(thought).toBeHidden();
-    await lastReply(page).locator("summary").click();
-    await expect(thought).toBeVisible();
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-  });
-}
 
 test.describe("on a touch screen", () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });

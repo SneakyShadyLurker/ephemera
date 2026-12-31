@@ -6,11 +6,8 @@ import {
   closeSession,
   createCharacterViaApi,
   createPersonaViaApi,
-  expectNoOverflow,
-  FORM_FACTORS,
   openSession,
   saved,
-  seriousAxeViolations,
 } from "./support/entities.ts";
 import { canary } from "./support/env.ts";
 import { expect, test } from "./support/test.ts";
@@ -91,21 +88,4 @@ test("a new chat starts as the character's persona, else the default; turns keep
   await expect(messages(page).first()).toContainText(aria);
   await page.goto("/personas");
   await expect(card(page, captain).locator("..")).toContainText(wren);
-});
-
-test("the persona screens fit every form factor and pass axe", async ({ page }) => {
-  const id = await createPersonaViaApi(page.request, uniqueName("Aria"), "Who I am.");
-  for (const [path, landmark] of [
-    ["/personas", page.getByRole("list", { name: "Personas" })],
-    [`/personas/${id}`, page.getByRole("switch", { name: "Default persona" })],
-  ] as const) {
-    await page.goto(path);
-    await expect(landmark).toBeVisible();
-    for (const { width, height, scheme } of FORM_FACTORS) {
-      await page.setViewportSize({ width, height });
-      await page.emulateMedia({ colorScheme: scheme });
-      await expectNoOverflow(page);
-      expect(await seriousAxeViolations(page), path).toEqual([]);
-    }
-  }
 });

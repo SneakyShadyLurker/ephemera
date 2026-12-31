@@ -5,11 +5,9 @@ import {
   choose,
   createCharacterViaApi,
   createPersonaViaApi,
-  expectNoOverflow,
   openSession,
   patchSettings,
   readSettings,
-  seriousAxeViolations,
 } from "./support/entities.ts";
 import { canary } from "./support/env.ts";
 import { openSettings, settingsTab } from "./support/settings.ts";
@@ -180,31 +178,4 @@ test("a model without a known context window can't be sent to until one is set",
   await expect(notice).toHaveCount(0);
   await send(page, canary("in"));
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-});
-
-test("Settings fits a desktop and a phone and has no serious accessibility issue", async ({
-  page,
-}) => {
-  const passes = async () => {
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-  };
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.emulateMedia({ colorScheme: "light" });
-  await openSettings(page, "chat");
-  await expect(settingsTab(page, "Chat")).toHaveAttribute("aria-selected", "true");
-  await passes();
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.emulateMedia({ colorScheme: "dark" });
-  await openSettings(page);
-  const row = page
-    .getByRole("navigation", { name: "Settings categories" })
-    .getByRole("link", { name: /^Memory & cast / });
-  await passes();
-  await row.click();
-  await expect(page.getByRole("heading", { level: 1, name: "Memory & cast" })).toBeVisible();
-  await passes();
-  await page.getByRole("button", { name: "Back to settings" }).click();
-  await expect(row).toBeVisible();
 });

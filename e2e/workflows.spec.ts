@@ -2,13 +2,8 @@ import type { Page } from "@playwright/test";
 import { uniqueName } from "./support/cards.ts";
 import { ART_TIMEOUT, COPY, expectBatch, recordArt } from "./support/creator.ts";
 import { keptBase, ownerDescription } from "./support/creator-fixtures.ts";
-import {
-  choose,
-  expectNoOverflow,
-  FORM_FACTORS,
-  readSettings,
-  seriousAxeViolations,
-} from "./support/entities.ts";
+import { choose, readSettings } from "./support/entities.ts";
+import { DEVICES, expectSound } from "./support/layout.ts";
 import { sceneButton, sceneChat, scenePicture } from "./support/scene.ts";
 import { expect, test } from "./support/test.ts";
 import {
@@ -68,18 +63,16 @@ test("a workflow file is imported with its output chosen, on every screen size",
   await choose(panel, "Output node", SECOND_SAVER);
   const name = uniqueName("Lighthouse");
   await panel.getByRole("textbox", { name: "Name", exact: true }).fill(name);
-  for (const { width, height } of FORM_FACTORS) {
-    await page.setViewportSize({ width, height });
-    await expectNoOverflow(page);
+  for (const { viewport } of DEVICES) {
+    await page.setViewportSize(viewport);
     await save.scrollIntoViewIfNeeded();
     await expect(save).toBeInViewport({ ratio: 1 });
-    expect(await seriousAxeViolations(page)).toEqual([]);
+    await expectSound(page);
   }
   await save.click();
   await expect(panel).toHaveCount(0);
   await expect(workflowRow(page, name)).toContainText("Ready");
-  await expectNoOverflow(page);
-  expect(await seriousAxeViolations(page)).toEqual([]);
+  await expectSound(page);
 });
 
 test("a file that cannot be read says why, and one read but not saved is not lost by accident", async ({

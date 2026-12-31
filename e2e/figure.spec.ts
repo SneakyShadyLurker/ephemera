@@ -2,14 +2,9 @@ import type { APIRequestContext } from "@playwright/test";
 import { uniqueName } from "./support/cards.ts";
 import { FIGURE_CARD, SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
 import { chatMenuButton, openChat, upstreamRecords } from "./support/chat.ts";
-import {
-  createCharacterViaApi,
-  expectNoOverflow,
-  FORM_FACTORS,
-  patchSettings,
-  seriousAxeViolations,
-} from "./support/entities.ts";
+import { createCharacterViaApi, patchSettings } from "./support/entities.ts";
 import { editorOf, factsOf, openFigure, plate, withCast } from "./support/figure.ts";
+import { expectSoundOnDevices } from "./support/layout.ts";
 import { expect, test, unsafe } from "./support/test.ts";
 
 /*
@@ -51,12 +46,7 @@ test("a group card leads to its people's figures, which fit and read well at eve
   // The card gives no cup size, so the figure says that its own is a guess.
   await expect(woman.locator("div").filter({ hasText: "EU " })).toContainText("estimated");
   await expect(factsOf(page, SHEET_MAN)).toContainText("185 cm");
-  for (const { width, height, scheme } of FORM_FACTORS) {
-    await page.setViewportSize({ width, height });
-    await page.emulateMedia({ colorScheme: scheme });
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
-  }
+  await expectSoundOnDevices(page);
   await page.getByRole("button", { name: SHEET_MAN }).click();
   await expect(woman).toBeHidden();
 });

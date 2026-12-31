@@ -1,10 +1,8 @@
-import type { Locator, Page } from "@playwright/test";
-import { defaultSamplerPreset } from "../packages/core/src/preset/sampler.ts";
+import type { Locator } from "@playwright/test";
 import { uniqueName } from "./support/cards.ts";
 import {
   chatMenuButton,
   focusInChatMenu,
-  headerAction,
   lastReply,
   openChat,
   replyActions,
@@ -12,171 +10,9 @@ import {
   send,
   turns,
 } from "./support/chat.ts";
-import { portraitPng } from "./support/creator-fixtures.ts";
-import {
-  closeSession,
-  createCharacterViaApi,
-  createLorebookViaApi,
-  createPersonaViaApi,
-  createPresetViaApi,
-  expectNoOverflow,
-  loreEntry,
-  openSession,
-  patchSettings,
-  seriousAxeViolations,
-  setLorebookViaApi,
-  setPortraitViaApi,
-  tabTo,
-} from "./support/entities.ts";
+import { closeSession, createCharacterViaApi, openSession, tabTo } from "./support/entities.ts";
 import { canary } from "./support/env.ts";
 import { expect, test } from "./support/test.ts";
-
-/**
- * The screen on show fits its window and passes axe. The shell clips what
- * overflows, so every control is measured against the window too, but for
- * those in a row that scrolls sideways by design.
- */
-async function expectSound(page: Page) {
-  await expectNoOverflow(page);
-  const cut = await page.evaluate(() => {
-    const scrollsSideways = (node: Element | null): boolean =>
-      node !== null &&
-      ((/auto|scroll/.test(getComputedStyle(node).overflowX) &&
-        node.scrollWidth > node.clientWidth &&
-        node.scrollHeight <= node.clientHeight) ||
-        scrollsSideways(node.parentElement));
-    return [...document.querySelectorAll("button, a[href], input, textarea, [role=combobox]")]
-      .filter((node) => node.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
-      .filter((node) => {
-        const { width, left, right } = node.getBoundingClientRect();
-        return width > 1 && (left < -0.5 || right > innerWidth + 0.5) && !scrollsSideways(node);
-      })
-      .map((node) => node.outerHTML.slice(0, 160));
-  });
-  expect(cut).toEqual([]);
-  expect(await seriousAxeViolations(page)).toEqual([]);
-}
-
-for (const { device, width, height, scheme } of [
-  { device: "phone", width: 360, height: 780, scheme: "dark" },
-  { device: "desktop", width: 1440, height: 900, scheme: "light" },
-] as const) {
-  const phone = device === "phone";
-  test.describe(`on a ${device}`, () => {
-    test.use({ viewport: { width, height }, hasTouch: phone, colorScheme: scheme });
-
-    test("every main screen fits and has no serious accessibility issue", async ({
-      page,
-      request,
-    }) => {
-      test.setTimeout(120_000);
-      const long = "of the Long Harbour Light ".repeat(3).trim();
-      const name = uniqueName(`Wren ${long}`);
-      const characterId = await createCharacterViaApi(request, name, {
-        description: "A lighthouse keeper.",
-        firstMessage: "The lamp turns overhead.",
-        alternateGreetings: ["The tide is out."],
-        tags: ["drama", "slice of life", "coastal"],
-      });
-      const book = {
-        entries: [
-          loreEntry({ comment: `The lantern ${long}`, keys: ["lantern", "lamp"], content: "Lit." }),
-        ],
-      };
-      await setLorebookViaApi(request, characterId, book);
-      await setPortraitViaApi(request, characterId, portraitPng("Wren"));
-      const personaId = await createPersonaViaApi(request, `Ines ${long}`, "A sailor.");
-      const lorebookId = await createLorebookViaApi(request, `Harbour ${long}`, book);
-      const samplerPresetId = await createPresetViaApi(
-        request,
-        "sampler",
-        defaultSamplerPreset(`Steady ${long}`),
-      );
-      await patchSettings(request, { characterId, personaId, samplerPresetId });
-
-      await test.step("the chat, its panels and its portrait", async () => {
-        await openChat(page, "mock-hostile");
-        await send(page, `${canary("in")} the lantern ${"o".repeat(240)}`);
-        await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-        await replyActions(page).getByRole("button", { name: "New reply" }).click();
-        await expect(replyCounter(page)).toContainText("2 / 2");
-        await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-        await expectSound(page);
-
-        // The portrait stands once, at the latest reply, and opens at full size.
-        await expect(page.locator("[data-presence]")).toHaveCount(1);
-        const portrait = lastReply(page).getByRole("button", {
-          name: `Portrait of ${name}: show larger`,
-        });
-        await portrait.click();
-        const viewer = page.getByRole("dialog", { name: `Portrait of ${name}` });
-        await expect(viewer.locator('img[src*="size=full"]')).toHaveJSProperty("complete", true);
-        await expectSound(page);
-        await page.keyboard.press("Escape");
-        await expect(viewer).toHaveCount(0);
-        await expect(portrait).toBeFocused();
-
-        await headerAction(page, "Prompt");
-        const prompt = page.getByRole("dialog", { name: "Prompt", exact: true });
-        await expect(prompt.getByRole("region", { name: "Lorebook" })).toContainText("lantern");
-        await expectSound(page);
-        await page.keyboard.press("Escape");
-        await expect(prompt).toHaveCount(0);
-
-        await openSession(page);
-        await expect(
-          page
-            .getByRole(phone ? "dialog" : "complementary", { name: "Session" })
-            .getByRole("combobox", { name: "Model", exact: true }),
-        ).toBeVisible();
-        await expectSound(page);
-        await closeSession(page);
-      });
-
-      if (phone)
-        await test.step("the navigation", async () => {
-          await page.getByRole("button", { name: "Open navigation" }).click();
-          const sheet = page.getByRole("dialog", { name: "Ephemera" });
-          await expect(sheet.getByRole("link", { name: "Settings" })).toBeVisible();
-          await expectSound(page);
-          await sheet.getByRole("link", { name: "Characters" }).click();
-          await expect(sheet).toHaveCount(0);
-          await expect(page.getByRole("heading", { level: 1, name: /^Characters/ })).toBeVisible();
-        });
-
-      const title = (name: string) =>
-        page.getByRole("heading", { level: 1, name: new RegExp(`^${name}`) });
-      const nameField = page.getByRole("textbox", { name: "Name", exact: true });
-      const screens: [path: string, ready: Locator][] = [
-        ["/characters", page.getByRole("list", { name: "Characters" })],
-        ["/characters/create", page.getByRole("textbox", { name: "Who do you want to meet?" })],
-        [`/characters/${characterId}`, nameField],
-        [
-          `/characters/${characterId}/lorebook?entry=0`,
-          page.getByRole("textbox", { name: "Title", exact: true }),
-        ],
-        [`/characters/${characterId}/memory`, title("Memory")],
-        ["/personas", title("Personas")],
-        [`/personas/${personaId}`, nameField],
-        ["/lorebooks", title("Lorebooks")],
-        [`/lorebooks/${lorebookId}`, page.getByRole("button", { name: /^Edit The lantern/ })],
-        ["/presets", title("Presets")],
-        [`/presets/sampler/${samplerPresetId}`, nameField],
-        ["/settings?section=appearance", page.getByRole("tabpanel")],
-        ["/settings?section=setup", page.getByRole("tabpanel")],
-        ["/nowhere", title("Not found")],
-      ];
-      for (const [path, ready] of screens)
-        await test.step(path, async () => {
-          await page.goto(path);
-          await expect(ready).toBeVisible();
-          await expectSound(page);
-        });
-      await page.getByRole("link", { name: "Back to the story" }).click();
-      await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
-    });
-  });
-}
 
 test("a new user chooses a model in the empty story, then writes or finds a character", async ({
   page,

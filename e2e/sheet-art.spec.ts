@@ -1,6 +1,7 @@
 import { ART_TIMEOUT, expectBatch, portraits, recordArt } from "./support/creator.ts";
 import { keptBase } from "./support/creator-fixtures.ts";
-import { expectNoOverflow, patchSettings, seriousAxeViolations } from "./support/entities.ts";
+import { patchSettings } from "./support/entities.ts";
+import { expectSound } from "./support/layout.ts";
 import {
   asStoredPortrait,
   createArtCharacter,
@@ -94,7 +95,6 @@ test("the studio fits desktop and phone layouts and passes axe", async ({
     await expectBatch(page);
     for (const action of ["Use as portrait", "New art"])
       await expect(studio(page).getByRole("button", { name: action })).toBeInViewport({ ratio: 1 });
-    await expectNoOverflow(page);
-    expect(await seriousAxeViolations(page)).toEqual([]);
+    await expectSound(page);
   }
 });

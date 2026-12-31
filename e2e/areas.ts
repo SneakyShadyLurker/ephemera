@@ -28,6 +28,7 @@ export const AREAS = {
       "chat-features.spec.ts",
       "chat.spec.ts",
       "hostile.spec.ts",
+      "layout.spec.ts",
       "prompt.spec.ts",
       "restart.spec.ts",
       "retention.spec.ts",
@@ -51,7 +52,7 @@ export const AREAS = {
       ...server("persistence/characters.ts", "persistence/portrait"),
       ...core("card/", "native-files.ts"),
     ],
-    specs: ["autosave.spec.ts", "characters.spec.ts", "hostile.spec.ts"],
+    specs: ["autosave.spec.ts", "characters.spec.ts", "hostile.spec.ts", "layout.spec.ts"],
   },
   personas: {
     source: [
@@ -59,7 +60,7 @@ export const AREAS = {
       ...server("personas.ts", "persistence/personas.ts"),
       ...core("persona.ts"),
     ],
-    specs: ["hostile.spec.ts", "personas.spec.ts"],
+    specs: ["hostile.spec.ts", "layout.spec.ts", "personas.spec.ts"],
   },
   presets: {
     source: [
@@ -67,7 +68,7 @@ export const AREAS = {
       ...server("presets.ts", "persistence/presets.ts"),
       ...core("preset/"),
     ],
-    specs: ["hostile.spec.ts", "presets.spec.ts"],
+    specs: ["hostile.spec.ts", "layout.spec.ts", "presets.spec.ts"],
   },
   creator: {
     source: [
@@ -76,7 +77,13 @@ export const AREAS = {
       ...core("creator/"),
       ...support("sheet-art.ts"),
     ],
-    specs: ["creator-retention.spec.ts", "creator.spec.ts", "restart.spec.ts", "sheet-art.spec.ts"],
+    specs: [
+      "creator-retention.spec.ts",
+      "creator.spec.ts",
+      "layout.spec.ts",
+      "restart.spec.ts",
+      "sheet-art.spec.ts",
+    ],
   },
   rework: {
     source: [
@@ -93,7 +100,7 @@ export const AREAS = {
       ...core("lorebook/"),
       ...support("lorebook-files.ts"),
     ],
-    specs: ["lorebook.spec.ts", "lorebooks.spec.ts", "retention.spec.ts"],
+    specs: ["layout.spec.ts", "lorebook.spec.ts", "lorebooks.spec.ts", "retention.spec.ts"],
   },
   events: {
     source: [
@@ -111,7 +118,7 @@ export const AREAS = {
       ...core("memory/"),
       ...support("memory"),
     ],
-    specs: ["memory-retention.spec.ts", "memory.spec.ts"],
+    specs: ["layout.spec.ts", "memory-retention.spec.ts", "memory.spec.ts"],
   },
   album: {
     source: [
@@ -148,7 +155,7 @@ export const AREAS = {
       ...server("persistence/palettes.ts", "persistence/settings.ts"),
       ...core("models.ts", "palettes.ts", "settings.ts"),
     ],
-    specs: ["settings.spec.ts"],
+    specs: ["layout.spec.ts", "settings.spec.ts"],
   },
   signin: {
     source: [
@@ -159,7 +166,7 @@ export const AREAS = {
   },
   design: {
     source: [...web("app/", "assets/", "components/", "lib/", "styles.css")],
-    specs: ["design.spec.ts", "story-scroll.spec.ts"],
+    specs: ["design.spec.ts", "layout.spec.ts", "story-scroll.spec.ts"],
   },
 } as const satisfies Record<string, Area>;
 
