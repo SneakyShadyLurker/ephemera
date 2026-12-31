@@ -9,7 +9,7 @@ expectations fail the load.
 | `.ui.json` | Standard UI export (Menu > File > Export), except the hand-converted version 1 root |
 | `.api.json` | API export from the same graph |
 | `.object_info.json` | Server metadata for the graph's node classes, excluding frontend-only nodes and subgraph instances |
-| `.expect.json` | API-to-UI execution ID map (`node` or `<instance>:<inner>`), omitted nodes, and expected outcomes for both formats. Refusals include a `code` and `stage` (`convert` or `gate`). |
+| `.expect.json` | Expected outcomes for both formats. Refusals include a `code` and `stage` (`convert` or `gate`). |
 
 ## Source
 

@@ -5,7 +5,7 @@ import {
 } from "../src/preset/index.ts";
 
 /** A one-line main prompt, so tests read the assembly rather than the default's instructions. */
-export const PLAIN_MAIN_PROMPT =
+const PLAIN_MAIN_PROMPT =
   "Write {{char}}'s next reply in this roleplay with {{user}}. Stay in character, move the scene forward, and never write {{user}}'s actions or words.";
 
 /**
