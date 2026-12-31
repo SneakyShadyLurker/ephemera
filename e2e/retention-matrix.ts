@@ -4,107 +4,105 @@ export const SERVER_HOPS = ["S-data", "S-tmp", "S-log", "S-home", "S-repo"] as c
 export type ServerHop = (typeof SERVER_HOPS)[number];
 
 /**
- * The rows of docs/ARCHITECTURE.md § Retention matrix, by canary label and
- * owning producer spec; a unit test keeps the two label sets equal. Restart
- * rows bring their own server, so the main check only scans the repository
- * for them.
+ * The retention matrix: every class of content that must not persist and
+ * every way it can end, by the label its canaries carry
+ * (`<marker>-<label>-<id>`) and the spec that produces it. A producer proves
+ * that the canary reached its surface; the spec then scans the browser's hops
+ * for it and e2e/server-writes.check.ts the servers'.
  */
-export const MATRIX_ROWS = {
-  in: { row: "input", owner: "retention.spec.ts" },
-  draft: { row: "draft", owner: "retention.spec.ts" },
-  out: { row: "output", owner: "retention.spec.ts" },
-  think: { row: "reasoning", owner: "retention.spec.ts" },
-  cnote: { row: "Character's Note", owner: "retention.spec.ts" },
-  prompt: { row: "inspector prompt", owner: "retention.spec.ts" },
-  lore: { row: "lorebook activation", owner: "retention.spec.ts" },
-  timed: { row: "lorebook timed effects", owner: "retention.spec.ts" },
-  event: { row: "event state", owner: "retention.spec.ts" },
-  macro: { row: "local and global macro variables", owner: "retention.spec.ts" },
-  swipe: { row: "swipes", owner: "retention.spec.ts" },
-  edit: { row: "edits", owner: "retention.spec.ts" },
-  cont: { row: "continuations", owner: "retention.spec.ts" },
-  imp: { row: "impersonated drafts", owner: "retention.spec.ts" },
-  err: { row: "upstream error", owner: "retention.spec.ts" },
-  stop: { row: "cancellation", owner: "retention.spec.ts" },
-  clear: { row: "Clear during streaming", owner: "retention.spec.ts" },
-  drop: { row: "connection lost mid-reply", owner: "retention.spec.ts" },
-  big: { row: "oversized chat", owner: "retention.spec.ts" },
-  bf: { row: "back/forward", owner: "retention.spec.ts" },
-  reload: { row: "reload", owner: "retention.spec.ts" },
-  expiry: { row: "session expiry mid-send", owner: "retention.spec.ts" },
-  bad: { row: "malformed requests", owner: "retention.spec.ts" },
-  rst: {
-    row: "server restart mid-stream",
-    owner: "restart.spec.ts",
-    serverHops: ["S-repo"],
+const ROWS = {
+  "retention.spec.ts": {
+    in: "input",
+    out: "output",
+    think: "reasoning",
+    cnote: "chat sent beside a Character's Note",
+    lore: "lorebook activation",
+    prompt: "inspector prompt",
+    swipe: "swipes",
+    cont: "continuations",
+    imp: "impersonated drafts",
+    draft: "draft",
+    edit: "edits",
+    bf: "back/forward",
+    timed: "lorebook timed effects",
+    event: "event state",
+    macro: "local and global macro variables",
+    reload: "reload",
+    big: "oversized chat",
+    err: "upstream error",
+    stop: "cancellation",
+    clear: "Clear during streaming",
+    drop: "connection lost mid-reply",
+    expiry: "session expiry mid-send",
+    bad: "malformed requests",
   },
-  mem: { row: "memory: the remembered span", owner: "retention.spec.ts" },
-  memerr: { row: "memory: upstream error", owner: "retention.spec.ts" },
-  memclear: { row: "memory: Clear mid-call", owner: "retention.spec.ts" },
-  memfold: { row: "memory: a span folded in a request", owner: "retention.spec.ts" },
-  cast: { row: "cast register: the keeper's answer", owner: "cast-retention.spec.ts" },
-  casterr: { row: "cast register: keeper upstream error", owner: "cast-retention.spec.ts" },
-  castclear: { row: "cast register: Clear mid-call", owner: "cast-retention.spec.ts" },
-  castedit: { row: "cast register: an owner correction", owner: "cast-retention.spec.ts" },
-  castsheet: { row: "cast sheet: character data", owner: "cast-retention.spec.ts" },
-  memcast: { row: "memory cast: source and scene state", owner: "cast-retention.spec.ts" },
-  crok: { row: "creation drafts: success before Keep", owner: "creator-retention.spec.ts" },
-  crdiscard: { row: "creation drafts: Discard", owner: "creator-retention.spec.ts" },
-  crrewrite: { row: "creation drafts: Rewrite", owner: "creator-retention.spec.ts" },
-  crretry: { row: "creation drafts: automatic retry", owner: "creator-retention.spec.ts" },
-  crstop: { row: "creation drafts: Stop mid-stream", owner: "creator-retention.spec.ts" },
-  crerr: { row: "creation drafts: upstream error", owner: "creator-retention.spec.ts" },
-  crcomfy: { row: "creation drafts: ComfyUI error", owner: "creator-retention.spec.ts" },
-  crnav: { row: "creation drafts: navigation away", owner: "creator-retention.spec.ts" },
-  crbrain: { row: "creation drafts: brainstorm", owner: "creator-retention.spec.ts" },
-  crreload: { row: "creation drafts: reload", owner: "creator-retention.spec.ts" },
-  crrst: {
-    row: "creation drafts: server restart mid-generation",
-    owner: "creator-retention.spec.ts",
-    serverHops: ["S-repo"],
+  "memory-retention.spec.ts": {
+    memerr: "memory: upstream error",
+    memclear: "memory: Clear mid-call",
+    mem: "memory: the remembered span",
+    memfold: "memory: a span folded in a request",
   },
-  rwok: { row: "rework drafts: review before Apply", owner: "rework-retention.spec.ts" },
-  rwdiscard: { row: "rework drafts: Discard", owner: "rework-retention.spec.ts" },
-  rwstop: { row: "rework drafts: Stop mid-stream", owner: "rework-retention.spec.ts" },
-  rwerr: { row: "rework drafts: upstream error", owner: "rework-retention.spec.ts" },
-  rwnav: { row: "rework drafts: navigation away", owner: "rework-retention.spec.ts" },
-  rwreload: { row: "rework drafts: reload", owner: "rework-retention.spec.ts" },
-  rwapply: {
-    row: "rework drafts: Apply with a rejected change",
-    owner: "rework-retention.spec.ts",
+  "cast-retention.spec.ts": {
+    castsheet: "cast sheet: character data",
+    cast: "cast register: the keeper's answer",
+    castclear: "cast register: Clear mid-call",
+    castedit: "cast register: an owner correction",
+    memcast: "memory cast: source and scene state",
+    casterr: "cast register: keeper upstream error",
   },
-  rcok: {
-    row: "collection rework drafts: review before Apply",
-    owner: "rework-retention.spec.ts",
+  "creator-retention.spec.ts": {
+    crok: "creation drafts: success before Keep",
+    crreload: "creation drafts: reload",
+    crdiscard: "creation drafts: Rewrite, then Discard",
+    crcomfy: "creation drafts: ComfyUI error",
+    crnav: "creation drafts: navigation away",
+    crretry: "creation drafts: automatic retry",
+    crstop: "creation drafts: Stop mid-stream",
+    crerr: "creation drafts: upstream error",
+    crbrain: "creation drafts: brainstorm",
+    saok: "sheet art: candidates before Use",
+    sause: "sheet art: Use as portrait",
+    icok: "image card: kept",
+    icerr: "image card: upstream error",
+    icinvalid: "image card: unusable answer",
+    icstop: "image card: caller disconnect",
   },
-  rcdiscard: { row: "collection rework drafts: Discard", owner: "rework-retention.spec.ts" },
-  rcnav: { row: "collection rework drafts: navigation away", owner: "rework-retention.spec.ts" },
-  rcreload: { row: "collection rework drafts: reload", owner: "rework-retention.spec.ts" },
-  rcapply: {
-    row: "collection rework drafts: Apply with a rejected change",
-    owner: "rework-retention.spec.ts",
+  "rework-retention.spec.ts": {
+    rwok: "rework drafts: review before Apply",
+    rwreload: "rework drafts: reload",
+    rwnav: "rework drafts: navigation away",
+    rwdiscard: "rework drafts: Discard",
+    rwstop: "rework drafts: Stop mid-stream",
+    rwerr: "rework drafts: upstream error",
+    rwapply: "rework drafts: Apply with a rejected change",
+    rcok: "collection rework drafts: review before Apply",
+    rcreload: "collection rework drafts: reload",
+    rcnav: "collection rework drafts: navigation away",
+    rcdiscard: "collection rework drafts: Discard",
+    rcapply: "collection rework drafts: Apply with a rejected change",
   },
-  icok: { row: "image card: kept", owner: "image-card-retention.spec.ts" },
-  icerr: { row: "image card: upstream error", owner: "image-card-retention.spec.ts" },
-  icinvalid: { row: "image card: unusable answer", owner: "image-card-retention.spec.ts" },
-  icstop: { row: "image card: caller disconnect", owner: "image-card-retention.spec.ts" },
-  saok: { row: "sheet art: candidates before Use", owner: "sheet-art-retention.spec.ts" },
-  sause: { row: "sheet art: Use as portrait", owner: "sheet-art-retention.spec.ts" },
-  scene: { row: "scene picture: painted", owner: "scene-retention.spec.ts" },
-  sceneerr: { row: "scene picture: ComfyUI error", owner: "scene-retention.spec.ts" },
-  scenepassage: {
-    row: "scene picture: a selected passage",
-    owner: "scene-retention.spec.ts",
+  "pictures-retention.spec.ts": {
+    scene: "scene picture: painted",
+    scenepassage: "scene picture: a selected passage",
+    sceneerr: "scene picture: ComfyUI error",
+    scenestop: "scene picture: Stop mid-paint",
+    sceneclear: "scene picture: Clear mid-paint",
+    wf: "imported workflow: the prompt place's text",
   },
-  scenestop: { row: "scene picture: Stop mid-paint", owner: "scene-retention.spec.ts" },
-  sceneclear: { row: "scene picture: Clear mid-paint", owner: "scene-retention.spec.ts" },
-  wf: { row: "imported workflow: the prompt place's text", owner: "workflows-retention.spec.ts" },
-} as const satisfies Record<
-  string,
-  { row: string; owner: SpecName; serverHops?: readonly ServerHop[] }
->;
+  "restart.spec.ts": {
+    rst: "server restart mid-stream",
+    crrst: "creation drafts: server restart mid-generation",
+  },
+} as const satisfies Partial<Record<SpecName, Record<string, string>>>;
 
-export type RowLabel = keyof typeof MATRIX_ROWS;
+type Rows = typeof ROWS;
+export type RowLabel = { [Spec in keyof Rows]: keyof Rows[Spec] & string }[keyof Rows];
+
+export const MATRIX_ROWS = Object.fromEntries(
+  Object.entries(ROWS).flatMap(([owner, rows]) =>
+    Object.entries(rows).map(([label, row]) => [label, { row, owner }]),
+  ),
+) as Record<RowLabel, { row: string; owner: SpecName }>;
 
 /** A missing marker fails unless its producer was excluded from a focused run. */
 export function retentionRowPolicy(
@@ -113,7 +111,7 @@ export function retentionRowPolicy(
   focusedSpecs: readonly string[] | undefined,
 ): "scan" | "skip" {
   if (markers.includes(label)) return "scan";
-  const row = MATRIX_ROWS[label];
-  if (focusedSpecs !== undefined && !focusedSpecs.includes(row.owner)) return "skip";
-  throw new Error(`row did not run: ${row.row}`);
+  const { row, owner } = MATRIX_ROWS[label];
+  if (focusedSpecs !== undefined && !focusedSpecs.includes(owner)) return "skip";
+  throw new Error(`row did not run: ${row} (${label})`);
 }

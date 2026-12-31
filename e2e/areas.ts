@@ -78,8 +78,7 @@ export const AREAS = {
     specs: [
       "creator-retention.spec.ts",
       "creator.spec.ts",
-      "image-card-retention.spec.ts",
-      "sheet-art-retention.spec.ts",
+      "restart.spec.ts",
       "sheet-art.spec.ts",
     ],
   },
@@ -116,7 +115,7 @@ export const AREAS = {
       ...core("memory/"),
       ...support("memory"),
     ],
-    specs: ["memory.spec.ts"],
+    specs: ["memory-retention.spec.ts", "memory.spec.ts"],
   },
   album: {
     source: [
@@ -135,12 +134,7 @@ export const AREAS = {
       ...core("scene/", "workflow/"),
       ...support("scene.ts", "workflow"),
     ],
-    specs: [
-      "scene-retention.spec.ts",
-      "scene.spec.ts",
-      "workflows-retention.spec.ts",
-      "workflows.spec.ts",
-    ],
+    specs: ["pictures-retention.spec.ts", "scene.spec.ts", "workflows.spec.ts"],
   },
   figure: {
     source: [
