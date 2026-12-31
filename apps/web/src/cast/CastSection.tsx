@@ -121,11 +121,11 @@ function CastSheetControls({ id, description }: { id: string; description: strin
 }
 
 /** What the section says of a sheet once read, in Memory's manner. */
-export const CAST_KEPT =
+const CAST_KEPT =
   "Read from the card, so every chat starts with them in the cast. Kept with the character, encrypted like its card.";
 
 /** The section's states: none yet, current, stale, reading, and a failed read. */
-export function CastSheetView({
+function CastSheetView({
   response: { sheet, current },
   description = "",
   working,

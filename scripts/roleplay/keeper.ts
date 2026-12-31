@@ -66,7 +66,7 @@ const planned = (options: KeeperOptions): number =>
   options.fixtures.reduce((sum, id) => sum + fixtureBatches(keeperFixture(id)).length, 0);
 
 /** No flag reads config or writes anything; a run that needs more calls than allowed is refused. */
-export function parseKeeperOptions(args: string[]): KeeperOptions {
+function parseKeeperOptions(args: string[]): KeeperOptions {
   const options: KeeperOptions = {
     ...DEFAULT_RUN_OPTIONS,
     maxCalls: KEEPER_CALLS_PER_RUN * 2,
@@ -102,7 +102,7 @@ const removedIds = (fixture: KeeperFixture): Set<string> =>
  * the one the first answer left) without the entries the owner removed, with
  * the lore the batch's turns bring in of the fixture's lorebook.
  */
-export function keeperWire(
+function keeperWire(
   id: KeeperFixtureId,
   step = 0,
   register: CastRegister = keeperFixture(id).register,
@@ -183,7 +183,7 @@ const evidenced = (changes: CastChanges): number =>
   );
 
 /** One valid answer: the register it left, its changes, and what it carried. */
-export interface KeeperAnswer {
+interface KeeperAnswer {
   after: CastRegister;
   changes: CastChanges;
   overBound: number;
@@ -199,7 +199,7 @@ export interface KeeperAnswer {
  * are those of the candidate `repairObject` returns: the last one whose
  * clamped form passes the schema.
  */
-export function readAnswer(
+function readAnswer(
   id: KeeperFixtureId,
   text: string,
   step = 0,
@@ -240,7 +240,7 @@ export function readAnswer(
  * A fixture's checks over the valid answers to all its batches, in order;
  * a check with nothing to judge (null) is left out and so counts as unscored.
  */
-export function fixtureChecks(
+function fixtureChecks(
   id: KeeperFixtureId,
   answers: readonly KeeperAnswer[],
 ): Record<string, boolean> {
@@ -385,7 +385,7 @@ export async function runKeeperEvaluation(args: string[], dependencies: RunDepen
 }
 
 /** The command-line entry: one JSON report line; exit 1 when refused or cut off. */
-export async function keeperMain(args = process.argv.slice(2)): Promise<void> {
+async function keeperMain(args = process.argv.slice(2)): Promise<void> {
   await runCli(
     () => parseKeeperOptions(args).deadlineMs,
     () => runKeeperEvaluation(args),

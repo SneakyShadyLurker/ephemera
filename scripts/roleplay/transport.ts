@@ -187,12 +187,12 @@ export interface Observation {
 const object = (value: unknown): Record<string, unknown> => (isRecord(value) ? value : {});
 
 /** Raw presence is essential: SDK-normalized zeroes are not usage evidence. */
-export function numericUsage(raw: unknown): Usage {
+function numericUsage(raw: unknown): Usage {
   const usage = raw as Parameters<typeof reportedUsage>[0]["raw"];
   return reportedUsage(usage === undefined ? {} : { raw: usage });
 }
 
-export function usageTotals(rows: Pick<Observation, "usage">[]) {
+function usageTotals(rows: Pick<Observation, "usage">[]) {
   return Object.fromEntries(
     USAGE_FIELDS.map((field) => {
       const known = rows.flatMap((row) =>
@@ -243,7 +243,7 @@ export function aggregate(rows: Observation[], checkIds: readonly string[] = [])
   };
 }
 
-export type ComparisonFetch = (input: URL, init: RequestInit) => Promise<Response>;
+type ComparisonFetch = (input: URL, init: RequestInit) => Promise<Response>;
 
 /**
  * The chat completions endpoint and key a live run calls, from

@@ -10,5 +10,5 @@ import { sheetInstructions } from "./prompt.ts";
  */
 export const castFingerprintInput = (
   card: Pick<CharacterCard, "name" | "description" | "tags">,
-  instructions: string = sheetInstructions(),
-): string => JSON.stringify([card.name, card.description, taggedCardKind(card.tags), instructions]);
+): string =>
+  JSON.stringify([card.name, card.description, taggedCardKind(card.tags), sheetInstructions()]);

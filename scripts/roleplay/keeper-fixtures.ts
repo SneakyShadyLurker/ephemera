@@ -28,7 +28,7 @@ import type { SpeakerNames } from "../../packages/core/src/chat.ts";
  * first batch and after the last (the same for a fixture of one batch), the
  * last answer's validated changes, and the values sent past a bound.
  */
-export interface KeeperResult {
+interface KeeperResult {
   before: CastRegister;
   first: CastRegister;
   after: CastRegister;
@@ -226,7 +226,7 @@ const crowded = (): CastEntry[] => [
   ),
 ];
 
-export const KEEPER_FIXTURES = {
+const KEEPER_FIXTURES = {
   clear: {
     kind: null,
     canon: null,

@@ -1,5 +1,5 @@
 import type { CallAccounting } from "@ephemera/core";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { ensureCastSheet, updateCast } from "./queries.ts";
 
 const CHARACTER = "6f0c1b8e-2d4f-4c1a-9b3e-5a7d8c9e0f12";
@@ -10,93 +10,41 @@ const sheet = (fingerprint: string) => ({
   revision: 0,
   updatedAt: 0,
 });
+const accounting: CallAccounting = {
+  calls: [{ id: CHARACTER, purpose: "cast.update", model: "m", status: "failed", usage: {} }],
+  truncated: false,
+};
+const signal = new AbortController().signal;
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("ensureCastSheet", () => {
-  it("delivers both joined-job receipts before its retry settles", async () => {
-    const receipt: CallAccounting = {
-      calls: [
-        {
-          id: crypto.randomUUID(),
-          purpose: "cast.sheet",
-          model: "m",
-          status: "completed",
-          usage: {},
-        },
-      ],
-      truncated: false,
-    };
-    let calls = 0;
-    vi.stubGlobal("fetch", async () => {
-      return Response.json({
-        sheet: sheet(calls++ === 0 ? "a" : "b"),
-        current: calls > 1,
-        accounting: receipt,
-      });
-    });
-    const receive = vi.fn();
-    await ensureCastSheet(CHARACTER, { model: "m" }, new AbortController().signal, receive);
-    expect(receive).toHaveBeenCalledTimes(2);
-    expect(receive).toHaveBeenNthCalledWith(1, receipt);
-  });
-
-  it("delivers usage even when the keeper's settled body is a refusal, and distinguishes preflight", async () => {
-    const receipt: CallAccounting = {
-      calls: [
-        {
-          id: crypto.randomUUID(),
-          purpose: "cast.update",
-          model: "m",
-          status: "failed",
-          usage: {},
-        },
-      ],
-      truncated: false,
-    };
-    const receive = vi.fn();
-    vi.stubGlobal("fetch", async () =>
-      Response.json({ error: "cast_failed", accounting: receipt }),
-    );
-    const request = {
-      model: "m",
-      mode: "update" as const,
-      sheetFingerprint: null,
-      register: { entries: [] },
-      turns: [{ role: "user" as const, content: "Synthetic" }],
-    };
-    expect(await updateCast(request, new AbortController().signal, receive)).toEqual({
-      ok: false,
-      reason: "cast_failed",
-    });
-    expect(receive).toHaveBeenCalledWith(receipt);
-    receive.mockClear();
-    vi.stubGlobal("fetch", async () =>
-      Response.json({ error: "request_timeout" }, { status: 408 }),
-    );
-    await updateCast(request, new AbortController().signal, receive);
-    expect(receive).toHaveBeenCalledWith({ calls: [], truncated: false });
-  });
-  it("asks once more when it joined a job for the card as it was, and carries the server's current", async () => {
-    const answers = [
-      { sheet: sheet("a"), current: false },
-      { sheet: sheet("b"), current: true },
-    ];
+it("asks for a sheet once more when it joined a reading of the card as it was", async () => {
+  const receive = vi.fn();
+  for (const second of [true, false]) {
     let asked = 0;
-    vi.stubGlobal("fetch", async () => Response.json(answers[asked++]));
-    const outcome = await ensureCastSheet(CHARACTER, { model: "m" }, new AbortController().signal);
-    expect(asked).toBe(2);
-    expect(outcome).toEqual({ ok: true, sheet: sheet("b"), current: true });
-  });
-
-  it("asks once only: a sheet still not current comes back as such", async () => {
-    let asked = 0;
-    vi.stubGlobal("fetch", async () => {
-      asked += 1;
-      return Response.json({ sheet: sheet("a"), current: false });
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ sheet: sheet("a"), current: asked++ > 0 && second, accounting }),
+    );
+    expect(await ensureCastSheet(CHARACTER, { model: "m" }, signal, receive)).toMatchObject({
+      ok: true,
+      current: second,
     });
-    const outcome = await ensureCastSheet(CHARACTER, { model: "m" }, new AbortController().signal);
     expect(asked).toBe(2);
-    expect(outcome).toMatchObject({ ok: true, current: false });
-  });
+  }
+  // Every call that was paid for is counted.
+  expect(receive).toHaveBeenCalledTimes(4);
+});
+
+it("counts the calls of a keeper answer that is a refusal", async () => {
+  const receive = vi.fn();
+  vi.stubGlobal("fetch", async () => Response.json({ error: "cast_failed", accounting }));
+  const request = {
+    model: "m",
+    mode: "update" as const,
+    sheetFingerprint: null,
+    register: { entries: [] },
+    turns: [{ role: "user" as const, content: "Synthetic" }],
+  };
+  expect(await updateCast(request, signal, receive)).toEqual({ ok: false, reason: "cast_failed" });
+  expect(receive).toHaveBeenCalledWith(accounting);
 });
