@@ -39,26 +39,12 @@ const outcomeSchema = z.union([
     code: z.literal("reference_only"),
   }),
 ]);
-export type WorkflowFixtureOutcome = z.infer<typeof outcomeSchema>;
-
-/** Why a UI node has no API node. */
-const omittedReasonSchema = z.enum([
-  "bypassed",
-  "muted",
-  "reroute",
-  "primitive",
-  "subgraph_instance",
-]);
 
 const expectationSchema = z.strictObject({
-  /** API node id -> UI execution id: the root node id, or `<instance>:<inner>` inside a subgraph. */
-  apiToUi: z.record(z.string(), z.string()),
-  /** UI execution id -> why the API export has no node for it. */
-  omitted: z.record(z.string(), omittedReasonSchema),
   ui: outcomeSchema,
   api: outcomeSchema,
 });
-export type WorkflowExpectation = z.infer<typeof expectationSchema>;
+type WorkflowExpectation = z.infer<typeof expectationSchema>;
 
 export interface WorkflowFixture {
   name: string;
