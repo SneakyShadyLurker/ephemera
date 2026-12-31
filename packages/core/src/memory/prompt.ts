@@ -109,7 +109,7 @@ const WHEN = `When the input states or clearly implies the in-story day or time,
  * `OPENING_RESTRAINT`), in the present tense, `unlike` what the call
  * otherwise reads or writes in the past tense.
  */
-export const openingRule = ({ end, unlike }: { end: string; unlike: string }): string =>
+const openingRule = ({ end, unlike }: { end: string; unlike: string }): string =>
   `the first message of the next chat, which opens on the next day after ${end} ends: ${LOCATION_OPENING} one short sentence that places the people that day finds together other than ${U}, each by name: exactly where they are and their current state, what they are doing and how they seem, seen from outside. Let the way ${end} ends decide the day plausibly: where people went or stayed, how they parted, what they felt and what they agreed to do carry over, and the day itself is left open for anything to happen. Unlike ${unlike}, write it in the present tense, still in the third person, and say where people are even when canon already says it. Name the time as the next day, such as "The next morning"; give a date or an hour only as the story implies it, never an invented one. ${OPENING_RESTRAINT} At most ${L.opening} characters.`;
 
 /**

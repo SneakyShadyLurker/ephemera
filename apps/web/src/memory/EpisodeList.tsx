@@ -11,12 +11,6 @@ import { toldTo } from "../chat/story-text.ts";
 import type { OpenEpisode } from "./EpisodeEditor.tsx";
 import { type BookRow, bookRows, whenText } from "./memory.ts";
 
-/** Said where the book is empty: memories come by themselves. */
-export const NOTHING_REMEMBERED = {
-  title: "Nothing remembered yet",
-  direction: "Memories arrive as the story grows.",
-} as const;
-
 /** How the rows read: the persona the story is told to (none: "you"), and the day it is. */
 interface Telling {
   persona: string | undefined;
@@ -56,11 +50,11 @@ export function EpisodeList({
     return (
       <EmptyState
         level={3}
-        title={NOTHING_REMEMBERED.title}
+        title="Nothing remembered yet"
         art={{ role: "spot", image: <Illustration name="empty-memory" /> }}
         className="pt-1 pb-0 tablet:pt-3.5"
       >
-        {NOTHING_REMEMBERED.direction}
+        Memories arrive as the story grows.
       </EmptyState>
     );
   }

@@ -25,7 +25,6 @@ import { defined, revised } from "./revised.ts";
 import { characters, memories, memoryNotebooks } from "./schema.ts";
 import type { ChapterMember, MemoryStore, Patch, Remembered, Updated } from "./store.ts";
 
-const statePatchSchema = memoryStatePatchSchema;
 const turnsSchema = z.number().int().min(0);
 const chapterMembersSchema = z
   .array(
@@ -187,7 +186,7 @@ export function createMemoryStore(db: Db): MemoryStore {
     get,
 
     setState(characterId, input, expected): Updated<MemoryState> {
-      const patch = statePatchSchema.parse(input);
+      const patch = memoryStatePatchSchema.parse(input);
       const values = {
         ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
         ...(patch.notebook ?? {}),

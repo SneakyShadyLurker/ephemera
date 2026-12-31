@@ -6,7 +6,6 @@ export {
   albumPatchSchema,
   albumRemovalSchema,
   albumSchema,
-  PICTURE_KINDS,
   type Picture,
   type PictureKind,
   type PictureSubject,

@@ -39,11 +39,6 @@ import { removing, type SaveResult, saving, unsafeOptions } from "../sheet/savin
 export const MEMORY_KEY = (characterId: string) => ["memory", characterId] as const;
 
 /**
- * A character's memory (core's `CharacterMemory`): its notebook row (null
- * while nothing needed one; memory is on then) and its episodes, oldest first.
- */
-
-/**
  * Whether memory is on for a character as its memory query stands (a
  * `useQuery` result or the cache's query state): the default (core
  * `memoryIsOn`) once loaded, and never before it first loads, so nothing
