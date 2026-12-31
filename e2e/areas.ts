@@ -27,6 +27,7 @@ export const AREAS = {
     specs: [
       "chat-features.spec.ts",
       "chat.spec.ts",
+      "hostile.spec.ts",
       "prompt.spec.ts",
       "restart.spec.ts",
       "retention.spec.ts",
@@ -92,7 +93,7 @@ export const AREAS = {
       ...core("lorebook/"),
       ...support("lorebook-files.ts"),
     ],
-    specs: ["lorebook.spec.ts", "lorebooks.spec.ts"],
+    specs: ["lorebook.spec.ts", "lorebooks.spec.ts", "retention.spec.ts"],
   },
   events: {
     source: [
@@ -100,7 +101,7 @@ export const AREAS = {
       ...server("events.ts", "persistence/events.ts"),
       ...core("events/"),
     ],
-    specs: ["events.spec.ts"],
+    specs: ["events.spec.ts", "retention.spec.ts"],
   },
   memory: {
     source: [
@@ -154,7 +155,7 @@ export const AREAS = {
       ...web("signin/", "app/chunk-error.ts", "app/preload.ts", "app/router-package.ts"),
       ...server("boundary.ts", "identity.ts", "shell.ts", "user.ts"),
     ],
-    specs: ["csp.spec.ts", "signin.spec.ts"],
+    specs: ["csp.spec.ts", "retention.spec.ts", "signin.spec.ts"],
   },
   design: {
     source: [...web("app/", "assets/", "components/", "lib/", "styles.css")],
