@@ -5,7 +5,7 @@ import { chooseModel, lastReply, send, turns, upstreamRecords } from "./support/
 import { comfyScope, createCard } from "./support/creator.ts";
 import { mark, ownerDescription } from "./support/creator-fixtures.ts";
 import { patchSettings } from "./support/entities.ts";
-import { appServer, CREATOR_RESTART, canary, E2E_DIR, RESTART_PORT } from "./support/env.ts";
+import { canary, RESTART_SERVERS } from "./support/env.ts";
 import { stopServer } from "./support/own-server.ts";
 import {
   expectBackForwardRestoresNothing,
@@ -28,10 +28,8 @@ import type { MockModel } from "./support/upstream.ts";
  * lived in that process alone. Its files and log are scanned here, the
  * repository by e2e/server-writes.check.ts.
  */
-for (const [signal, server] of [
-  ["SIGTERM", appServer(RESTART_PORT, `${E2E_DIR}restart/`)],
-  ["SIGKILL", CREATOR_RESTART],
-] as const) {
+for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+  const server = RESTART_SERVERS[signal];
   test(`retention: a server restart by ${signal}`, async ({
     browserName,
     ownServer,
@@ -107,7 +105,7 @@ for (const [signal, server] of [
       await stopServer(second, "SIGTERM");
       await new Promise<void>((resolve) => log.end(resolve));
       for (const hop of ["S-data", "S-tmp", "S-log", "S-home"] as const)
-        await expectHopClean(hop, [server]);
+        await expectHopClean(hop, server);
       // Both starts were captured.
       expect((await readFile(server.log, "utf8")).split('"event":"listening"')).toHaveLength(3);
     } finally {

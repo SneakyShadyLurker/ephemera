@@ -8,7 +8,7 @@ import {
   send,
   upstreamRecords,
 } from "./support/chat.ts";
-import { APP_ORIGIN, canary } from "./support/env.ts";
+import { APP_SERVER, canary } from "./support/env.ts";
 import { expect, test } from "./support/test.ts";
 
 test("a reply is stopped with its text kept; a failed one says why and is tried again in place", async ({
@@ -99,5 +99,5 @@ test("every response is no-store and every request stays on the app origin", asy
       expect(etag, url.href).toMatch(/^"[0-9a-f]{32}"$/);
     } else expect(cacheControl, url.href).toBe("no-store, no-transform");
   }
-  for (const url of requests) expect(new URL(url).origin).toBe(APP_ORIGIN);
+  for (const url of requests) expect(new URL(url).origin).toBe(APP_SERVER.origin);
 });

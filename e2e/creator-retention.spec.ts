@@ -60,13 +60,13 @@ async function writeCard(
   page: Page,
   label: string,
   model: MockModel = "mock-fast",
-  script?: "retry",
+  draftFirst = false,
 ) {
   const base = canary(label);
   if (new URL(page.url()).pathname !== "/characters/create") await page.goto("/characters/create");
   await page
     .getByRole("textbox", { name: COPY.subject.field })
-    .fill(ownerDescription(base, script));
+    .fill(ownerDescription(base, draftFirst));
   await choose(page, "Model", model);
   await page.getByRole("button", { name: COPY.subject.create }).click();
   return base;
@@ -171,7 +171,7 @@ journey(
     const main = page.locator("main");
     await row("crretry", async () => {
       // The first draft has no opening, so it goes back to the model, which writes the card again.
-      const base = await writeCard(page, "crretry", "mock-fast", "retry");
+      const base = await writeCard(page, "crretry", "mock-fast", true);
       await expect(main).toContainText(mark(base, "card"));
       const calls = await upstreamRecords(mark(base, "desc"));
       expect(calls).toHaveLength(2);
@@ -197,7 +197,7 @@ journey(
     await leave();
     await row("crbrain", async () => {
       const base = canary("crbrain");
-      const ask = brainstormRequest(base, { kind: "scenario" });
+      const ask = brainstormRequest(base, "scenario");
       const ideas = ideaRows(page);
       const feedback = page.getByRole("textbox", { name: BRAINSTORM_COPY.feedback });
       await brainstorm(page, { request: ask, model: "mock-fast" });

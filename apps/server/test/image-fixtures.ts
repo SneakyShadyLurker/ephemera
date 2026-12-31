@@ -16,7 +16,6 @@ export const displayP3Png = () =>
     .withIccProfile("p3")
     .png()
     .toBuffer();
-export const tiff = () => create(4, 4).tiff().toBuffer();
 export const gif = () => create(4, 4).gif().toBuffer();
 
 /** Invented adult characters at standing-portrait scale, away from centre.

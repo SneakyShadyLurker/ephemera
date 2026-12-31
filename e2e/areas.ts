@@ -75,12 +75,7 @@ export const AREAS = {
       ...core("creator/"),
       ...support("sheet-art.ts"),
     ],
-    specs: [
-      "creator-retention.spec.ts",
-      "creator.spec.ts",
-      "restart.spec.ts",
-      "sheet-art.spec.ts",
-    ],
+    specs: ["creator-retention.spec.ts", "creator.spec.ts", "restart.spec.ts", "sheet-art.spec.ts"],
   },
   rework: {
     source: [

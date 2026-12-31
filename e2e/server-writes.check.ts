@@ -10,13 +10,13 @@ import {
 } from "../apps/server/src/persistence/encrypted-file.ts";
 import { MATRIX_ROWS, type RowLabel, retentionRowPolicy, SERVER_HOPS } from "./retention-matrix.ts";
 import { portraitPng } from "./support/creator-fixtures.ts";
-import { APP_SERVERS, CLASSES_DIR, canary, FOCUSED_SPECS } from "./support/env.ts";
+import { APP_SERVER, CLASSES_DIR, canary, FOCUSED_SPECS } from "./support/env.ts";
 import { expectHopClean } from "./support/retention.ts";
 import { DATA_KEY, dataDirContaining, filesContaining } from "./support/scan.ts";
 
 /**
  * The retention matrix's server hops, once every spec is done: each is read
- * once across every app server and names the rows whose canaries it holds. A
+ * once and names the rows whose canaries it holds. A
  * clean hop counts for a row that ran: its content existed and did not
  * persist. A focused run leaves out the rows of specs it left out.
  */
@@ -117,13 +117,12 @@ test("the S-data scan opens users' encrypted files, and reports the ones it cann
     expect((await dataDirContaining(join(dir, "gone"), marker)).unreadable).toHaveLength(1);
   }));
 
-// The whole suite sends a chat through every server; a focused run may not.
+// The whole suite sends chats that succeed and fail; a focused run may not.
 if (FOCUSED_SPECS === undefined) {
-  test("both servers wrote where the scans look, errors included", async () => {
-    for (const { data, log } of Object.values(APP_SERVERS)) {
-      expect(await readdir(join(data, "users"))).not.toEqual([]);
-      expect(await readFile(log, "utf8")).toContain('"event":"generation.end"');
-    }
-    expect(await readFile(APP_SERVERS.main.log, "utf8")).toContain('"event":"generation.error"');
+  test("the server wrote where the scans look, errors included", async () => {
+    expect(await readdir(join(APP_SERVER.data, "users"))).not.toEqual([]);
+    const log = await readFile(APP_SERVER.log, "utf8");
+    expect(log).toContain('"event":"generation.end"');
+    expect(log).toContain('"event":"generation.error"');
   });
 }

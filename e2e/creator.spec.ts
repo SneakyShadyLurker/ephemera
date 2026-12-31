@@ -229,7 +229,7 @@ test("a brainstorm is adjusted, switched and picked into Describe, then written 
 }) => {
   const base = keptBase();
   await brainstorm(page, {
-    request: brainstormRequest(base, { kind: "scenario" }),
+    request: brainstormRequest(base, "scenario"),
     model: "mock-fast",
   });
   const rows = ideaRows(page);

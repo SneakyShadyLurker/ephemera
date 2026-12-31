@@ -12,7 +12,7 @@ import {
   seriousAxeViolations,
   setPortraitViaApi,
 } from "./support/entities.ts";
-import { APP_ORIGIN, boundHeaders, canary, freshUser, swagHeaders } from "./support/env.ts";
+import { APP_SERVER, boundHeaders, canary, freshUser, swagHeaders } from "./support/env.ts";
 import { expire, notice, sendExpired, signInThroughPortal } from "./support/signin.ts";
 import { appOrigin, expect, test } from "./support/test.ts";
 import { codeArrived } from "./support/waits.ts";
@@ -109,7 +109,7 @@ test("after a deploy, a screen whose code is gone keeps the chat until the owner
 }) => {
   // The Settings screen's chunk is the one with its copy; its name changes with every build.
   let gone = true;
-  await context.route(`${APP_ORIGIN}/assets/settings-*.js`, async (route) => {
+  await context.route(`${APP_SERVER.origin}/assets/settings-*.js`, async (route) => {
     const response = await route.fetch();
     const body = await response.text();
     if (gone && body.includes("Starting a chat")) return route.abort();
@@ -119,7 +119,7 @@ test("after a deploy, a screen whose code is gone keeps the chat until the owner
   await send(page, canary("in"));
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
   const kept = await sameDocument(page);
-  await context.route(`${APP_ORIGIN}/api/characters`, async (route) => {
+  await context.route(`${APP_SERVER.origin}/api/characters`, async (route) => {
     const response = await route.fetch();
     const headers = { ...response.headers(), "x-ephemera-build": "a-later-build" };
     return route.fulfill({ response, headers });

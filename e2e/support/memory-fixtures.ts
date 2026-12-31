@@ -70,13 +70,9 @@ const CHAPTER_SUMMARY = [
 /** A ledger number of this answer's own. */
 const ledger = () => `Ledger ${crypto.randomUUID().slice(0, 8)}.`;
 
-/**
- * A memory call's answer: the object alone, or with `prose`, wrapped in a
- * sentence and a code fence as a model that ignores the instructions writes
- * it, which the server's repair reads.
- */
-export function memoryAnswer({ prose }: { prose: boolean }): string {
-  const object = JSON.stringify({
+/** A memory call's answer. */
+export function memoryAnswer(): string {
+  return JSON.stringify({
     title: MEMORY_TITLE,
     summary: `${SUMMARY} ${ledger()}`,
     cues: ["harbour", "sealed letter", "green wax", "chandler's ledger"],
@@ -110,9 +106,6 @@ export function memoryAnswer({ prose }: { prose: boolean }): string {
     },
     opening: MEMORY_OPENING,
   });
-  return prose
-    ? `Here is the memory of that span.\n\n\`\`\`json\n${object}\n\`\`\`\n\nI kept to the facts of the scene.`
-    : object;
 }
 
 /** A chapter call's answer. */

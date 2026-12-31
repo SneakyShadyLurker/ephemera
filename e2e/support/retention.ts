@@ -9,7 +9,7 @@ import { browserStorage, openChat, turns } from "./chat.ts";
 import type { ComfyScope } from "./creator.ts";
 import { patchSettings } from "./entities.ts";
 import {
-  APP_SERVERS,
+  APP_SERVER,
   type AppServer,
   boundHeaders,
   CANARY_MARKER,
@@ -37,28 +37,16 @@ async function readLog(path: string, look: Look): Promise<TreeRead> {
   }
 }
 
-async function readServer(hop: ServerHop, server: AppServer, look: Look): Promise<TreeRead> {
+/** Hands every file of a server hop to `look`; S-repo is the files of the repository this run modified. */
+async function readHop(hop: ServerHop, look: Look, server = APP_SERVER): Promise<TreeRead> {
   if (hop === "S-data") return readTree(server.data, look, { key: DATA_KEY });
   if (hop === "S-log") return readLog(server.log, look);
-  return readTree(hop === "S-tmp" ? server.tmp : server.home, look);
-}
-
-/** Hands every file of a server hop to `look`; S-repo is the files of the repository this run modified. */
-async function readHop(hop: ServerHop, look: Look, servers: AppServer[]): Promise<TreeRead> {
-  const reads =
-    hop === "S-repo"
-      ? [
-          await readTree(root, look, {
-            modifiedSince: Number(await readFile(RUN_STARTED, "utf8")),
-            skip: (path) => `${path}/`.startsWith(E2E_DIR) || NOT_SOURCE.test(`${path}/`),
-          }),
-        ]
-      : await Promise.all(servers.map((server) => readServer(hop, server, look)));
-  return {
-    unreadable: reads.flatMap(({ unreadable }) => unreadable),
-    scanned: reads.reduce((total, { scanned }) => total + scanned, 0),
-    decrypted: reads.reduce((total, { decrypted }) => total + decrypted, 0),
-  };
+  if (hop === "S-tmp") return readTree(server.tmp, look);
+  if (hop === "S-home") return readTree(server.home, look);
+  return readTree(root, look, {
+    modifiedSince: Number(await readFile(RUN_STARTED, "utf8")),
+    skip: (path) => `${path}/`.startsWith(E2E_DIR) || NOT_SOURCE.test(`${path}/`),
+  });
 }
 
 /** The matrix rows whose canaries `bytes` hold, by label and name. */
@@ -80,12 +68,9 @@ function canaryLook() {
 }
 
 /** Fails with the rows a server hop holds canaries of, and as unverified when a part cannot be read. */
-export async function expectHopClean(
-  hop: ServerHop,
-  servers: AppServer[] = Object.values(APP_SERVERS),
-): Promise<TreeRead> {
+export async function expectHopClean(hop: ServerHop, server?: AppServer): Promise<TreeRead> {
   const { leaks, look } = canaryLook();
-  const read = await readHop(hop, look, servers);
+  const read = await readHop(hop, look, server);
   expect.soft(leaks, `${hop} holds canaries`).toEqual([]);
   expect(read.unreadable, `${hop} unverified`).toEqual([]);
   // Every test's user has a database of their own, so some were decrypted.
@@ -110,14 +95,10 @@ export async function serverHopsHoldingMany<K extends string>(
     const look: Look = (bytes) => {
       for (const { name, found } of wanted) if (found(bytes)) hits[name].add(hop);
     };
-    const { unreadable } = await readHop(hop, look, Object.values(APP_SERVERS));
+    const { unreadable } = await readHop(hop, look);
     expect(unreadable, `${hop} unverified`).toEqual([]);
   }
   return Object.fromEntries(names.map((name) => [name, [...hits[name]]])) as Record<K, ServerHop[]>;
-}
-
-export async function serverHopsHolding(needle: Needle | readonly Needle[]): Promise<ServerHop[]> {
-  return (await serverHopsHoldingMany({ needle })).needle;
 }
 
 /** What the servers must hold, by name: in their data only (`stored`), or at no hop (`nowhere`). */

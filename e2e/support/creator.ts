@@ -89,8 +89,6 @@ export interface ComfyScope {
   address: string;
   /** Replaces the scope's fake, as when ComfyUI is restarted with other behaviour. */
   configure: (options: ScopeOptions) => Promise<void>;
-  /** Lets the prompts a `hold` keeps waiting go in. */
-  release: () => Promise<void>;
   /** What the fake recorded; `contains` counts submitted graphs holding the text. */
   state: (contains?: string) => Promise<ScopeState>;
   /** No queued or running prompt, no history entry and no lease is left (cleanup has its own deadline). */
@@ -98,11 +96,8 @@ export interface ComfyScope {
   remove: () => Promise<void>;
 }
 
-export async function comfyScope(
-  options: ScopeOptions = {},
-  port = COMFYUI_PORT,
-): Promise<ComfyScope> {
-  const origin = `http://127.0.0.1:${port}`;
+export async function comfyScope(options: ScopeOptions = {}): Promise<ComfyScope> {
+  const origin = `http://127.0.0.1:${COMFYUI_PORT}`;
   const id = crypto.randomUUID();
   const control = `${origin}/__scopes/${id}`;
   const configure = async (next: ScopeOptions) => {
@@ -118,9 +113,6 @@ export async function comfyScope(
   return {
     address: `${origin}/c/${id}`,
     configure,
-    release: async () => {
-      expect((await fetch(control, { method: "POST" })).status).toBe(204);
-    },
     state,
     expectClean: () =>
       expect

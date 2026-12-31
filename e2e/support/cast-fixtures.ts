@@ -33,9 +33,6 @@ export const EMPTY_SHEET_ANSWER = JSON.stringify(castSheetAnswerSchema.parse({ c
 /** The keeper answer of any other model: no change. */
 export const EMPTY_CAST_ANSWER = JSON.stringify(castChangesSchema.parse({ cast: {}, absent: [] }));
 
-/** This card's first sheet read fails; its retry reads an empty fixed cast. */
-export const SHEET_RETRY_EMPTY = "[e2e-cast-sheet-retry-empty]";
-
 /** The keeper or sheet call a request is, by its system instructions; null for any other. */
 export function castCall(messages: { role: string; content: string }[]): CastCall | null {
   const system = messages.find((message) => message.role === "system")?.content ?? "";
@@ -58,10 +55,6 @@ export const KEEPER_WOMAN_GIVEN = "Nell";
 const UNMARKED_SURNAME = "Harrow";
 /** Her outfit, so a spec can find a state field in the panel or a prompt. */
 export const KEEPER_WOMAN_OUTFIT = "a grey wool coat over a green dress";
-
-/** Only a marked turn asks for a grounded change to the sheet's existing baseline. */
-export const DEVELOPMENT_TURN = "[e2e-cast-development] Elin cut her hair into a silver bob.";
-export const DEVELOPED_HAIR = "silver bob";
 
 const SHEET: CastSheetAnswer = castSheetAnswerSchema.parse({
   cast: [
@@ -206,7 +199,6 @@ const discoveries = (
  */
 export function castAnswer(messages: { role: string; content: string }[]): string {
   const user = messages.findLast((message) => message.role === "user")?.content ?? "";
-  const development = (TURN_BLOCK.exec(user)?.[1] ?? "").includes(DEVELOPMENT_TURN);
   const evidence = discoveryEvidence(user);
   // As a model does, it leaves alone what the register shows as known already.
   const known = user.includes(MET_TIE) ? { hair: "", relationship: "" } : {};
@@ -233,22 +225,8 @@ export function castAnswer(messages: { role: string; content: string }[]): strin
     cast: {
       [SHEET_WOMAN]: {
         introduce: { evidence },
-        discovered: discoveries(
-          { ...SHEET.cast[0]?.anchor, ...known, ...(development ? { hair: DEVELOPED_HAIR } : {}) },
-          evidence,
-        ),
-        state: { present: development },
-        ...(development
-          ? {
-              developments: {
-                hair: { value: DEVELOPED_HAIR, evidence: "Elin cut her hair into a silver bob." },
-                personality: {
-                  value: "ungrounded personality fixture",
-                  evidence: "This sentence never appeared in a turn.",
-                },
-              },
-            }
-          : {}),
+        discovered: discoveries({ ...SHEET.cast[0]?.anchor, ...known }, evidence),
+        state: { present: false },
       },
       [keeperWoman(messages)]: {
         role: "principal",

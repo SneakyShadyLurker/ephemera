@@ -18,14 +18,9 @@ export const E2E_DIR = new URL("../../.e2e/", import.meta.url).pathname;
  */
 const PORT_BASE =
   11_000 + (createHash("sha256").update(E2E_DIR).digest().readUInt32BE() % 2_720) * 8;
-const APP_PORT = PORT_BASE;
 export const UPSTREAM_PORT = PORT_BASE + 1;
-/** The server e2e/restart.spec.ts starts and kills on its own. */
-export const RESTART_PORT = PORT_BASE + 2;
 /** The mock ComfyUI (e2e/support/mock-comfyui.ts). */
-export const COMFYUI_PORT = PORT_BASE + 5;
-/** Dedicated mock ComfyUI for the serial project so large art batches never block parallel specs. */
-export const SERIAL_COMFYUI_PORT = PORT_BASE + 7;
+export const COMFYUI_PORT = PORT_BASE + 2;
 export const E2E_PROXY_KEY = "e2e-proxy-key-0123456789abcdef0123456789";
 /** Atelier's key, which opens the image card route only (apps/server/src/boundary.ts). */
 export const E2E_INTEGRATION_KEY = "e2e-integration-key-0123456789abcdef01234";
@@ -65,15 +60,15 @@ export const appServer = (port: number, dir: string) => ({
   log: `${dir}server.log`,
 });
 
-/**
- * The app servers playwright.config.ts starts: `main` for the parallel specs,
- * and `serial` for the specs that run one test at a time beside them.
- */
-export const APP_SERVERS = {
-  main: appServer(APP_PORT, E2E_DIR),
-  serial: appServer(PORT_BASE + 4, `${E2E_DIR}serial/`),
-} as const;
 export type AppServer = ReturnType<typeof appServer>;
+
+/** The app server playwright.config.ts starts for every spec. */
+export const APP_SERVER = appServer(PORT_BASE, E2E_DIR);
+/** The servers e2e/restart.spec.ts starts itself and ends by each signal. */
+export const RESTART_SERVERS = {
+  SIGTERM: appServer(PORT_BASE + 3, `${E2E_DIR}stopped/`),
+  SIGKILL: appServer(PORT_BASE + 4, `${E2E_DIR}killed/`),
+};
 
 /** The environment an e2e app server runs the built app with. */
 export const serverEnv = (server: AppServer): Record<string, string> => ({
@@ -93,15 +88,8 @@ export const serverEnv = (server: AppServer): Record<string, string> => ({
   EPHEMERA_STARTER_CHARACTER: "off",
   /** A synthetic second workflow beside the bundled ones (e2e/support/workflows/). */
   EPHEMERA_WORKFLOWS_DIR: new URL("./workflows", import.meta.url).pathname,
-  COMFYUI_ALLOWED_ORIGINS: `http://${DEFAULT_HOST}:${COMFYUI_PORT},http://${DEFAULT_HOST}:${SERIAL_COMFYUI_PORT}`,
+  COMFYUI_ALLOWED_ORIGINS: `http://${DEFAULT_HOST}:${COMFYUI_PORT}`,
 });
-/** The server e2e/creator-retention.spec.ts starts and kills on its own. */
-export const CREATOR_RESTART = appServer(PORT_BASE + 6, `${E2E_DIR}creator-restart/`);
-/** The origin of the parallel specs' app server. */
-export const APP_ORIGIN = APP_SERVERS.main.origin;
-export type AppServerName = keyof typeof APP_SERVERS;
-export const isAppServerName = (name: string | undefined): name is AppServerName =>
-  name !== undefined && Object.hasOwn(APP_SERVERS, name);
 
 /** One empty file per retention matrix row that ran, named by its canary label. */
 export const CLASSES_DIR = `${E2E_DIR}classes`;

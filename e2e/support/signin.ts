@@ -1,5 +1,5 @@
 import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
-import { APP_ORIGIN, UPSTREAM_PORT } from "./env.ts";
+import { APP_SERVER, UPSTREAM_PORT } from "./env.ts";
 
 /*
  * Sign-in expiry (PRINCIPLES.md 2). SWAG with Authelia answers an expired
@@ -46,7 +46,7 @@ export const answeredBySignIn = (
  */
 export async function expire(
   context: BrowserContext,
-  origin = APP_ORIGIN,
+  origin = APP_SERVER.origin,
 ): Promise<{ chat: () => number }> {
   let chat = 0;
   const urls = answered.get(context) ?? new Set<string>();
@@ -103,7 +103,7 @@ export async function sendExpired(
 export async function signInThroughPortal(
   page: Page,
   context: BrowserContext,
-  { from = notice(page), origin = APP_ORIGIN }: { from?: Locator; origin?: string } = {},
+  { from = notice(page), origin = APP_SERVER.origin }: { from?: Locator; origin?: string } = {},
 ) {
   const popupPromise = context.waitForEvent("page");
   await from.getByRole("button", { name: "Sign in" }).click();
