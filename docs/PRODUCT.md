@@ -307,6 +307,15 @@ shows volume in mL per breast. The chest measurement is the circumference
 of the finished figure. If the card specifies an underbust, the panel also
 shows the fitted ribcage measurement.
 
+Two people with the same background still get different faces. Where the
+card leaves a feature open, the generator can blend
+[facial references](FACIAL-REFERENCES.md) and vary individual details.
+Describe the outline and individual features separately. A diamond-shaped
+face can have a broad jaw, for example. A portrait match replaces the
+generated shape and keeps your choice of locked edits. When many shape
+controls approach their extremes together, the viewer reduces their
+combined effect while keeping your saved settings.
+
 The **Now** row shows [current physical changes](FIGURE.md#changes-during-a-story),
 such as pregnancy or a change in measurements. The viewer uses the enabled
 memory notebook and what the player has learned or corrected in the open

@@ -1,8 +1,12 @@
 import {
+  FACE_AXES,
   FACE_TRAITS,
-  type FaceTrait,
+  type FaceAxis,
   type FaceValues,
   FIGURE_GROUPS,
+  faceScaleMm,
+  faceValues,
+  isFaceShape,
   MEASURED_FACE_TRAITS,
   type MeasuredFaceTrait,
 } from "@ephemera/core";
@@ -17,6 +21,7 @@ import {
   inRegion,
 } from "./model.ts";
 import type { Person } from "./person.ts";
+import type { PreparedPortrait } from "./portrait.ts";
 import { protectSurface } from "./surface.ts";
 
 /*
@@ -26,6 +31,29 @@ import { protectSurface } from "./surface.ts";
 
 /** Tolerance of a described feature, in its own standard deviations. */
 const TOLERANCE = 0.25;
+const SURVEY_GAIN = 0.85;
+const MAX_MOVE = 3.6;
+const SHAPE_TRAITS = FACE_TRAITS.filter(isFaceShape);
+
+/** A long list of individually legal extremes can overwhelm a face.
+ * Limit their combined RMS to one slider unit. Count the displayed
+ * values, including automatic details, so locking one cannot move it.
+ * Only the working copy changes. The seed and stored edits stay intact. */
+function shapeControls(
+  person: Pick<Person, "face" | "seed" | "faceVariation">,
+  shifts?: FaceValues,
+  editsOnly = false,
+) {
+  const details = faceValues(person);
+  let sum = 0;
+  for (const key of SHAPE_TRAITS) {
+    if (editsOnly && person.face[key] === undefined) details[key] = 0;
+    sum += (shifts?.[key] ?? details[key]) ** 2;
+  }
+  const strength = 1 / Math.max(1, Math.sqrt(sum / SHAPE_TRAITS.length));
+  if (strength < 1) for (const key of SHAPE_TRAITS) details[key] *= strength;
+  return { details, strength };
+}
 
 /** One end of a measure: a share of one coordinate of a vertex. */
 type Term = readonly [coordinate: number, share: number];
@@ -123,17 +151,106 @@ function measures(model: BodyModel): Record<MeasuredFaceTrait, Term[]> {
   };
 }
 
-type Identity = Pick<Person, "seed" | "face" | "groups" | "male">;
+/** Linearise each landmark distance along its own 3D direction at rest.
+ * The 68 points are the same barycentric landmarks used in portrait fitting.
+ * Use the lateral jaw and alar extrema rather than the more medial contour
+ * points on the chin and nostrils. */
+function referenceMeasures(
+  model: BodyModel,
+  measured: Record<MeasuredFaceTrait, Term[]>,
+): Record<FaceAxis, Term[]> {
+  const { vertices, landmarkIndices, landmarkWeights } = model.facial;
+  const end = (mark: number, sign: number): Term[] =>
+    [0, 1, 2].map((k) => {
+      const i = 3 * mark + k;
+      return [3 * vertices[landmarkIndices[i]!]!, sign * landmarkWeights[i]!];
+    });
+  const distance = (a: number, b: number, scale = 1): Term[] => {
+    const terms = [...end(a, 1), ...end(b, -1)];
+    const vector = [0, 1, 2].map((k) =>
+      terms.reduce((sum, [i, weight]) => sum + weight * model.template[i + k]!, 0),
+    );
+    const length = Math.hypot(...vector);
+    return terms.flatMap(([i, weight]) =>
+      vector.map((v, k): Term => [i + k, (scale * weight * v) / length]),
+    );
+  };
+  return {
+    faceWidth: distance(0, 16),
+    faceLength: distance(27, 8),
+    jawWidth: measured.jawWidth,
+    eyeSpacing: distance(39, 42),
+    noseWidth: measured.noseWidth,
+    noseHeight: distance(27, 33),
+    mouthWidth: distance(48, 54),
+    eyeWidth: [...distance(36, 39, 0.5), ...distance(42, 45, 0.5)],
+    noseProjection: distance(33, 30),
+  };
+}
+
+type Identity = Pick<
+  Person,
+  | "seed"
+  | "face"
+  | "groups"
+  | "faceGroups"
+  | "male"
+  | "faceReference"
+  | "faceCoverage"
+  | "faceVariation"
+  | "faceLocks"
+>;
+type Direction = { row: Float64Array; delta: number };
+const dot = (a: Float64Array, b: ArrayLike<number>) => a.reduce((sum, v, i) => sum + v * b[i]!, 0);
+
+/** Solve correlated changes together so a wider jaw need not widen every feature. */
+function adjust(z: Float64Array, changes: Direction[], tolerance: number) {
+  const pull = solve(
+    changes.map(({ row, delta }, i) => [
+      ...changes.map((other, j) => dot(row, other.row) + (i === j ? tolerance ** 2 : 0)),
+      delta,
+    ]),
+  );
+  changes.forEach(({ row }, i) => {
+    for (let d = 0; d < z.length; d++) z[d]! += pull[i]! * row[d]!;
+  });
+}
+
+const groupShares = (groups: number[], male: number) =>
+  [1 - male, male].flatMap((sex) => groups.map((amount) => amount * sex));
 
 /** GNM Shape's 64 latent coordinates plus two body and four group shares.
  * First 100 outputs are Body coefficients. The same draw produces the eye
  * and dental shape. No runtime model download or per-frame evaluation. */
-export function sampleIdentity(model: BodyModel, { seed, male, groups }: Identity) {
+export function sampleIdentity(
+  model: BodyModel,
+  person: Identity,
+  portrait?: PreparedPortrait["kind"],
+) {
+  const { seed, male } = person;
+  const groups = portrait ? person.groups : (person.faceGroups ?? person.groups);
   const next = random(seed ^ 0x301195ab);
   const { layers, params } = model.facial;
   const group = FIGURE_GROUPS.map((key) => groups[key]);
-  const shares = [1 - male, male].flatMap((sex) => group.map((amount) => amount * sex));
+  const shares = groupShares(group, male);
   let x = Float64Array.from({ length: 70 }, (_, i) => (i < 64 ? normal(next) : 0));
+  // Pairwise rotations preserve the draw's length and its standard normal
+  // distribution. This distinguishes even similar references without
+  // assigning a fixed extra feature to everyone in a sample. Mix the angles
+  // before turning. A new measurement never changes the chosen axes.
+  if (!portrait && person.faceVariation) {
+    const { masks, weight } = person.faceVariation;
+    for (let i = 0; i < 32; i++) {
+      const turn = masks.reduce((sum, mask) => sum + ((mask >>> i) & 1 ? 1 : -1), 0);
+      const angle = (clamp(turn * weight, -1, 1) * Math.PI) / 4;
+      const c = Math.cos(angle),
+        s = Math.sin(angle),
+        a = x[2 * i]!,
+        b = x[2 * i + 1]!;
+      x[2 * i] = c * a - s * b;
+      x[2 * i + 1] = s * a + c * b;
+    }
+  }
   x.set([1 - male, male, ...group], 64);
   let w = 0,
     b = 0;
@@ -162,6 +279,14 @@ export function sampleIdentity(model: BodyModel, { seed, male, groups }: Identit
 
 export class Faces {
   private readonly rows: Readonly<Record<MeasuredFaceTrait, Float64Array>>;
+  private readonly surveyRows: Readonly<Record<MeasuredFaceTrait, Float64Array>>;
+  private readonly gains: Partial<Record<MeasuredFaceTrait, number>> = {};
+  private readonly references: {
+    axis: FaceAxis;
+    row: Float64Array;
+    groups: Float64Array;
+    scale: number;
+  }[];
   private readonly anchors = new Set<number>();
 
   private readonly model: BodyModel;
@@ -172,59 +297,129 @@ export class Faces {
       faces,
       face,
       n,
-      facial: { vertices, residual },
+      facial: { vertices, residual, local },
     } = model;
     const terms = measures(model);
-    const local = new Int32Array(n).fill(-1);
-    vertices.forEach((v, j) => {
-      local[v] = j;
-    });
     // Calibrate each measurement in physical units across *both* packed
     // precisions, then normalise its row to one standard deviation.
+    const calibrate = (measure: Term[], anchors?: Set<number>) => {
+      const row = new Float64Array(faces + EXTRA_FACE_MODES);
+      for (const [at, share] of measure) {
+        const v = Math.floor(at / 3),
+          i = local[v]!;
+        if (i < 0) throw new RangeError("Facial anchor is outside the head");
+        anchors?.add(v);
+        for (let d = 0; d < faces; d++) row[d]! += share * face.step * face.values[3 * d * n + at]!;
+        for (let d = 0; d < EXTRA_FACE_MODES; d++)
+          row[faces + d]! +=
+            share * EXTRA_FACE_STEP * residual[3 * (d * vertices.length + i) + (at % 3)]!;
+      }
+      const size = Math.hypot(...row) || 1;
+      return { row: row.map((v) => v / size), size };
+    };
     this.rows = Object.fromEntries(
-      MEASURED_FACE_TRAITS.map((trait) => {
-        const row = new Float64Array(faces + EXTRA_FACE_MODES);
-        for (const [at, share] of terms[trait]) {
-          const v = Math.floor(at / 3),
-            i = local[v]!;
-          if (i < 0) throw new RangeError("Facial anchor is outside the head");
-          this.anchors.add(v);
-          for (let d = 0; d < faces; d++)
-            row[d]! += share * face.step * face.values[3 * d * n + at]!;
-          for (let d = 0; d < EXTRA_FACE_MODES; d++)
-            row[faces + d]! +=
-              share * EXTRA_FACE_STEP * residual[3 * (d * vertices.length + i) + (at % 3)]!;
-        }
-        const size = Math.hypot(...row) || 1;
-        return [trait, row.map((v) => v / size)];
-      }),
+      MEASURED_FACE_TRAITS.map((trait) => [trait, calibrate(terms[trait], this.anchors).row]),
     ) as Record<MeasuredFaceTrait, Float64Array>;
+
+    const distances = referenceMeasures(model, terms);
+    const count = FIGURE_GROUPS.length;
+    this.references = FACE_AXES.map((axis) => {
+      const { row, size } = calibrate(distances[axis]);
+      // Measure how much each of the model's existing group shapes already
+      // contributes relative to the equal mix for the same sex.
+      const groups = Float64Array.from(
+        { length: 2 * count },
+        (_, d) =>
+          distances[axis].reduce(
+            (sum, [at, share]) =>
+              sum + share * model.groups.step * model.groups.values[3 * d * n + at]!,
+            0,
+          ) / size,
+      );
+      for (const start of [0, count]) {
+        const part = groups.subarray(start, start + count);
+        const mean = part.reduce((a, b) => a + b) / count;
+        for (let i = 0; i < count; i++) part[i]! -= mean;
+      }
+      return { axis, row, groups, scale: faceScaleMm(axis) / (1000 * size) };
+    });
+    // Compare the card and the survey on the same landmarks. A long nose
+    // changes both height and projection. Eye width and tip projection on
+    // their own are local controls handled by sculpt().
+    const rows = { ...this.rows };
+    for (const { axis, row, scale } of this.references) {
+      if (axis === "eyeWidth" || axis === "noseProjection") continue;
+      const key = axis === "noseHeight" ? "noseLength" : axis;
+      rows[key] =
+        axis === "noseHeight"
+          ? calibrate([...distances.noseHeight, ...distances.noseProjection]).row
+          : row;
+      this.gains[key] = Math.min(2, SURVEY_GAIN * scale);
+    }
+    this.surveyRows = rows;
   }
 
-  private fit(face: FaceValues, z: Float64Array, shifts?: FaceValues) {
-    // Each normalised measurement row is also its unit displacement
-    // direction. Add shifts before enforcing named card measurements.
-    // A zero lock contributes nothing, even with other locks in place.
+  /** A slider moves the already limited head. Keep stated measurements in
+   * place and reduce only the available travel of a feature near its limit. */
+  private move(z: Float64Array, offsets: Float64Array, face: FaceValues) {
+    const changes: Direction[] = [];
+    for (const trait of MEASURED_FACE_TRAITS) {
+      // The calibrated controls use the physical landmarks below.
+      if (this.gains[trait] || face[trait] === undefined) continue;
+      const row = this.rows[trait];
+      changes.push({ row, delta: -dot(row, offsets) });
+    }
+    for (const { axis, row, scale } of this.references) {
+      const trait = axis === "noseHeight" || axis === "noseProjection" ? "noseLength" : axis;
+      const fixed = trait !== "eyeWidth" && face[trait] !== undefined;
+      const movement = dot(row, offsets);
+      // A reference uses at most 4.5 model or 2.5 survey spreads. Allow
+      // deliberate edits further travel, distributed over the whole slider.
+      const room = Math.min(7, 3 * scale) - Math.sign(movement) * dot(row, z);
+      const travel = fixed ? 0 : Math.min(1, room / Math.max(MAX_MOVE, Math.abs(movement)));
+      changes.push({ row, delta: movement * (travel - 1) });
+    }
+    adjust(offsets, changes, TOLERANCE);
+    const scale = 1 / Math.max(1, Math.hypot(...offsets) / 5);
+    for (let d = 0; d < z.length; d++) z[d] = clamp(z[d]! + offsets[d]! * scale, -2.8, 2.8);
+  }
+
+  private fit(
+    face: FaceValues,
+    z: Float64Array,
+    strength: number,
+    shifts?: FaceValues,
+    surveyed = false,
+  ) {
+    const rows = surveyed ? this.surveyRows : this.rows;
+    const units = (trait: MeasuredFaceTrait, input: number) => {
+      const value = input * strength;
+      const gain = surveyed ? this.gains[trait] : undefined;
+      if (!gain) return value;
+      const amount = gain * value;
+      // Keep small corrections linear and ease into the end of the range.
+      const excess = Math.abs(amount) - 2;
+      const tail = MAX_MOVE - 2;
+      return excess <= 0 ? amount : Math.sign(value) * (2 + tail * Math.tanh(excess / tail));
+    };
+    // A relative edit moves the fitted face, so keep it separate from
+    // the sampled coefficients while limiting a generated head.
+    const offsets = surveyed && shifts ? new Float64Array(z.length) : undefined;
     if (shifts)
       for (const key of MEASURED_FACE_TRAITS) {
         const shift = shifts[key];
         if (!shift) continue;
-        const row = this.rows[key];
-        for (let d = 0; d < z.length; d++) z[d]! += shift * row[d]!;
+        const row = rows[key],
+          amount = surveyed ? (shift / 2.5) * units(key, 2.5) : units(key, shift);
+        const target = offsets ?? z;
+        for (let d = 0; d < z.length; d++) target[d]! += amount * row[d]!;
       }
-    const wanted = MEASURED_FACE_TRAITS.flatMap((trait) =>
-      face[trait] === undefined ? [] : [{ row: this.rows[trait], value: face[trait] }],
-    );
-    const dot = (a: Float64Array, b: Float64Array) => a.reduce((sum, v, i) => sum + v * b[i]!, 0);
-    const pull = solve(
-      wanted.map(({ row, value }, i) => [
-        ...wanted.map((other, j) => dot(row, other.row) + (i === j ? TOLERANCE ** 2 : 0)),
-        value - dot(row, z),
-      ]),
-    );
-    wanted.forEach(({ row }, i) => {
-      for (let d = 0; d < z.length; d++) z[d]! += pull[i]! * row[d]!;
+    const wanted = MEASURED_FACE_TRAITS.flatMap((trait) => {
+      const value = face[trait],
+        row = rows[trait];
+      return value === undefined ? [] : [{ row, delta: units(trait, value) - dot(row, z) }];
     });
+    adjust(z, wanted, TOLERANCE);
     const {
       faces,
       face: directions,
@@ -233,6 +428,17 @@ export class Faces {
     } = this.model;
     const out = new Float32Array(3 * n);
     for (let d = 0; d < z.length; d++) z[d] = clamp(z[d]!, -2.8, 2.8);
+    if (surveyed) {
+      // Correlated controls can add up even when each one is in range.
+      // Limit the combined distance in the 100 modes and along each of
+      // the nine physical measurements, keeping the shape coherent.
+      let stretch = Math.max(1, Math.hypot(...z) / 12);
+      for (const { row, scale } of this.references) {
+        stretch = Math.max(stretch, Math.abs(dot(row, z)) / Math.min(4.5, 2.5 * scale));
+      }
+      if (stretch > 1) for (let d = 0; d < z.length; d++) z[d]! /= stretch;
+      if (offsets) this.move(z, offsets, face);
+    }
     addDirections(out, directions, z.subarray(0, faces));
     const fine = new Float32Array(3 * vertices.length);
     for (let d = 0; d < EXTRA_FACE_MODES; d++) {
@@ -247,9 +453,37 @@ export class Faces {
   }
 
   /** Materialise a single stable draw in neutral space, before posing. */
-  shape(person: Identity, shifts?: FaceValues): Float32Array {
-    const { body, shares, eyes } = sampleIdentity(this.model, person);
-    const out = this.fit(person.face, body, shifts);
+  shape(person: Identity, portrait?: PreparedPortrait["kind"]): Float32Array {
+    const { body, shares, eyes } = sampleIdentity(this.model, person, portrait);
+    const { faceReference, face } = person;
+    if (!portrait && faceReference) {
+      // Move the centre of the distribution, never pull a person's draw
+      // back towards a mean. Card constraints and manual shifts come last.
+      const changes = this.references.flatMap(({ axis, row, groups, scale }) => {
+        const target = faceReference[axis];
+        if (target === undefined) return [];
+        const coverage = person.faceCoverage?.[axis];
+        const measured = coverage
+          ? groupShares(
+              FIGURE_GROUPS.map((key) => coverage[key]),
+              person.male,
+            )
+          : shares;
+        // Survey spreads and model spreads are different in millimetres.
+        // Transfer most of the measured contrast with room for individual
+        // variation. A half-sampled axis gets half the displacement budget.
+        const limit = 3.25 * (coverage ? measured.reduce((a, b) => a + b, 0) : 1);
+        const delta = clamp(SURVEY_GAIN * (target * scale - dot(groups, measured)), -limit, limit);
+        return [{ row, delta }];
+      });
+      adjust(body, changes, TOLERANCE);
+    }
+    const shifts = portrait === "gnm" ? undefined : person.faceLocks;
+    const { details, strength } = shapeControls(
+      portrait ? { face, seed: person.seed } : person,
+      shifts,
+    );
+    const out = this.fit(face, body, strength, shifts, !portrait && !!person.faceVariation);
     addDirections(out, this.model.groups, shares);
     const {
       skinCount,
@@ -259,7 +493,7 @@ export class Faces {
     const count = 3 * (n - skinCount);
     for (let k = 0; k < eyes.length; k++)
       for (let j = 0; j < count; j++) out[3 * skinCount + j]! += eyes[k]! * ocular[k * count + j]!;
-    sculpt(this.model, person, out);
+    sculpt(this.model, details, out);
     protectSurface(this.model, out);
     return out;
   }
@@ -267,9 +501,14 @@ export class Faces {
   /** With a portrait the registered surface is the baseline. Only apply
    * explicitly locked offsets over it, never another random face. */
   edits(face: FaceValues) {
-    const changes = this.fit({}, new Float64Array(this.model.faces + EXTRA_FACE_MODES), face);
-    const selected = new Set<FaceTrait>(FACE_TRAITS.filter((key) => face[key] !== undefined));
-    sculpt(this.model, { face, seed: 0 }, changes, selected);
+    const { details, strength } = shapeControls({ face, seed: 0 }, undefined, true);
+    const changes = this.fit(
+      {},
+      new Float64Array(this.model.faces + EXTRA_FACE_MODES),
+      strength,
+      face,
+    );
+    sculpt(this.model, details, changes, true);
     return changes;
   }
 

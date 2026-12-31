@@ -119,7 +119,10 @@ export const brow = {
   outer: (s: number) => Math.max(0, s - 0.68) / 0.32,
 };
 
-export function lashes(model: BodyModel, person: Pick<FigureSpec, "seed" | "face">): Lashes {
+export function lashes(
+  model: BodyModel,
+  person: Pick<FigureSpec, "seed" | "face" | "faceVariation">,
+): Lashes {
   const traits = faceValues(person);
   const thickness = clamp(1 + 0.26 * traits.browThickness, 0.38, 1.74);
   const density = clamp(1 + 0.29 * traits.browDensity, 0.34, 1.5);

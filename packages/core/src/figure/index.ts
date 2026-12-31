@@ -18,6 +18,7 @@ export {
   mergeFigureChanges,
   notebookFigureChanges,
 } from "./developments.ts";
+export { FACE_AXES, type FaceAxis, type FaceReference, faceScaleMm } from "./face-references.ts";
 export {
   FACE_REGIONS,
   type FaceValues,

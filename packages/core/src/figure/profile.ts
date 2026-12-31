@@ -5,6 +5,7 @@ import { CAST_LIMITS } from "../cast/limits.ts";
 import type { CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
 import { boundWeightForHeight } from "./anthropometry.ts";
+import { FACE_AXES } from "./face-references.ts";
 import { type FaceValues, isFaceShift, MEASURED_FACE_TRAITS } from "./features.ts";
 import {
   cutFor,
@@ -424,6 +425,15 @@ export const figureSpecDataSchema = z.strictObject({
   breast: finite(0, FIGURE_RANGE.breast[1]),
   proportions: figureProportionsSchema,
   groups: groupsSchema,
+  faceGroups: groupsSchema.exactOptional(),
+  faceVariation: z
+    .strictObject({
+      masks: z.array(finite(0, 0xffffffff).int()).min(1).max(64),
+      weight: finite(0, 1),
+    })
+    .exactOptional(),
+  faceReference: z.partialRecord(z.enum(FACE_AXES), finite(-2.5, 2.5)).exactOptional(),
+  faceCoverage: z.partialRecord(z.enum(FACE_AXES), groupsSchema).exactOptional(),
   face: faceRecordSchema,
   faceMark: headPointSchema.exactOptional(),
   faceScar: headPointSchema.exactOptional(),
@@ -1523,7 +1533,13 @@ export function resolveFigureSubject(input: {
   const seed = (prior?.seed ?? input.newSeed?.() ?? figureSeed(entry.anchor.name)) >>> 0;
   const effectiveOverrides =
     input.overrides === null ? undefined : (input.overrides ?? prior?.overrides);
-  const base = readFigure(entry, seed, extracted, input.appearance, effectiveOverrides);
+  const retained =
+    prior?.overrides?.face && effectiveOverrides?.face
+      ? MEASURED_FACE_TRAITS.filter(
+          (key) => prior.overrides?.face?.[key] != null && effectiveOverrides.face?.[key] != null,
+        ).map((key) => ({ key, value: prior.spec.face[key] }))
+      : [];
+  const base = readFigure(entry, seed, extracted, input.appearance, effectiveOverrides, retained);
   const { seed: _s, facts: baseFacts, ...baseData } = base;
   const facts: FigureFact[] = baseFacts.map((f) => ({ ...f }));
   let spec: FigureSpecData = {

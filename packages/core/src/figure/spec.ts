@@ -1,5 +1,6 @@
 import type { CastAnchorField, CastSheetEntry } from "../cast/register.ts";
-import type { FaceTrait } from "./features.ts";
+import type { FaceAxis, FaceReference } from "./face-references.ts";
+import type { FaceTrait, FaceVariation } from "./features.ts";
 import type { HairCondition, HairStyle } from "./hair.ts";
 
 /*
@@ -9,7 +10,7 @@ import type { HairCondition, HairStyle } from "./hair.ts";
  */
 
 /** Bump for a new fit. Retain the source reading, seed, portrait and edits when rebuilding. */
-export const FIGURE_PROFILE_VERSION = 7;
+export const FIGURE_PROFILE_VERSION = 8;
 
 /** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
 export const FIGURE_APPEARANCE_FIELDS = [
@@ -362,6 +363,14 @@ export interface FigureSpec {
   /** Regional body proportions beyond global height/weight/waist/hips. */
   proportions: FigureProportions;
   groups: Readonly<Record<FigureGroup, number>>;
+  /** Group aliases recognised by the generated head only, when different from the original prior. */
+  faceGroups?: Readonly<Record<FigureGroup, number>>;
+  /** Reference-specific rotations of the same identity draw. A mixed origin shares the turn. */
+  faceVariation?: FaceVariation;
+  /** Standardised regional means for the generated head. Never card facts or locks. */
+  faceReference?: Readonly<FaceReference>;
+  /** Group shares supplying an axis when only part of a mixed background has data. */
+  faceCoverage?: Partial<Record<FaceAxis, Readonly<Record<FigureGroup, number>>>>;
   face: Readonly<Partial<Record<FaceTrait, number>>>;
   /** Signed shifts from generated measurements or a registered portrait. Runtime only. */
   faceLocks?: Readonly<Partial<Record<FaceTrait, number>>>;

@@ -5,9 +5,14 @@ import { taggedCardKind } from "../creator/saved-art-source.ts";
 import { resolveFrame, typicalGirths } from "./anthropometry.ts";
 import {
   appearanceCues,
+  describesFace,
+  FACE_ITEM,
+  faceList,
+  faceModifier,
   isNippleAppearanceNoun,
   nippleNegativeCues,
   noncurrent,
+  SKIN_MARK_NOUN,
   vulvaCues,
   withAppearanceCues,
   withoutDeniedMarks,
@@ -26,7 +31,7 @@ import {
   stripNegatedSeatText,
 } from "./intimate.ts";
 import type { FigureExtractSubject, FigureUserOverrides } from "./profile.ts";
-import { frameReference } from "./references.ts";
+import { regionalReferences } from "./references.ts";
 import {
   DEFAULT_PROPORTIONS,
   FACE_TRAITS,
@@ -1412,13 +1417,19 @@ function readBuild(text: string): Build {
 
 /** Shares of the face model's groups: every group a word names, evenly; the typical European mix without one. */
 function readGroups(
-  anchor: FigureSubject["anchor"],
+  ethnicity: string,
   measured?: Measurements["groups"],
 ): {
   shares: Record<FigureGroup, number>;
   stated: boolean;
+  origins: number;
 } {
-  const named = allOf(anchor.ethnicity, GROUP_WORDS);
+  const named = allOf(ethnicity, GROUP_WORDS);
+  // "African American" and "Korean American" name where someone lives, not a second parent.
+  const parents =
+    /[a-z] ?-? ?american\b/i.test(ethnicity) && named.length > 1
+      ? allOf(ethnicity.replace(/(?<!native )\bamericans?\b/gi, ""), GROUP_WORDS)
+      : named;
   const shares = Object.fromEntries(FIGURE_GROUPS.map((group) => [group, 0])) as Record<
     FigureGroup,
     number
@@ -1427,19 +1438,14 @@ function readGroups(
     const sum = FIGURE_GROUPS.reduce((total, key) => total + (measured[key] ?? 0), 0);
     if (sum > 0.01) {
       for (const key of FIGURE_GROUPS) shares[key] = (measured[key] ?? 0) / sum;
-      return { shares, stated: true };
+      return { shares, stated: true, origins: parents.length };
     }
   }
-  // "African American" and "Korean American" name where someone lives, not a second parent.
-  const parents =
-    /[a-z] ?-? ?american\b/i.test(anchor.ethnicity) && named.length > 1
-      ? allOf(anchor.ethnicity.replace(/(?<!native )\bamericans?\b/gi, ""), GROUP_WORDS)
-      : named;
   for (const parent of parents) {
     for (const group of FIGURE_GROUPS) shares[group] += (parent[group] ?? 0) / parents.length;
   }
   if (parents.length === 0) shares.white = 1;
-  return { shares, stated: parents.length > 0 };
+  return { shares, stated: parents.length > 0, origins: parents.length };
 }
 
 /** A small stable number from a name, so one person's open features never change between visits. */
@@ -1470,6 +1476,8 @@ const degree = (clause: string): number =>
 // Each clause has already been split at conjunctions and punctuation.
 // A negation can cover a whole phrase, e.g. "no dark circles under the eyes".
 const FACE_NEGATION = /\b(?:not|never|no|without|neither|nor|lacks?|free of|devoid of)\s+.*/i;
+const FACE_OUTLINE =
+  /^(?:an? +)?(?:oval|oblong|diamond|heart|pear|triangular|rectang(?:le|ular)|[a-z]+[- ]shaped)$/i;
 const BODY_SITE =
   /\b(?:body|neck|collarbone|shoulders?|chest|breasts?|sternum|back|abdomen|stomach|belly|torso|navel|waist|hips?|thighs?|groin|buttocks?|butt|backside|ass|arse|bottom(?![- ]lips?\b)|rump|glutes?|genitals?|pubic|pussy|vulva|vagina|labia|penis|scrotum|(?:fore|upper )?arms?|wrists?|elbows?|hands?|fingers?|legs?|knees?|calves|calf|ankles?|feet|foot|toes?)\b/i;
 
@@ -1499,6 +1507,16 @@ const MARK_SITES: readonly (readonly [RegExp, number, number])[] = [
   [/\bchin\b/i, 10, 1501],
 ];
 
+// Keep the site attached in "a mole, small and dark, above her lip".
+const MARK_ADJECTIVE =
+  /(?:small|tiny|large|big|dark|light|faint|faded|thin|short|long|round|flat|raised|pale|red|brown)/;
+const MARK_ASIDE = new RegExp(
+  String.raw`(${SKIN_MARK_NOUN.source}),[ \t]*${MARK_ADJECTIVE.source}(?:(?:,[ \t]*|[ \t]+and[ \t]+)${MARK_ADJECTIVE.source})?,[ \t]*(?=(?:above|below|under|over|on|by|near|beside|beneath|across|along)\b)`,
+  "gi",
+);
+const facialClauses = (text: string) =>
+  clauses(faceList(withoutDeniedMarks(text).replace(MARK_ASIDE, "$1 ")));
+
 function facialMarks(
   anchor: FigureSubject["anchor"],
   appearance: string,
@@ -1509,7 +1527,7 @@ function facialMarks(
   const source = (text: string, facial: boolean) => ({
     text,
     facial,
-    current: clauses(withoutDeniedMarks(text)).filter((part) => !BODY_SITE.test(part)),
+    current: facialClauses(text).filter((part) => !BODY_SITE.test(part)),
   });
   const sources = [
     source(appearance, false),
@@ -1559,30 +1577,123 @@ function facialMarks(
   return sites;
 }
 
+/** Give trailing qualifiers their subject. In "her jaw is strong but
+ * narrow", read the final qualification first, as in "strong, narrow jaw". */
+function bindPredicates(parts: string[]) {
+  for (let i = 0; i + 1 < parts.length; i++) {
+    const part = parts[i];
+    if (!part || SKIN_MARK_NOUN.test(part) || BODY_SITE.test(part) || FACE_ITEM.test(part))
+      continue;
+    for (const { noun } of FACE_WORDS) {
+      const match = noun.exec(part);
+      if (!match || !describesFace(match[0], part.slice(match.index + match[0].length))) continue;
+      const phrases = [part];
+      while (phrases.length < 3) {
+        const next = parts[i + 1];
+        if (!next || !faceModifier(match[0], next)) break;
+        i++;
+        phrases.unshift(`${next} ${match[0]}`);
+      }
+      if (phrases.length > 1) parts.splice(i + 1 - phrases.length, phrases.length, ...phrases);
+      break;
+    }
+  }
+}
+
+/** Look ahead at most two clauses, as in "long, narrow, upturned nose". */
+function adjacentFeature(parts: string[], i: number): string {
+  const next = parts[i + 1] ?? "";
+  const last = parts[i + 2];
+  // An outline before another loose adjective can belong to the same
+  // object ("round, thin, wire-rimmed glasses"). Stop at a named feature.
+  return last && (faceModifier(last, next) || (FACE_ITEM.test(last) && faceModifier("face", next)))
+    ? `${next} ${last}`
+    : next;
+}
+
 function readFace(anchor: FigureSubject["anchor"]): Partial<Record<FaceTrait, number>> {
   // A named jaw or chin is stronger evidence than the usual outline
   // implied by a face shape, whichever the card mentions first.
   const outline: Partial<Record<FaceTrait, number>> = {};
   const specific: typeof outline = {};
-  const read = (text: string, fallback = "") => {
-    for (const rawClause of clauses(withoutDeniedMarks(text))) {
-      // Supply a missing noun only for bare adjectives. "Wide-set brows"
-      // in the eyes field says nothing about the spacing of the eyes.
-      const clause = rawClause.replace(FACE_NEGATION, "");
-      if (!clause.trim() || BODY_SITE.test(clause)) continue;
-      const explicit = FACE_WORDS.some(({ noun }) => noun.test(clause));
-      const subject = explicit ? clause : fallback;
-      for (const { noun, traits: measured } of FACE_WORDS) {
-        if (!noun.test(subject)) continue;
-        const traits = noun.test("face") ? outline : specific;
-        for (const { trait, words } of measured) {
-          const step = firstOf(clause, words);
-          if (step !== undefined) traits[trait] ??= clamp(step * degree(clause), [-2.5, 2.5]);
-        }
+  const named = (part: string) => FACE_WORDS.some(({ noun }) => noun.test(part));
+  const apply = (subject: string, clause: string, borrowed = false) => {
+    for (const { noun, traits: measured } of FACE_WORDS) {
+      if (!noun.test(subject)) continue;
+      const traits = noun.test("face") ? outline : specific;
+      for (const { trait, words } of measured) {
+        const step = firstOf(clause, words);
+        // In "small, full lips" small can narrow the mouth, but
+        // the adjective beside the noun already describes fullness.
+        if (step === undefined) continue;
+        const nearer = borrowed ? firstOf(subject, words) : undefined;
+        const strength = degree(clause);
+        // Agreeing adjectives can still add intensity ("very full, pouty lips").
+        if (nearer !== undefined && (nearer !== step || strength === 1 || degree(subject) !== 1))
+          continue;
+        traits[trait] ??= clamp(step * strength, [-2.5, 2.5]);
       }
     }
   };
-  read(anchor.face);
+  const read = (text: string, fallback = "") => {
+    const parts = facialClauses(text)
+      // Keep adjectives together on either side of an accessory, as in
+      // "long, straight nose under his glasses" or "glasses on a narrow nose".
+      .flatMap((part) =>
+        FACE_ITEM.test(part)
+          ? part.split(
+              /\b(?:on|under|along|across|above|below|beneath|behind|over|through|around|by|wearing|framing|framed by|topped by)\b(?:\s+(?:her|his|their|the)\b)?/i,
+            )
+          : [part],
+      )
+      .map((part) => part.replace(FACE_NEGATION, "").trim());
+    if (fallback === "face") bindPredicates(parts);
+    for (const [i, part] of parts.entries()) {
+      if (!part || BODY_SITE.test(part)) continue;
+      // A feature can still name an accessory, as in "a small nose ring".
+      if (FACE_ITEM.test(part)) {
+        for (const { field, phrase } of appearanceCues(part))
+          if (field === "face" || field === "eyes") apply(phrase, phrase);
+        continue;
+      }
+      // In "a small mole above full lips" the size describes the mole.
+      // Preserve the words at its location and place the mark separately.
+      const mark = SKIN_MARK_NOUN.exec(part);
+      const clause = mark && !named(part.slice(0, mark.index)) ? part.slice(mark.index) : part;
+      const explicit = named(clause);
+      let subject = explicit ? clause : fallback;
+      let borrowed = false;
+      if (!explicit && fallback === "face") {
+        const adjacent = adjacentFeature(parts, i);
+        if (FACE_ITEM.test(adjacent)) continue;
+        if (
+          adjacent &&
+          !BODY_SITE.test(adjacent) &&
+          !SKIN_MARK_NOUN.test(adjacent) &&
+          faceModifier(adjacent, clause)
+        ) {
+          subject = adjacent;
+          borrowed = true;
+        } else if (!FACE_OUTLINE.test(clause)) {
+          // A bare outline can precede a feature list, but "round,
+          // wire-rimmed glasses" names an object outside that list.
+          const next = parts[i + 1];
+          if (parts.length === 1) {
+            if (!faceModifier("face", clause)) continue;
+          } else if (
+            !/^(?:round|square)$/i.test(clause) ||
+            (next &&
+              !named(adjacent) &&
+              !SKIN_MARK_NOUN.test(adjacent) &&
+              !faceModifier("face", next))
+          )
+            continue;
+        }
+      }
+      apply(subject, clause, borrowed);
+    }
+  };
+  for (const phrase of anchor.face.split(/[;.!?\r\n]|\bwith\b/i)) read(phrase, "face");
   read(anchor.skin, "skin");
   read(
     anchor.hair
@@ -1950,14 +2061,23 @@ export function readFigure(
   extracted?: Measurements,
   appearance = "",
   edits?: Pick<FigureUserOverrides, "height" | "weight" | "male" | "age" | "activity" | "intimate">,
+  retained: readonly { key: FaceTrait; value: number | undefined }[] = [],
 ): FigureSpec {
   const { anchor, cues, stated: card } = readAppearance(sheet, appearance);
   const localAge = readAge(anchor.age);
   const age =
     edits?.age ?? (extracted?.age === undefined ? localAge.age : Math.round(extracted.age));
   const male = edits?.male ?? extracted?.male ?? readMale(anchor);
-  const { shares: groups, stated: groupStated } = readGroups(anchor, extracted?.groups);
-  const reference = frameReference(anchor.ethnicity, male);
+  const {
+    frame: reference,
+    head,
+    face: openReference,
+    sources,
+  } = regionalReferences(anchor.ethnicity, male);
+  const original = readGroups(anchor.ethnicity, extracted?.groups);
+  const { shares: groups, stated: groupStated } = original;
+  const { shares: faceGroups, origins } =
+    head === anchor.ethnicity ? original : readGroups(head, extracted?.groups);
   const facts: FigureFact[] = [];
   const fact = (key: FigureFact["key"], value: string, stated: boolean) =>
     facts.push({ key, value, from: stated ? "card" : "estimate" });
@@ -1970,6 +2090,29 @@ export function readFigure(
       .filter((cue) => keys.includes(cue.field))
       .map((cue) => cue.phrase)
       .join(", ");
+  const face = measuredTraits(
+    readFace(sheet),
+    readFace({
+      ...sheet,
+      face: cardWords("face", "eyes"),
+      eyes: "",
+      skin: cardWords("skin"),
+      hair: cardWords("hair"),
+    }),
+    extracted?.face,
+  );
+  // A local refit can gain or lose a measurement. Keep the saved locks
+  // relative or absolute unless a fresh extraction supplies a measurement.
+  for (const { key, value } of retained) {
+    if (extracted?.face?.[key] !== undefined) continue;
+    if (value === undefined) delete face[key];
+    else face[key] ??= value;
+  }
+  const { sourceCount, ...references } = openReference(
+    face,
+    origins,
+    (term) => readGroups(term, extracted?.groups).shares,
+  );
   const direct = readBuild(cardWords("build"));
   // A cast can put the whole description in either field. Keep "flat
   // belly, full glutes" and "broad hips, flat glutes" on their own axes.
@@ -2086,17 +2229,6 @@ export function readFigure(
         : "Fair",
     skinStated,
   );
-  const face = measuredTraits(
-    readFace(sheet),
-    readFace({
-      ...sheet,
-      face: cardWords("face", "eyes"),
-      eyes: "",
-      skin: cardWords("skin"),
-      hair: cardWords("hair"),
-    }),
-    extracted?.face,
-  );
   const seed = explicitSeed !== undefined ? explicitSeed >>> 0 : figureSeed(anchor.name);
   const marks = facialMarks(sheet, appearance, face, seed);
   const beard = readBeard(appearance) ?? readBeard(sheet.face) ?? readBeard(sheet.hair, true);
@@ -2186,6 +2318,14 @@ export function readFigure(
       groupStated || anchor.ethnicity.trim()
         ? groups
         : { middleEastern: 0.25, asian: 0.25, white: 0.25, black: 0.25 },
+    ...(FIGURE_GROUPS.some((key) => groups[key] !== faceGroups[key]) && { faceGroups }),
+    ...references,
+    ...(sources.length && {
+      faceVariation: {
+        masks: sources.map((row) => figureSeed(`face:${row}`)),
+        weight: 1 / sourceCount,
+      },
+    }),
     face,
     ...marks,
     skin,

@@ -150,7 +150,15 @@ describe("GNM Head Prediction geometry", () => {
   }, 15000);
 
   it("keeps the identity stable across crops and unrelated procedural face seeds", () => {
-    const large = atOnce(engine.build(spec, observations(target)));
+    const portrait = observations(target);
+    const large = atOnce(engine.build(spec, portrait));
+    const withReference = {
+      ...spec,
+      faceGroups: { black: 1, white: 0, middleEastern: 0, asian: 0 },
+      faceVariation: { masks: [1234], weight: 1 },
+      faceReference: { noseWidth: 1.5, noseHeight: -1, jawWidth: 1 },
+    };
+    expect(atOnce(engine.build(withReference, portrait)).skin).toEqual(large.skin);
     const small = atOnce(engine.build({ ...spec, seed: 123456 }, observations(target, 0.8)));
     const same = deviation(large.skin, small.skin);
     expect(same).toBeLessThan(0.35);

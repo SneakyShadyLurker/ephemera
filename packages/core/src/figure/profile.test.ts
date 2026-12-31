@@ -4,6 +4,7 @@ import { figureCardAppearance } from "./appearance.ts";
 import {
   clampFigureExtractAnswer,
   duplicateExtractedNames,
+  type FigureSpecData,
   figureAppearanceHash,
   figureAppearanceHashV1,
   figureAppearanceHashV2,
@@ -44,6 +45,17 @@ const makeEntry = (
   anchor: { ...emptyCastAnchor(name, gender), ...anchor },
   aka: [],
 });
+
+// Saved fits through version 7 had no local survey or variation fields.
+function beforeFaceReferences({
+  faceReference: _reference,
+  faceGroups: _groups,
+  faceVariation: _variation,
+  faceCoverage: _coverage,
+  ...spec
+}: FigureSpecData) {
+  return spec;
+}
 
 describe("figure profile helpers", () => {
   it("computes standard SHA-256 digests deterministically in pure TypeScript", () => {
@@ -383,6 +395,104 @@ describe("figure profile helpers", () => {
       tie: "loose",
       root: spec.hair.root,
     });
+  });
+
+  it("refits a saved head locally and keeps the portrait, seed, reading and locks", () => {
+    const entry = makeEntry("22222222-2222-4222-8222-222222222222", "Rae", "female", {
+      ethnicity: "Latvian",
+      age: "35",
+      height: "175cm",
+    });
+    const saved = resolveFigureSubject({
+      entry,
+      newSeed: () => 8765,
+      extracted: { name: "Rae", face: { mouthWidth: -0.5 } },
+      overrides: { face: { eyeSpacing: 0, jawWidth: 0.6 } },
+      portraitFace: { coefficients: Array.from({ length: 170 }, (_, i) => Math.sin(i)) },
+    });
+    const old = figureSubjectProfileSchema.parse({
+      ...saved,
+      spec: beforeFaceReferences(saved.spec),
+      version: FIGURE_PROFILE_VERSION - 1,
+    });
+    const { profile, changed } = rebindProfileToSheet(
+      {
+        characterId: entry.id,
+        appearanceHash: figureAppearanceHash([entry], ["Subject"]),
+        subjects: [old],
+        revision: 1,
+        updatedAt: 1,
+      },
+      [entry],
+    );
+    expect(changed).toBe(true);
+    const current = figureSubjectProfileSchema.parse(profile.subjects[0]);
+    expect(current).toEqual(saved);
+    expect(profileToFigureSpec(current).faceReference?.noseHeight).toBeGreaterThan(0);
+    expect(rebindProfileToSheet(profile, [entry]).changed).toBe(false);
+    const removed = resolveFigureSubject({
+      entry,
+      extracted: current.extracted,
+      prior: current,
+      portraitFace: null,
+    });
+    expect(profileToFigureSpec(removed)).toMatchObject({
+      seed: 8765,
+      faceReference: saved.spec.faceReference,
+      face: { mouthWidth: -0.5 },
+      faceLocks: { eyeSpacing: 0, jawWidth: 0.6 },
+    });
+  });
+
+  it("keeps saved edits relative or absolute when a refit changes the local face reading", () => {
+    const entry = makeEntry("22222222-2222-4222-8222-222222222222", "Rae", "female", {
+      face: "long, straight nose, diamond-shaped face, small mole above her lip",
+      ethnicity: "Latvian",
+    });
+    const locks = { noseLength: 0, jawWidth: 0.6 };
+    const current = resolveFigureSubject({ entry, overrides: { face: locks } });
+    // Version 6 read the straight nose and cheekbones. It also read "small"
+    // as a mouth measurement, so a saved mouth width was an absolute value.
+    expect(current.spec.faceReference?.mouthWidth).toBeDefined();
+    const old = figureSubjectProfileSchema.parse({
+      ...current,
+      version: 6,
+      overrides: { face: { ...locks, mouthWidth: 0.3 } },
+      spec: {
+        ...beforeFaceReferences(current.spec),
+        face: { noseWidth: -1.3, cheekbones: 1.2, mouthWidth: 0.3, lips: -1.7, beautyMark: 1.45 },
+      },
+    });
+    const refit = resolveFigureSubject({ entry, prior: old });
+    const saved = figureSubjectProfileSchema.parse(JSON.parse(JSON.stringify(refit)));
+    expect(profileToFigureSpec(saved).faceLocks).toEqual(locks);
+    const edited = resolveFigureSubject({
+      entry,
+      prior: saved,
+      overrides: mergeUserOverrides(saved.overrides, { activity: 1.55 }),
+    });
+    expect(profileToFigureSpec(edited).faceLocks).toEqual(locks);
+    expect(edited.spec.face.mouthWidth).toBe(0.3);
+    expect(edited.spec.faceReference?.mouthWidth).toBeUndefined();
+    const matched = resolveFigureSubject({
+      entry,
+      prior: edited,
+      portraitFace: { coefficients: Array.from({ length: 170 }, () => 0) },
+    });
+    const restored = resolveFigureSubject({ entry, prior: matched, portraitFace: null });
+    expect(profileToFigureSpec(restored)).toEqual(profileToFigureSpec(edited));
+    const reset = resolveFigureSubject({
+      entry,
+      prior: restored,
+      overrides: mergeUserOverrides(restored.overrides, {
+        face: { noseLength: null, mouthWidth: null },
+      }),
+    });
+    expect(profileToFigureSpec(reset).faceLocks).toEqual({ jawWidth: 0.6 });
+    expect(reset.spec.face.noseLength).toBe(1.6);
+    expect(reset.spec.face.mouthWidth).toBeUndefined();
+    expect(reset.spec.faceReference?.mouthWidth).toBeDefined();
+    expect(profileToFigureSpec(current).faceLocks).toBeUndefined();
   });
 
   it("resolves inherited features and missing mass from the same saved inputs and edits", () => {

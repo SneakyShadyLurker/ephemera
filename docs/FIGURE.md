@@ -291,11 +291,16 @@ abdominal adjustment that prevents growth.
   papilla scale, papilla width, puffiness, border softness, firmness, asymmetry,
   surface texture, inversion grade, Montgomery tubercle prominence, and tone
   (`intimate.ts`).
-- `ethnicity` divides proportions across the four ancestry groups in the face
-  model and sets baseline skin tone and undertone.
+- `ethnicity` sets the four group shares in the face model and baseline
+  skin tone and undertone. A recognised background can also select one
+  or more of 50 [starting references for the face](FACIAL-REFERENCES.md).
+  They supply measurements and vary the individual draw. The estimates
+  stay separate from the features stated on the card.
 - [Facial features](../packages/core/src/figure/features.ts) cover 84 controls
   across eight regions. The reader pairs adjectives with nearby nouns and
-  checks negations. Brow hair, brow ridge, lid folds and eye opening have
+  checks negations. A face field can give just the outline, such as
+  `oval` or `diamond-shaped`. A named jaw or chin takes priority over
+  the outline. Brow hair, brow ridge, lid folds and eye opening have
   separate controls. Iris colours come from the eye description.
 - `skin` parses tone, warm/cool undertone (`-1..+1`), freckles (respecting
   negations), and non-human colours when stated.
@@ -394,11 +399,25 @@ fitter holds the stated measurements.
    the body adds them once. In the absence of a stated group the facial
    prior mixes the four groups equally. This leaves the skin and hair
    defaults alone.
+   For a generated head, each [reference](FACIAL-REFERENCES.md) rotates
+   pairs of the 64 random coordinates without changing their distribution.
+   Up to nine survey distances shift the centre of this draw. The fit
+   accounts for the part already supplied by the group shapes and skips
+   features the card specifies. The same seed gives stable variation in
+   individual features such as the eyelids, lips and brows. Both sparse
+   and dense portrait fits bypass these adjustments. Removing a match
+   restores them.
    Twenty measurements constrain all 100 face directions. If the card
-   leaves one open, its slider adds a shift along the measurement's
-   normalised direction before fitting the stated measurements. For a
-   matched portrait, the viewer applies shape edits once after registration.
-   Smooth local offsets refine the eyelids, nose tip, lips and ears.
+   leaves one open, its slider shifts the generated feature. On a head
+   with a reference, the viewer fits and limits the starting shape first.
+   It then applies the shift while constraining the stated measurements.
+   Without a reference it fits the stated measurements after the shift.
+   On a matched portrait it applies shape edits once after registration.
+   The 60 shape controls share a limit on their combined strength. On
+   generated heads with references, the fit also bounds the 100 model
+   coefficients together and checks their effect on the nine distances.
+   Smooth local offsets of less than 5 mm refine the eyelids, nose tip,
+   lips and ears.
    The nose wings retain the fitted width. Two rings of neighbours at
    radii of 5 and 11.5 mm sharpen the resting cheek, jaw and nasal planes
    by at most 0.68 mm. The measurement anchors, lips, eye sockets and

@@ -182,6 +182,7 @@ describe("figure profiles store and API", () => {
   it("upgrades a saved fit once, preserves identity and refits when only the appearance block changes", async () => {
     const { app, stores, calls } = setup();
     const entry = makeEntry();
+    entry.anchor.ethnicity = "Japanese";
     const text =
       "29 years old. Height 169cm, 60kg. Waist 63cm, hips 94cm. Narrow hips. Legs long. Pendulous labia minora.";
     const source = { ...card, description: `<appearance>${text}</appearance>` };
@@ -196,7 +197,7 @@ describe("figure profiles store and API", () => {
       waistCm: 70,
       intimate: { vulva: { shape: "closed" as const, minoraScale: 0.48, clitorisScale: 1.14 } },
     };
-    const overrides = { height: 176 };
+    const overrides = { height: 176, face: { jawWidth: 0.6, eyeSpacing: 0 } };
     const prior = resolveFigureSubject({
       entry,
       extracted,
@@ -212,6 +213,7 @@ describe("figure profiles store and API", () => {
       figureProfileResponseSchema.parse(
         await (await app.request(`${url}/analyze`, postJson({}))).json(),
       );
+    const { faceReference: _reference, faceVariation: _variation, ...spec } = prior.spec;
     // Test both the transition from a pre-block digest and the next sculpt-only bump.
     for (const hash of [
       figureAppearanceHashV2([entry], card.tags),
@@ -219,7 +221,7 @@ describe("figure profiles store and API", () => {
     ]) {
       const row = stores.figureProfiles.put(id, {
         appearanceHash: hash,
-        subjects: [{ ...prior, version: FIGURE_PROFILE_VERSION - 1 }],
+        subjects: [{ ...prior, spec, version: FIGURE_PROFILE_VERSION - 1 }],
       });
       const view = await get();
       expect(view.needsSave).toBe(true);
@@ -232,6 +234,8 @@ describe("figure profiles store and API", () => {
         spec: {
           height: 176,
           weight: 60,
+          faceReference: { noseWidth: expect.any(Number) },
+          faceVariation: { weight: 1 },
           intimate: { vulva: { shape: "curtain", minora: "prominent", clitorisScale: 1.14 } },
           girths: { waist: 63, hips: 94 },
           proportions: { hipBreadth: -1 },
