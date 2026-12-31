@@ -8,9 +8,10 @@ export default defineConfig({
     allowOnly: false,
     // Transformed modules persist across runs; dependency reinstalls invalidate them.
     fsModuleCache: true,
+    // Core and server files share a worker's modules; the web app's keep state, so its files do not.
     projects: [
       { test: { name: "core", root: "packages/core", isolate: false } },
-      { test: { name: "server", root: "apps/server" } },
+      { test: { name: "server", root: "apps/server", isolate: false } },
       {
         resolve: { tsconfigPaths: true },
         test: {
