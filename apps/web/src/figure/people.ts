@@ -217,6 +217,7 @@ export function chatFigureStatus({
 }): "ready" | "unread" | "none" {
   if (cast === 0 || conflicting > 0) return "none";
   const everyone = confirmed === cast;
-  if (current) return everyone ? "ready" : "none";
+  if (current && everyone) return "ready";
+  // A profile can outlive an age read from older words of the card: its page reads that again.
   return everyone || readable ? "unread" : "none";
 }

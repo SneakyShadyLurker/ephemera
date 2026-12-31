@@ -173,7 +173,7 @@ describe("a chat's figures", () => {
       { confirmed: 1, current: false, readable: false },
       "none",
     ],
-    ["an age stayed open after the reading", { confirmed: 1 }, "none"],
+    ["an age is open again after an edit to the card", { confirmed: 1 }, "unread"],
     ["the card names nobody", { cast: 0, confirmed: 0 }, "none"],
   ] as const)("when %s", (_, change, status) => {
     expect(chatFigureStatus({ ...pair, ...change })).toBe(status);
