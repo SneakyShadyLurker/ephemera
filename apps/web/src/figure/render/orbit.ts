@@ -105,6 +105,9 @@ const NEAREST = 0.28;
 const FARTHEST = 18;
 const MIN_RISE = -0.52;
 
+const bothMouseButtons = (event: PointerEvent) =>
+  event.pointerType === "mouse" && (event.buttons & 3) === 3;
+
 /** Vertical span at unit distance. Panning targets the goal lens, while
  * shading and strand width follow the current projection. */
 export function viewSpan(camera: THREE.PerspectiveCamera, zoom = camera.zoom): number {
@@ -185,7 +188,7 @@ export class Orbit {
     const turn = (dx: number, dy: number) => this.rotate(dx * 0.0065, dy * 0.005);
     const tip = new Fingertip(canvas, camera, turn);
     this.fingertip = tip;
-    const held = new Map<number, readonly [number, number]>();
+    const held = new Map<number, { x: number; y: number; chorded: boolean }>();
     let spread = 0;
     // Discard the captured pointer too. A rebuild in the middle of a grab
     // must not turn its remaining movement into a new background drag.
@@ -201,9 +204,10 @@ export class Orbit {
     ) => canvas.addEventListener(type, heard, { ...options, signal });
     listen("pointerdown", (event) => {
       canvas.setPointerCapture(event.pointerId);
-      held.set(event.pointerId, [event.clientX, event.clientY]);
+      const chorded = bothMouseButtons(event);
+      held.set(event.pointerId, { x: event.clientX, y: event.clientY, chorded });
       spread = 0;
-      if (held.size === 1 && event.button === 0 && !event.shiftKey && !event.altKey) {
+      if (held.size === 1 && event.button === 0 && !chorded && !event.shiftKey && !event.altKey) {
         tip.start(
           event,
           false,
@@ -231,16 +235,23 @@ export class Orbit {
         if (!held.size && event.pointerType === "mouse" && !event.buttons) tip.point(event);
         return;
       }
-      const dx = event.clientX - last[0];
-      const dy = event.clientY - last[1];
-      held.set(event.pointerId, [event.clientX, event.clientY]);
+      const dx = event.clientX - last.x;
+      const dy = event.clientY - last.y;
+      last.x = event.clientX;
+      last.y = event.clientY;
       const [a, b] = [...held.values()];
       if (a && b) {
-        const wide = Math.hypot(a[0] - b[0], a[1] - b[1]);
+        const wide = Math.hypot(a.x - b.x, a.y - b.y);
         if (spread > 0 && wide > 0) this.zoom(spread / wide);
         spread = wide;
         this.pan(dx / 2, dy / 2);
-      } else if (!tip.move(event)) {
+      } else if (bothMouseButtons(event)) {
+        // The second button changes on pointermove. Cancel even a pending pick,
+        // then ignore single-button movement until the last button comes up.
+        if (!last.chorded) tip.cancel();
+        last.chorded = true;
+        turn(dx, dy);
+      } else if (!last.chorded && !tip.move(event)) {
         if ((event.buttons & 2) !== 0 || event.shiftKey) this.pan(dx, dy);
         else turn(dx, dy);
       }

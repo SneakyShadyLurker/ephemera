@@ -373,8 +373,9 @@ the turn and settle when you stop. In a group, everyone turns together
 and stays in the same spot. **Turn left** and **Turn right** turn them
 30 degrees at a time.
 
-Drag the background up or down to change the viewing angle. Hold Alt to
-turn or tilt from anywhere on the figure. Scroll or pinch to zoom.
+Drag the background up or down to change the viewing angle. To turn or
+tilt from anywhere on the figure, drag with the left and right mouse
+buttons held together, or hold Alt while dragging. Scroll or pinch to zoom.
 Use Shift-drag, right-drag or two fingers to pan. **Front**, **Side**,
 **Back** and **Face** turn and frame the figures for you.
 

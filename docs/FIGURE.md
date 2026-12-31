@@ -938,8 +938,10 @@ frame before subdivision.
   field, leaving the skin behind it free to settle. A brush loads mobile
   hair guides before their length and body constraints. All of these
   interactions live only in the open viewer.
-- **Player turns.** A horizontal background drag, Alt-drag or a turn button changes the heading
-  of every visible figure. The studio advances one shared angle on the
+- **Player turns.** Dragging sideways on the background, holding Alt while
+  dragging or using a turn button changes the heading of every visible
+  figure. Dragging with both mouse buttons turns the row even over a figure
+  and cancels any pending or active grab. The studio advances one shared angle on the
   240 Hz clock, limiting angular acceleration and speed. After fitting the
   footprints, the poser rotates the root and its travel about each person's
   own place on the rug. A planted sole swivels with the figure. The resulting

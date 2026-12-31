@@ -12,7 +12,7 @@ import {
 import { cn } from "@/lib/cn";
 import { ChatFigureLink } from "../figure/FigureLink.tsx";
 import type { Sitter } from "../figure/match.ts";
-import { Touch } from "../figure/Touch.tsx";
+import { FIGURE_GESTURES, Touch } from "../figure/Touch.tsx";
 import { canSeat, type StudioFailure, useStudio } from "../figure/use-studio.ts";
 import { Leaf } from "../portraits/Portrait.tsx";
 import { useSettings } from "../settings/settings.ts";
@@ -144,7 +144,7 @@ function Figures({
         ref={canvas}
         role="img"
         aria-label={`Figure of ${names}`}
-        aria-description="Press or drag the figure. Drag the background to turn."
+        aria-description={FIGURE_GESTURES}
         data-story-scroll={freeDrag ? undefined : ""}
         className={cn("data-over-figure:cursor-pointer!", freeDrag && "touch-none!")}
         // Out of view it takes no room, and the studio draws no frames for it.

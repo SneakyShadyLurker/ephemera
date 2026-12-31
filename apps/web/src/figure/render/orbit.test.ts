@@ -38,6 +38,43 @@ it("keeps a quick flick while picking and discards a late hit after cancellation
   expect(turns).toEqual([20]);
 });
 
+it.each(["left", "right"])("turns only while both buttons are held, %s first", async (first) => {
+  const canvas = Object.assign(new EventTarget(), {
+    dataset: {},
+    clientHeight: 500,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 500, height: 500 }),
+    setPointerCapture: () => undefined,
+  }) as unknown as HTMLCanvasElement;
+  const camera = new THREE.PerspectiveCamera();
+  const orbit = new Orbit(camera, canvas, () => undefined, new AbortController().signal);
+  const contact = Promise.withResolvers<Gesture>();
+  orbit.fingertip.pick = async () => ({ distance: 2, take: contact.resolve });
+  const mouse = (type: string, buttons: number, clientX: number, button = -1) =>
+    canvas.dispatchEvent(
+      Object.assign(new Event(type), {
+        pointerType: "mouse",
+        pointerId: 1,
+        buttons,
+        button,
+        clientX,
+        clientY: 250,
+      }),
+    );
+  const [down, other, single] = first === "left" ? ([0, 2, 1] as const) : ([2, 0, 2] as const);
+  mouse("pointerdown", single, 250, down);
+  const hand = first === "left" ? await contact.promise : undefined;
+  // Only the first press and last release get down/up events.
+  mouse("pointermove", 3, 250, other);
+  mouse("pointermove", 3, 300);
+  mouse("pointermove", single, 300, other);
+  mouse("pointermove", single, 200);
+  mouse("pointerup", 0, 200, down);
+  orbit.stepTurn(240);
+  expect(orbit.yaw).toBeGreaterThan(0);
+  expect(orbit.goal.x).toBe(0);
+  if (hand) expect(hand.cancelled).toBe(true);
+});
+
 it("comes close to one person of a row past the next one, and never inside a head", () => {
   const camera = new THREE.PerspectiveCamera(24, 1, 0.05, 45);
   const canvas = {
