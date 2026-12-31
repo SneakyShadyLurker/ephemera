@@ -163,6 +163,13 @@ describe("a plain ComfyUI", () => {
     expect(run.fake.clean()).toBe(true);
   });
 
+  it("removes a stopped prompt that finishes its step first, once it has left", async () => {
+    const run = setup({ hang: true, stopDelay: 80, timing: { pollTimeoutMs: 30 } });
+    await abortedAt(run, inPhase("running"));
+    expect(run.fake.state.prompts.size).toBe(1);
+    expect(run.fake.clean()).toBe(true);
+  });
+
   it("leaves another client's running prompt alone when aborted in the queue", async () => {
     const run = setup({ busy: true });
     await abortedAt(run, inPhase("queued"));
