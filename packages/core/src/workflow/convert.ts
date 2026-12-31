@@ -68,7 +68,7 @@ export const CONVERT_REFUSALS = [
 ] as const;
 export type ConvertRefusalCode = (typeof CONVERT_REFUSALS)[number];
 
-export interface Converted {
+interface Converted {
   ok: true;
   graph: WorkflowGraph;
   nodes: DisplayNode[];
@@ -260,9 +260,6 @@ function promotedValues(
   return values;
 }
 
-/** Counts what flattening materializes; tests read it, the public API never does. */
-type MaterializeProbe = (id: string) => void;
-
 /**
  * Every node of the file at its execution id, instances expanded. Each node
  * visited counts against `uiNodes` and each materialized class node against
@@ -274,7 +271,6 @@ function flatten(
   root: UiNode[],
   links: UiLink[],
   definitions: Map<string, UiDefinition>,
-  probe: MaterializeProbe,
 ): FlatNode[] {
   const flat: FlatNode[] = [];
   let visited = 0;
@@ -321,7 +317,6 @@ function flatten(
       if (!virtual && !inactive(node) && ++materialized > WORKFLOW_LIMITS.nodes) {
         throw new Refused("too_many_nodes");
       }
-      probe(`${prefix}${id}`);
       flat.push({ id: `${prefix}${id}`, node, scope });
     }
     return scope;
@@ -517,12 +512,8 @@ const titleOf = (node: UiNode, meta: NodeMeta | undefined): string =>
     : (meta?.displayName ?? node.type)
   ).slice(0, WORKFLOW_LIMITS.titleLength);
 
-/** `convertWorkflow` reporting each node it materializes to `probe`. */
-export function convertCounting(
-  source: unknown,
-  meta: NodeMetaMap,
-  probe: MaterializeProbe,
-): ConvertResult {
+/** A saved workflow converted to an API graph and its display list, or why it cannot be. */
+export function convertWorkflow(source: unknown, meta: NodeMetaMap): ConvertResult {
   if (detectFormat(source) !== "ui" || !isRecord(source)) return refusal("not_a_workflow");
   if (!walkDepth(source, WORKFLOW_LIMITS.jsonDepth)) return refusal("too_deep");
   if (countsNodes(source) > WORKFLOW_LIMITS.uiNodes) return refusal("too_many_nodes");
@@ -537,7 +528,7 @@ export function convertCounting(
   }
 
   try {
-    const flat = flatten(file.nodes, file.links, definitions, probe);
+    const flat = flatten(file.nodes, file.links, definitions);
     const byId = new Map(flat.map((entry) => [entry.id, entry]));
     const sourceOf = resolver(byId);
     const emitted = flat.filter(
@@ -639,7 +630,3 @@ export function convertCounting(
     throw error;
   }
 }
-
-/** A saved workflow converted to an API graph and its display list, or why it cannot be. */
-export const convertWorkflow = (source: unknown, meta: NodeMetaMap): ConvertResult =>
-  convertCounting(source, meta, () => {});

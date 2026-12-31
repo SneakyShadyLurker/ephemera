@@ -133,9 +133,6 @@ export const workflowSavedResponseSchema = z.object({
   checked: z.boolean(),
 });
 
-/** A workflow deleted: the settings as they stand after the fallback to the default workflow. */
-export const workflowDeleteResponseSchema = settingsResponseSchema;
-
 /** Every custom palette. */
 export const palettesResponseSchema = z.object({ palettes: z.array(customPaletteSchema) });
 

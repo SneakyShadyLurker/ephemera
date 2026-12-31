@@ -263,7 +263,7 @@ export function describeWorkflow(graph: WorkflowGraph, family: ArtFamily): Workf
  * convention ComfyUI's loaders follow, with the exceptions core lists. A
  * class the instance lacks needs none here; it is a missing node instead.
  */
-export function requiredModels(graph: WorkflowGraph, meta: NodeMetaMap): RequiredModel[] {
+function requiredModels(graph: WorkflowGraph, meta: NodeMetaMap): RequiredModel[] {
   const { notFiles, files } = MODEL_INPUT_EXCEPTIONS;
   return Object.values(graph).flatMap((node) => {
     const inputs = meta.get(node.class_type)?.inputs;
@@ -425,7 +425,7 @@ function admitted(
  * never its content. `names` holds each workflow's name on screen; `general`
  * the files that run General only because their first word names no family.
  */
-export function discoverWorkflows(
+function discoverWorkflows(
   files: readonly { file: string; source: unknown }[],
   allowlist: NodeAllowlist = DEFAULT_ALLOWLIST,
 ): {

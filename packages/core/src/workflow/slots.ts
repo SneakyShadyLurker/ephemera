@@ -11,19 +11,16 @@ import { inputNameSchema, nodeIdSchema, WORKFLOW_LIMITS, type WorkflowGraph } fr
 export const slotTargetSchema = z.strictObject({ node: nodeIdSchema, input: inputNameSchema });
 export type SlotTarget = z.infer<typeof slotTargetSchema>;
 
-const targets = (max: number) => z.array(slotTargetSchema).min(1).max(max);
-
 /** The finalized mapping: where each value goes, and the one output node. Produced by `finalizeWorkflow`, never sent by the tab. */
-export const workflowSlotsSchema = z.strictObject({
-  prompt: targets(WORKFLOW_LIMITS.targetsPerPlace),
-  seed: targets(WORKFLOW_LIMITS.targetsPerPlace),
-  width: targets(4),
-  height: targets(4),
-  count: targets(4),
+export interface WorkflowSlots {
+  prompt: SlotTarget[];
+  seed: SlotTarget[];
+  width: SlotTarget[];
+  height: SlotTarget[];
+  count: SlotTarget[];
   /** The one SaveImageWebsocket node. */
-  output: nodeIdSchema,
-});
-export type WorkflowSlots = z.infer<typeof workflowSlotsSchema>;
+  output: string;
+}
 
 /** What the tab chooses and sends back: node ids only. Absent fields mean the detected choice. */
 export const workflowChoicesSchema = z.strictObject({

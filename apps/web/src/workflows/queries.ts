@@ -3,6 +3,7 @@ import {
   DEFAULT_SETTINGS,
   type Inspection,
   inspectionSchema,
+  settingsResponseSchema,
   userWorkflowId,
   type WorkflowCreate,
   type WorkflowGraphReplace,
@@ -10,7 +11,6 @@ import {
   type WorkflowPatch,
   type WorkflowRefusalCode,
   type WorkflowSummary,
-  workflowDeleteResponseSchema,
   workflowResponseSchema,
   workflowSavedResponseSchema,
   workflowSaveErrorSchema,
@@ -287,10 +287,10 @@ export function replaceWorkflowGraph(
  */
 export async function deleteWorkflow(
   id: string,
-): Promise<WorkflowResult<z.infer<typeof workflowDeleteResponseSchema>, "not_found">> {
+): Promise<WorkflowResult<z.infer<typeof settingsResponseSchema>, "not_found">> {
   const result = await requesting(
     () => api.workflows[":id"].$delete({ param: { id } }, unsafeOptions()),
-    (answer) => workflowDeleteResponseSchema.parse(answer),
+    (answer) => settingsResponseSchema.parse(answer),
     ["not_found"],
   );
   const chosen = () => currentSettings().comfyuiWorkflow === userWorkflowId(id);

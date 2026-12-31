@@ -7,7 +7,7 @@ import type { NodeMetaMap } from "./meta.ts";
  */
 
 /** The classes that save or preview an image without `/object_info` saying so. */
-export const OUTPUT_CLASSES: ReadonlySet<string> = new Set([
+const OUTPUT_CLASSES: ReadonlySet<string> = new Set([
   "SaveImage",
   "PreviewImage",
   "SaveImageWebsocket",
@@ -15,7 +15,7 @@ export const OUTPUT_CLASSES: ReadonlySet<string> = new Set([
 /** The one output a template ends in. */
 export const SAVER = "SaveImageWebsocket";
 
-export type Link = [string, number];
+type Link = [string, number];
 export const isLink = (value: unknown): value is Link =>
   Array.isArray(value) &&
   value.length === 2 &&

@@ -132,4 +132,3 @@ export const uiWorkflowSchema = z.looseObject({
     .nullable()
     .optional(),
 });
-export type UiWorkflow = z.infer<typeof uiWorkflowSchema>;

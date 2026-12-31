@@ -1,314 +1,342 @@
-import type { Inspection, WorkflowSummary } from "@ephemera/core";
+import {
+  detectWorkflow,
+  type Inspection,
+  inspectionSchema,
+  type WorkflowGraph,
+  type WorkflowSummary,
+} from "@ephemera/core";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import {
-  API_NOT_REACHED,
-  BLOCKED_COPY,
-  DELETED_ELSEWHERE,
-  INSPECT_BUSY,
-  MISSING_HELP,
-  SAVE_FULL,
-  SERVER_NAME_NOTE,
-} from "./copy.ts";
 import { PanelView } from "./ImportPanel.tsx";
+import { mappingRows, otherNodes } from "./mapping.ts";
 import {
+  blockedGroups,
+  choiceProblem,
   INITIAL_PANEL,
-  type ListNames,
+  isDirty,
+  nameCheck,
   type PanelAction,
   type PanelState,
   panelReducer,
+  reportOf,
   type SaveTarget,
+  saveCheck,
 } from "./panel-state.ts";
-import { testInspection } from "./test-inspection.ts";
+
+const node = (class_type: string, inputs: Record<string, unknown>) => ({ class_type, inputs });
+/** A checkpoint, two encoders, a latent, a sampler, a decoder, a saver and a preview. */
+const GRAPH: WorkflowGraph = {
+  "1": node("CheckpointLoaderSimple", { ckpt_name: "sdxl-base.safetensors" }),
+  "2": node("CLIPTextEncode", { text: "A harbour at dusk\nfilm grain", clip: ["1", 1] }),
+  "3": node("CLIPTextEncode", { text: "blurry", clip: ["1", 1] }),
+  "4": node("EmptyLatentImage", { width: 1024, height: 1536, batch_size: 4 }),
+  "5": node("KSampler", {
+    seed: 42,
+    positive: ["2", 0],
+    negative: ["3", 0],
+    latent_image: ["4", 0],
+  }),
+  "6": node("VAEDecode", { samples: ["5", 0], vae: ["1", 2] }),
+  "7": node("SaveImage", { filename_prefix: "portrait", images: ["6", 0] }),
+  "8": node("PreviewImage", { images: ["6", 0] }),
+};
+/** A second branch of its own size, so neither size nor output is settled. */
+const TWO_BRANCHES: WorkflowGraph = {
+  ...GRAPH,
+  "9": node("EmptyLatentImage", { width: 512, height: 512, batch_size: 1 }),
+  "10": node("KSampler", { ...GRAPH["5"]?.inputs, latent_image: ["9", 0] }),
+  "11": node("VAEDecode", { samples: ["10", 0], vae: ["1", 2] }),
+  "12": node("SaveImage", { filename_prefix: "small", images: ["11", 0] }),
+};
+
+/** What the server answers for `graph`, whose outputs wait for a choice. */
+function inspectionOf(graph: WorkflowGraph, extra: Partial<Inspection> = {}): Inspection {
+  const detected = detectWorkflow({ graph, changed: [], skipped: [] }, undefined);
+  if (!detected.ok) throw new Error(detected.refusal.error);
+  return inspectionSchema.parse({
+    format: "ui",
+    checked: true,
+    graph,
+    nodes: Object.entries(graph).map(([id, { class_type }]) => ({
+      id,
+      title: class_type,
+      classType: class_type,
+    })),
+    detection: detected.detection,
+    report: { changed: [], skipped: [] },
+    blocked: [],
+    live: { state: "ready" },
+    nameSuggestion: "Flux Dev Portrait",
+    ...extra,
+  });
+}
 
 const NEW_ID = "0b6f7c3e-2d4a-4f8e-9a1b-5c6d7e8f9a0b";
-const OTHER_ID = "1c7f8d4e-3e5b-4f9e-8a2b-6d7e8f9a0b1c";
-const FILE = "flux-portrait.json";
 const MOSS: WorkflowSummary = {
-  id: OTHER_ID,
+  id: "1c7f8d4e-3e5b-4f9e-8a2b-6d7e8f9a0b1c",
   name: "Moss Studio",
   family: "moss",
   nodes: 12,
   revision: 3,
   updatedAt: 0,
 };
-const NAMES: ListNames = { yours: [MOSS], server: ["MiniMax H3 Image"] };
-const NOT_REACHED = "Ephemera could not be reached";
+const NAMES = { yours: [MOSS], server: ["MiniMax H3 Image"] };
+const CREATE: SaveTarget = { mode: "create", id: NEW_ID };
+const REPLACE: SaveTarget = { mode: "replace", workflow: MOSS };
+const FILE = { fileName: "flux.json", source: {} };
 
-const reading: PanelAction[] = [
-  { type: "read", request: 1, controller: new AbortController(), fileName: FILE },
-  { type: "parsed", request: 1, file: { fileName: FILE, source: {} } },
+const after = (state: PanelState, ...actions: PanelAction[]) => actions.reduce(panelReducer, state);
+const read = (request = 1): PanelAction[] => [
+  { type: "read", request, controller: new AbortController(), fileName: FILE.fileName },
+  { type: "parsed", request, file: FILE },
 ];
+const reading = after(INITIAL_PANEL, ...read());
+const inspected = (inspection = inspectionOf(GRAPH), target: SaveTarget = CREATE) =>
+  after(reading, { type: "inspected", request: 1, inspection, target });
+const choose = (place: "output" | "latent", id: string): PanelAction => ({
+  type: "choose",
+  place,
+  node: id,
+});
+/** The panel with its output chosen, ready to save. */
+const ready = (target: SaveTarget = CREATE) =>
+  after(inspected(undefined, target), choose("output", "7"));
+type SaveFailed = Extract<PanelAction, { type: "saveFailed" }>["failure"];
+const failSave = (state: PanelState, failure: SaveFailed) =>
+  after(state, { type: "save" }, { type: "saveFailed", request: 1, failure });
 
-const run = (...actions: PanelAction[]): PanelState => actions.reduce(panelReducer, INITIAL_PANEL);
-
-/** A file inspected, then `actions`. */
-const inspected = (
-  inspection: Partial<Inspection> & { output?: string } = { output: "7" },
-  target: SaveTarget = { mode: "create", id: NEW_ID },
-  ...actions: PanelAction[]
-) =>
-  run(
-    ...reading,
-    { type: "inspected", request: 1, inspection: testInspection(inspection), target },
-    ...actions,
-  );
-
-const render = (state: PanelState, replacing: string | null = null) =>
-  renderToStaticMarkup(
-    <PanelView
-      state={state}
-      names={NAMES}
-      address="http://comfyui.local:8188"
-      notReached={NOT_REACHED}
-      replacing={replacing}
-      dispatch={() => {}}
-      onSave={() => {}}
-      onRetry={() => {}}
-      onReload={async () => {}}
-      onImportAsNew={() => {}}
-      onCancel={() => {}}
-      onChooseFile={() => {}}
-      onEditAddress={() => {}}
-    />,
-  );
-
-/** The footer's Save button, by its label, and whether it is disabled. */
-const save = (html: string, label = "Save workflow") => {
-  const button = [...html.matchAll(/<button[^>]*>(?:(?!<\/button>).)*<\/button>/g)]
-    .map(([markup]) => markup)
-    .find((markup) => markup.includes(label));
-  return { shown: button !== undefined, disabled: /^<button[^>]* disabled=""/.test(button ?? "") };
+const draftIn = (state: PanelState) => {
+  if (!("draft" in state)) throw new Error(`no draft in ${state.phase}`);
+  return state.draft;
 };
-const text = (html: string) =>
-  html
-    .replace(/<[^>]+>/g, "")
-    .replaceAll("&#x27;", "'")
-    .replaceAll("&quot;", '"');
 
-describe("the import panel", () => {
-  it("lists the mapping with the file's values, the other nodes and the report", () => {
-    const html = render(inspected());
-    expect(html).toContain('aria-label="Where Ephemera&#x27;s values go"');
-    expect(text(html)).toContain("Ephemera fills these four places");
-    expect(text(html)).toContain("flux-portrait.json, saved workflow, 8 nodes");
-    expect(html).toContain('<span class="font-mono text-[0.92em]">node 2</span>');
-    expect(text(html)).toContain("CLIP Text Encode (node 2), text");
-    expect(text(html)).toContain("Empty Latent Image (node 4), width, height, batch_size");
-    expect(text(html)).toContain("In this file: 1024 x 1536, batch 4");
-    expect(text(html)).toContain("Set to 1024 x 1536 and the batch Ephemera asks for.");
-    expect(text(html)).toContain("3 other nodes keep their settings");
-    expect(text(html)).toContain("Preview Image (node 8), not the chosen output.");
-    expect(text(html)).toContain("Every node and model file is there.");
-    expect(html).toContain('role="status"');
-    expect(save(html)).toEqual({ shown: true, disabled: false });
-    // No connectors, arrows or drawn order in the rendered tree.
-    expect(text(html)).not.toMatch(/→|->|—/);
+describe("reading a file", () => {
+  it("ignores the answer for a file the panel moved on from", () => {
+    const next = after(reading, ...read(2));
+    const late = { type: "inspected", request: 1, inspection: inspectionOf(GRAPH), target: CREATE };
+    expect(after(next, late as PanelAction)).toBe(next);
+    const saving = after(ready(), { type: "save" });
+    expect(after(saving, { type: "saved", request: 2 })).toBe(saving);
   });
 
-  it("reads the file busy, with the places as outlines and Save disabled", () => {
-    const html = render(run(...reading));
-    expect(html).toContain('aria-busy="true"');
-    expect(text(html)).toContain(`Reading ${FILE}`);
-    for (const place of ["Prompt", "Size and count", "Seed", "Image output"]) {
-      expect(text(html)).toContain(place);
-    }
-    expect(text(html)).not.toContain("In this file");
-    expect(save(html).disabled).toBe(true);
-  });
-
-  it("collapses only settled mappings and puts readiness before the mapping", () => {
-    const ready = render(inspected());
-    const settled = ready.match(/<details class="disclosure"><summary[^>]*>(.*?)<\/summary>/s);
-    expect(settled).not.toBeNull();
-    expect(
-      text(settled?.[1] ?? "")
-        .replace(/\s+/g, " ")
-        .trim(),
-    ).toBe("Ephemera fills these four places. All found in this file");
-    expect(text(ready)).toContain("All found in this file");
-    expect(ready.indexOf("On your ComfyUI")).toBeLessThan(ready.indexOf("All found in this file"));
-    const pending = render(inspected({}));
-    expect(text(pending)).not.toContain("All found in this file");
-    const selected = render(
-      inspected({}, undefined, { type: "choose", place: "output", node: "7" }),
-    );
-    expect(save(selected).disabled).toBe(false);
-    expect(selected).toContain('aria-label="Output node"');
-    expect(text(selected)).not.toContain("All found in this file");
-    const blocked = render(
-      inspected({ output: "7", blocked: [{ classType: "KSampler", reason: "not_allowed" }] }),
-    );
-    expect(text(blocked)).not.toContain("All found in this file");
-    expect(blocked.indexOf("Ephemera cannot run these nodes")).toBeLessThan(
-      blocked.indexOf("other nodes keep their settings"),
-    );
-    const missing = render(
-      inspected({ output: "7", live: { state: "missing", nodes: ["MyNode"], models: [] } }),
-    );
-    expect(text(missing)).toContain("All found in this file");
-    expect(missing.indexOf("MyNode")).toBeLessThan(missing.indexOf("All found in this file"));
-    expect(text(missing)).not.toContain("Every node and model file is there.");
-  });
-
-  it("refuses a file that is not JSON in the tab, with Choose another file", () => {
-    const html = render(
-      run({ type: "refused", request: null, fileName: FILE, refusal: { kind: "not_json" } }),
-    );
-    expect(html).toContain('role="alert"');
-    expect(text(html)).toContain(`Cannot import ${FILE}`);
-    expect(text(html)).toContain(`${FILE} is not a JSON file.`);
-    expect(save(html, "Choose another file").shown).toBe(true);
-    expect(save(html).shown).toBe(false);
-  });
-
-  it("shows a refusal under Cannot import", () => {
-    const html = render(
-      run(...reading, {
-        type: "inspectFailed",
-        request: 1,
-        failure: { ok: false, reason: "invalid_workflow", code: "linked_prompt", nodes: ["4"] },
-      }),
-    );
-    expect(text(html)).toContain(`Cannot import ${FILE}`);
-    expect(text(html)).toContain("Give the prompt its own text in ComfyUI and import again.");
-  });
-
-  it("asks to try again while another import is read", () => {
-    const html = render(
-      run(...reading, {
-        type: "inspectFailed",
-        request: 1,
-        failure: { ok: false, reason: "busy" },
-      }),
-    );
-    expect(text(html)).toContain(INSPECT_BUSY);
-    expect(save(html, "Try again").shown).toBe(true);
-  });
-
-  it("needs the ComfyUI a saved workflow is read with, and offers its address", () => {
-    const html = render(
-      run(...reading, {
-        type: "inspectFailed",
-        request: 1,
-        failure: { ok: false, reason: "comfyui_required" },
-      }),
-    );
-    expect(text(html)).toContain(
-      "Your picture server was not reached at http://comfyui.local:8188. Check that it runs, then try again.",
-    );
-    for (const action of ["Try again", "Edit the address", "Choose another file"]) {
-      expect(save(html, action).shown).toBe(true);
-    }
-    expect(save(html).disabled).toBe(true);
-  });
-
-  it("saves an API file without a check", () => {
-    const html = render(
-      inspected({
-        output: "7",
-        format: "api",
-        checked: false,
-        live: { state: "unavailable", reason: "unreachable" },
-      }),
-    );
-    expect(text(html)).toContain(API_NOT_REACHED);
-    expect(save(html).disabled).toBe(false);
-  });
-
-  it("names blocked nodes in plain words first, by reason, and disables Save", () => {
-    const allowed = render(
-      inspected({ output: "7", blocked: [{ classType: "KSampler", reason: "not_allowed" }] }),
-    );
-    expect(text(allowed)).toContain("Ephemera cannot run these nodes");
-    expect(text(allowed)).toContain(`${BLOCKED_COPY.not_allowed}KSampler (node 5)`);
-    expect(save(allowed).disabled).toBe(true);
-    const refused = render(
-      inspected({ output: "7", blocked: [{ classType: "VAEDecode", reason: "refused_writes" }] }),
-    );
-    expect(text(refused)).toContain(`${BLOCKED_COPY.refused_writes}VAE Decode (node 6)`);
-    expect(save(refused).disabled).toBe(true);
-  });
-
-  it("lists missing requirements and still saves", () => {
-    const html = render(
-      inspected({
-        output: "7",
-        live: { state: "missing", nodes: ["MyNode"], models: ["moss_v2.safetensors"] },
-      }),
-    );
-    expect(text(html)).toContain("NodesMyNode");
-    expect(text(html)).toContain("Model filesmoss_v2.safetensors");
-    expect(text(html)).toContain(MISSING_HELP);
-    expect(save(html).disabled).toBe(false);
-  });
-
-  it("asks for an unsettled place on a dashed rail, with a named Select and the summary", () => {
-    const html = render(inspected({}));
-    expect(html).toContain("border-dashed");
-    expect(text(html)).toContain("Choose the output node");
-    expect(html).toContain('aria-label="Output node"');
-    expect(text(html)).toContain("Choose one mapping before saving.");
-    expect(save(html).disabled).toBe(true);
-  });
-
-  it("refuses an empty or taken name under the field, and notes a server's", () => {
-    const named = (name: string) =>
-      render(inspected({ output: "7" }, undefined, { type: "name", name }));
-    expect(text(named(""))).toContain("Give the workflow a name.");
-    expect(save(named("")).disabled).toBe(true);
-    expect(text(named("Moss Studio"))).toContain("You already have a workflow called Moss Studio.");
-    expect(save(named("Moss Studio")).disabled).toBe(true);
-    const server = named("MiniMax H3 Image");
-    expect(text(server)).toContain(SERVER_NAME_NOTE);
-    expect(save(server).disabled).toBe(false);
-  });
-
-  it("says why a save failed and keeps the draft", () => {
-    const failed = (failure: PanelAction & { type: "saveFailed" }, target?: SaveTarget) =>
-      render(
-        inspected({ output: "7" }, target, { type: "save" }, failure),
-        target === undefined ? null : MOSS.name,
-      );
-    expect(
-      text(failed({ type: "saveFailed", request: 1, failure: { ok: false, reason: "full" } })),
-    ).toContain(SAVE_FULL);
-    const unreachable = failed({
-      type: "saveFailed",
-      request: 1,
-      failure: { ok: false, reason: "unreachable" },
+  it("refuses a graph no choice can finish", () => {
+    const { "8": _preview, ...seedless } = structuredClone(GRAPH);
+    const inspection = inspectionOf(seedless);
+    delete inspection.graph["5"]?.inputs.seed;
+    expect(inspected(inspection)).toMatchObject({
+      phase: "refused",
+      refusal: { code: "no_seed_slot" },
     });
-    expect(text(unreachable)).toContain(`Not saved: ${NOT_REACHED}.`);
-    expect(save(unreachable, "Try again").shown).toBe(true);
-    const replace: SaveTarget = { mode: "replace", workflow: MOSS };
-    const conflict = failed(
-      { type: "saveFailed", request: 1, failure: { ok: false, reason: "conflict", revision: 5 } },
-      replace,
-    );
-    expect(text(conflict)).toContain("Changed in another tab");
-    expect(save(conflict, "Reload").shown).toBe(true);
-    expect(save(conflict, "Keep mine").shown).toBe(true);
-    const gone = failed(
-      { type: "saveFailed", request: 1, failure: { ok: false, reason: "not_found" } },
-      replace,
-    );
-    expect(text(gone)).toContain(DELETED_ELSEWHERE);
-    expect(save(gone, "Import as new").shown).toBe(true);
   });
 
-  it("saves with the fields disabled", () => {
-    const html = render(inspected({ output: "7" }, undefined, { type: "save" }));
-    expect(save(html, "Saving")).toEqual({ shown: true, disabled: true });
-    expect(html).toMatch(/<input[^>]* disabled=""/);
-    // The save is tied to this import until it settles.
-    expect(save(html, "Cancel")).toEqual({ shown: true, disabled: true });
+  it("guards a read file until it is saved", () => {
+    expect(isDirty(reading)).toBe(false);
+    expect(isDirty(ready())).toBe(true);
+    expect(isDirty(after(ready(), { type: "save" }, { type: "saved", request: 1 }))).toBe(false);
+  });
+});
+
+describe("the mapping", () => {
+  it("shows the four places with the file's values, and what keeps its settings", () => {
+    const draft = draftIn(ready());
+    expect(
+      mappingRows(draft).map(({ label, targets, inFile }) => [label, targets[0]?.node, inFile]),
+    ).toEqual([
+      ["Prompt", "2", '"A harbour at dusk"'],
+      ["Size and count", "4", "1024 x 1536, batch 4"],
+      ["Seed", "5", "42"],
+      ["Image output", "7", null],
+    ]);
+    expect(otherNodes(draft).map(({ id }) => id)).toEqual(["1", "3", "6"]);
   });
 
-  it("replaces a workflow's file under its name and family", () => {
-    const html = render(inspected({ output: "7" }, { mode: "replace", workflow: MOSS }), MOSS.name);
-    expect(text(html)).toContain("Replace the file of Moss Studio");
-    expect(html).toContain('value="Moss Studio"');
-    expect(text(html)).toContain("MOSS prompts are written for MOSS Image models.");
-    expect(save(html, "Replace file")).toEqual({ shown: true, disabled: false });
+  it("waits for a choice, then finalizes with it and reports what it leaves out", () => {
+    const open = inspected();
+    expect(saveCheck(open, NAMES)).toEqual({ enabled: false, unchosen: 1 });
+    expect(mappingRows(draftIn(open))[3]).toMatchObject({
+      targets: [],
+      choice: { label: "Output node", options: [{ value: "7" }, { value: "8" }] },
+    });
+    const chosen = after(open, choose("output", "8"));
+    expect(saveCheck(chosen, NAMES)).toEqual({ enabled: true, unchosen: 0 });
+    expect(reportOf(draftIn(chosen)).skipped).toEqual([
+      "SaveImage (node 7), not the chosen output.",
+    ]);
+  });
+
+  it("takes the size from the chosen output's branch and refuses one from another", () => {
+    const state = after(inspected(inspectionOf(TWO_BRANCHES)), choose("output", "12"));
+    expect(mappingRows(draftIn(state))[1]?.targets).toMatchObject([{ node: "9" }]);
+    expect(saveCheck(state, NAMES).enabled).toBe(true);
+    const wrong = after(state, choose("latent", "4"));
+    expect(saveCheck(wrong, NAMES).enabled).toBe(false);
+    expect(mappingRows(draftIn(wrong))[1]?.choice?.problem).not.toBeNull();
+    const stranger = after(state, choose("latent", "5"));
+    expect(choiceProblem(draftIn(stranger))?.nodes).toEqual(["KSampler (node 5)"]);
+  });
+});
+
+describe("saving", () => {
+  it("needs a name none of the user's other workflows has", () => {
+    const named = (name: string, target?: SaveTarget) =>
+      after(ready(target), { type: "name", name });
+    expect(saveCheck(named("  "), NAMES).enabled).toBe(false);
+    expect(saveCheck(named("moss studio"), NAMES).enabled).toBe(false);
+    expect(saveCheck(named("Moss Studio", REPLACE), NAMES).enabled).toBe(true);
+    expect(saveCheck(named("MiniMax H3 Image"), NAMES).enabled).toBe(true);
+  });
+
+  it("starts from the suggestion, or from the workflow it replaces", () => {
+    expect(draftIn(ready())).toMatchObject({ name: "Flux Dev Portrait", family: "general" });
+    expect(draftIn(ready(REPLACE))).toMatchObject({ name: "Moss Studio", family: "moss" });
+  });
+
+  it("keeps the draft through every failure and says which let it save again", () => {
+    const state = after(ready(), { type: "name", name: "Harbour" });
+    const kept = { choices: { output: "7" }, name: "Harbour" };
+    const failures: [SaveFailed, boolean][] = [
+      [{ ok: false, reason: "unreachable" }, true],
+      [{ ok: false, reason: "full" }, true],
+      [{ ok: false, reason: "name_taken" }, false],
+      [{ ok: false, reason: "conflict", revision: 7 }, false],
+      [{ ok: false, reason: "blocked_nodes", nodes: ["VAEDecode", "MysteryNode"] }, false],
+    ];
+    for (const [failure, enabled] of failures) {
+      const failed = failSave(state, failure);
+      expect(draftIn(failed)).toMatchObject(kept);
+      expect(saveCheck(failed, NAMES).enabled, failure.reason).toBe(enabled);
+    }
+    const taken = failSave(state, { ok: false, reason: "name_taken" });
+    expect(nameCheck(draftIn(after(taken, { type: "name", name: "Pier" })), NAMES).problem).toBe(
+      null,
+    );
+    const blocked = failSave(state, {
+      ok: false,
+      reason: "blocked_nodes",
+      nodes: ["VAEDecode", "MysteryNode"],
+    });
+    expect(blockedGroups(draftIn(blocked))).toMatchObject([
+      { nodes: [{ id: "6" }, { id: null, title: "MysteryNode" }] },
+    ]);
+  });
+
+  it("makes a create that landed with its answer lost a replace of itself", () => {
+    const lost = failSave(ready(), { ok: false, reason: "unreachable" });
+    expect(draftIn(lost).unanswered).toBe(true);
+    expect(after(lost, { type: "landed", workflow: MOSS })).toBe(lost);
+    const landed = { ...MOSS, id: NEW_ID, name: "Flux Dev Portrait", revision: 0 };
+    const state = after(lost, { type: "landed", workflow: landed });
+    expect(draftIn(state)).toMatchObject({ target: { mode: "replace", workflow: landed } });
+    expect(saveCheck(state, { ...NAMES, yours: [MOSS, landed] }).enabled).toBe(true);
+  });
+
+  it("sends a replaced graph once, and again at its own revision after another choice", () => {
+    const saved: PanelAction = { type: "graphSaved", request: 1, revision: 4 };
+    const failure = { ok: false, reason: "unreachable" } as const;
+    const state = after(
+      ready(REPLACE),
+      { type: "save" },
+      saved,
+      { type: "saveFailed", request: 1, failure },
+      { type: "name", name: "Moss Harbour" },
+    );
+    expect(draftIn(state).graphRevision).toBe(4);
+    expect(draftIn(after(state, choose("output", "8")))).toMatchObject({
+      graphRevision: null,
+      target: { workflow: { revision: 4 } },
+    });
+  });
+
+  it("imports as new what was deleted elsewhere", () => {
+    const gone = failSave(ready(REPLACE), { ok: false, reason: "not_found" });
+    expect(draftIn(after(gone, { type: "importAsNew", id: NEW_ID }))).toMatchObject({
+      target: CREATE,
+      name: "Moss Studio",
+    });
+  });
+});
+
+describe("the panel's way on", () => {
+  /** The enabled buttons, by their words. */
+  const buttons = (state: PanelState) => {
+    const html = renderToStaticMarkup(
+      <PanelView
+        state={state}
+        names={NAMES}
+        address="http://comfyui.local:8188"
+        notReached="Ephemera could not be reached"
+        replacing={null}
+        dispatch={() => {}}
+        onSave={() => {}}
+        onRetry={() => {}}
+        onReload={async () => {}}
+        onImportAsNew={() => {}}
+        onCancel={() => {}}
+        onChooseFile={() => {}}
+        onEditAddress={() => {}}
+      />,
+    );
+    return [...html.matchAll(/<button([^>]*)>(.*?)<\/button>/gs)]
+      .filter(([, attributes = ""]) => !attributes.includes('disabled=""'))
+      .map(([, , words = ""]) => words.replace(/<[^>]+>/g, ""));
+  };
+  const failInspect = (reason: "busy" | "comfyui_required") =>
+    after(reading, { type: "inspectFailed", request: 1, failure: { ok: false, reason } });
+  const conflict = { ok: false, reason: "conflict", revision: 5 } as const;
+  const withLive = (extra: Partial<Inspection>) =>
+    after(inspected(inspectionOf(GRAPH, extra)), choose("output", "7"));
+
+  it.each<[string, PanelState, string[], string[]]>([
+    ["ready", ready(), ["Save workflow", "Cancel"], []],
+    ["reading", reading, ["Cancel"], ["Save workflow"]],
+    ["saving", after(ready(), { type: "save" }), [], ["Cancel"]],
+    [
+      "refused",
+      after(INITIAL_PANEL, {
+        type: "refused",
+        request: null,
+        fileName: "a.json",
+        refusal: { kind: "not_json" },
+      }),
+      ["Choose another file"],
+      ["Save workflow"],
+    ],
+    ["busy", failInspect("busy"), ["Try again"], ["Save workflow"]],
+    [
+      "without the ComfyUI it needs",
+      failInspect("comfyui_required"),
+      ["Try again", "Edit the address", "Choose another file"],
+      ["Save workflow"],
+    ],
+    [
+      "unchecked",
+      withLive({ checked: false, live: { state: "unavailable", reason: "unreachable" } }),
+      ["Save workflow"],
+      [],
+    ],
+    [
+      "lacking model files",
+      withLive({ live: { state: "missing", nodes: [], models: ["a.safetensors"] } }),
+      ["Save workflow"],
+      [],
+    ],
+    [
+      "blocked",
+      withLive({ blocked: [{ classType: "KSampler", reason: "not_allowed" }] }),
+      ["Cancel"],
+      ["Save workflow"],
+    ],
+    ["not saved", failSave(ready(), { ok: false, reason: "unreachable" }), ["Try again"], []],
+    ["changed elsewhere", failSave(ready(REPLACE), conflict), ["Reload", "Keep mine"], []],
+    [
+      "deleted elsewhere",
+      failSave(ready(REPLACE), { ok: false, reason: "not_found" }),
+      ["Import as new"],
+      [],
+    ],
+  ])("%s", (_, state, offered, withheld) => {
+    const shown = buttons(state);
+    expect(shown).toEqual(expect.arrayContaining(offered));
+    for (const name of withheld) expect(shown).not.toContain(name);
   });
 });

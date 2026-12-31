@@ -46,17 +46,14 @@ export function imageModelsOf(graph: WorkflowGraph, output: string): string[] {
 
 /** How close a workflow comes to the portrait's: the same one, its image model, or its family. */
 export const ORIGIN_MATCHES = ["workflow", "model", "family"] as const;
-export type OriginMatch = (typeof ORIGIN_MATCHES)[number];
+type OriginMatch = (typeof ORIGIN_MATCHES)[number];
 
 /**
  * How `candidate` matches a portrait's origin, undefined when it does not. A
  * workflow whose graph was replaced since counts by what it loads now.
  * General is the label of every other model, so it never matches by family.
  */
-export function originMatch(
-  origin: PortraitOrigin,
-  candidate: PortraitOrigin,
-): OriginMatch | undefined {
+function originMatch(origin: PortraitOrigin, candidate: PortraitOrigin): OriginMatch | undefined {
   const sameModels = origin.models.join("\0") === candidate.models.join("\0");
   if (sameModels && origin.workflow === candidate.workflow) return "workflow";
   if (sameModels && origin.models.length > 0) return "model";

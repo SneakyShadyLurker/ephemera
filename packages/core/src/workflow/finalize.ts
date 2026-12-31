@@ -48,7 +48,7 @@ import {
 export type ReportLine = ImportReport["changed"][number];
 
 /** Why a file cannot become a workflow; content-free, the web app explains each one. */
-export const WORKFLOW_REFUSALS = [
+const WORKFLOW_REFUSALS = [
   ...CONVERT_REFUSALS,
   "no_output",
   "no_prompt_slot",
