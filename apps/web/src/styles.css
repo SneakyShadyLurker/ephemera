@@ -1207,6 +1207,9 @@
       bottom: 0.75rem;
       left: auto;
       inset-inline-end: 0.75rem;
+      max-width: calc(100% - 1.5rem);
+      justify-content: end;
+      flex-wrap: wrap;
       padding: 0;
       border-color: transparent;
       background: color-mix(in oklab, var(--canvas) 62%, transparent);

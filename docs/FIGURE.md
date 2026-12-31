@@ -900,7 +900,45 @@ the full Catmull-Clark surface pass. The solver uses one body in both outfits.
 The dressed surface adds the fitted garment offsets in the current joint
 frame before subdivision.
 
-- **Player turns.** A horizontal drag or a turn button changes the heading
+- **Direct contact.** The studio and chat share `render/pointer.ts`. On
+  pointer down, `render/pick.ts` intersects a camera ray with the current
+  GPU skin control quads, the visible pelvic mesh in its moving frame and
+  free hair guides of nearby figures. The closest hit owns the gesture.
+  Input that arrives during readback retains
+  its timestamps. A missed drag turns the row. The same ray serves keyboard
+  input. A stationary mouse can also request one hit for the cursor.
+  Camera motion and continued dragging require no further readback.
+- **Resistance.** `render/response.ts` turns speed, travel at the picked
+  depth and time under pressure into bounded moments along the joint chain.
+  Damped springs yield about the authored pose. Changes in trunk velocity
+  feed the neck spring so the head lags a sudden tug. The poser applies them
+  after reaches and before skin correctives. An arm grab keeps the picked
+  surface for the duration of the response. `sim/hand-clearance.ts` fits pads
+  to the posed fingers and bins the surface triangles by moving bone. The
+  forearm, palm and pads sweep from the last accepted pose against the trunk,
+  legs, head, neck and opposite arm. Shoulder and elbow corrections resist
+  inward motion while letting the hand slide along the surface.
+  A knee can swivel about the hip-to-ankle axis without moving the foot.
+  A hold slows that person's motion, including their part in a group
+  gesture, while breathing and blinking continue.
+  A raised sole settles towards its current footprint. Poses keyed directly
+  on the legs use the same fitted sole landmarks and lower the hips only as
+  far as reach requires. Release resumes the interrupted motion. Quarter
+  speed changes the clock rate and keeps the solver step intact.
+- **Indentation and shear.** `sim/pressure.ts` grows a connected patch from
+  the hit triangle on the posed surface. Its size, compliance and recovery
+  depend on the fitted column depths, masses and tissue properties.
+  `render/pressure.ts` loads the outer layer of the volume during each
+  substep, before the existing contact and recovery projections. A press
+  acts inward. A drag also tensions the grip in the camera plane. Finer
+  damped skin modes resolve the fingertip and displaced rim before attachment
+  limits, surface contact, strain and subdivision. Each point keeps its own
+  velocity on release, even if the next gesture catches hair. Direct
+  contact on the separate pelvic mesh loads its own spring or tissue
+  field, leaving the skin behind it free to settle. A brush loads mobile
+  hair guides before their length and body constraints. All of these
+  interactions live only in the open viewer.
+- **Player turns.** A horizontal background drag, Alt-drag or a turn button changes the heading
   of every visible figure. The studio advances one shared angle on the
   240 Hz clock, limiting angular acceleration and speed. After fitting the
   footprints, the poser rotates the root and its travel about each person's
@@ -1562,6 +1600,12 @@ offers `primitive-index`.
 pair of synthetic characters in Chromium.
 
 ## Limits
+
+- Picking follows the posed control mesh, pelvic mesh and hair guides.
+  Very fine silhouettes and details such as lashes can differ from these surfaces.
+  The pose resists a bounded load. It cannot fall, take an extra step or
+  be lifted off its supports. Resistance and local skin response are
+  approximations, and a sampled reach constraint can miss thin contacts.
 
 - The reference views constrain surface shape. They provide no measured
   tissue composition, stiffness, contact forces or motion trajectories.

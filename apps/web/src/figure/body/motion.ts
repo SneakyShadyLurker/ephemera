@@ -2,7 +2,7 @@ import { canShowFigure, type FigureMotion, type FigureSpec } from "@ephemera/cor
 import type { DynamicRigData } from "../sim/dynamic.ts";
 import { type EnsemblePart, ensembleIdle, exchange } from "./ensemble.ts";
 import { hipContact } from "./hand.ts";
-import { danceIdle, easeQuintic, gesture, IDLE_SECONDS, idleExpression } from "./idle.ts";
+import { danceIdle, easeQuintic, gesture, IDLE_SECONDS } from "./idle.ts";
 import { type BodyModel, clamp, mix, smooth } from "./model.ts";
 import type { PoseFrame, Vec } from "./pose.ts";
 
@@ -148,11 +148,9 @@ function expressionAt(
   phase: number,
   breath: number,
   blink: number,
-  style: IdleStyle = "relaxed",
 ): Vec {
   if (motion === "idle") {
     const t = idleTime(time, phase);
-    if (style !== "relaxed") return idleExpression(t, breath, blink);
     const p = (t * TAU) / IDLE_SECONDS;
     const smile = 0.65 * smooth01((Math.cos(2 * p + phase + 0.7) - 0.38) / 0.62);
     const brow = 0.63 * smooth01((Math.cos(3 * p + phase + 1.8) - 0.38) / 0.62);
@@ -174,11 +172,9 @@ export function faceAt(
   time: number,
   phase: number,
   frame: Pick<PoseFrame, "breath" | "blink" | "expression">,
-  style: IdleStyle,
 ) {
   const { breath, blink } = frame;
-  const [smile, brow, jaw] =
-    frame.expression ?? expressionAt(motion, time, phase, breath, blink, style);
+  const [smile, brow, jaw] = frame.expression ?? expressionAt(motion, time, phase, breath, blink);
   const p = ((motion === "idle" ? idleTime(time, phase) : time) * TAU) / IDLE_SECONDS;
   const pulse = (rate: number, offset: number) =>
     smooth01((Math.cos(rate * p + phase + offset) - 0.67) / 0.33);
@@ -217,18 +213,22 @@ export function sampleMotion(
   load?: ReturnType<typeof forwardLoad>,
   part?: EnsemblePart,
   heading = 0,
+  liveTime = time,
 ): PoseFrame {
   const idle = motion === "idle";
   const t = idle ? idleTime(time, seedPhase) : time;
-  const blink = blinkCurve(t, seedPhase, idle);
+  // Breathing, blinking and small eye movements continue under a grip.
+  // Each person's part in an exchange stays with their own choreography.
+  const live = liveTime === time ? t : idle ? idleTime(liveTime, seedPhase) : liveTime;
+  const blink = blinkCurve(live, seedPhase, idle);
   const room = load?.clearance ?? 0;
   const balance = load?.balance ?? 0;
   // A low arm swing passes behind the free pole. Shift the arc back
   // as the load comes forward, leaving the planted hand target intact.
   const carryBack = room * (0.25 + 0.75 * balance);
-  const [gazeYaw, gazePitch] = gazeAngles(t, seedPhase, idle);
+  const [gazeYaw, gazePitch] = gazeAngles(live, seedPhase, idle);
 
-  const idleBreath = idle ? breathCycle(t, 6 / IDLE_SECONDS, seedPhase * 0.37) : 0;
+  const idleBreath = idle ? breathCycle(live, 6 / IDLE_SECONDS, seedPhase * 0.37) : 0;
   const cue = idle && part ? exchange(time, part, heading) : undefined;
   if (idle && style !== "relaxed") {
     const face = { breath: idleBreath, blink, gazeYaw, gazePitch };
@@ -262,7 +262,7 @@ export function sampleMotion(
     const p = (Math.PI * time) / SHIFT_SECONDS;
     const sway = 0.68 * Math.sin(8 * p + seedPhase) + 0.32 * Math.sin(17 * p + 3 * seedPhase);
     const drift = 0.72 * Math.sin(7 * p + 2 * seedPhase) + 0.28 * Math.sin(19 * p + seedPhase);
-    const breath = 0.64 * breathCycle(time, 14 / 60, 0.37 * seedPhase + 0.05 * Math.sin(3 * p));
+    const breath = 0.64 * breathCycle(live, 14 / 60, 0.37 * seedPhase + 0.05 * Math.sin(3 * p));
     const scale = legLength / 0.84;
     const lateral = 0.054 * hips + 0.0045 * sway;
     const forward = 0.008 * drift - 0.003 * crossing - 0.014 * balance;
@@ -372,7 +372,7 @@ export function sampleMotion(
     // Graceful continuous 360° turn-in-place with natural head lead, shoulder-hip torsion & stepping bounce.
     const period = 6.4;
     const phase = (time / period) * TAU;
-    const breath = breathCycle(time, 0.28, seedPhase);
+    const breath = breathCycle(live, 0.28, seedPhase);
     // 4 soft weight-transfer steps per full turn so hips bounce subtly and excite soft tissue inertia.
     const stepPhase = phase * 4;
     const stepBounce = Math.abs(Math.sin(stepPhase)) * 0.014;
@@ -422,7 +422,7 @@ export function sampleMotion(
     const pL = (((time * freq) % 1) + 1) % 1;
     const pR = (pL + 0.5) % 1;
     const w = pL * TAU;
-    const breath = breathCycle(time, 0.34, seedPhase);
+    const breath = breathCycle(live, 0.34, seedPhase);
 
     // Keep the planted footprint travelling backwards at the same speed
     // through both periods of double support. Unroll the sole from heel
@@ -490,7 +490,7 @@ export function sampleMotion(
   const depth = 0.5 - 0.5 * Math.cos(cycle); // 0 standing -> 1 deep squat -> 0 standing
   const ease = depth * depth * (3 - 2 * depth);
   const reach = smooth01((Math.sin(cycle - 0.4) + 1) * 0.5);
-  const breath = 0.2 + 0.8 * smooth01(1 - depth);
+  const breath = 0.2 + 0.8 * smooth01(0.5 + 0.5 * Math.cos((live / BEND_SECONDS) * TAU));
 
   const hipFlex = 1.48 * ease; // ~85° hip flexion
   const kneeFlex = 1.82 * ease; // ~104° knee flexion

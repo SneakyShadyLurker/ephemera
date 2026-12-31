@@ -121,7 +121,13 @@ it("draws the frame that a late shader held up", async () => {
   expect(frames).toHaveLength(1);
 });
 
-it.each([15, 59.94, 144, 360])("moves people equally far in a second at %d Hz", async (hz) => {
+it.each([
+  [15, 1],
+  [59.94, 1],
+  [144, 1],
+  [360, 1],
+  [60, 0.25],
+] as const)("moves people for a second at %d Hz and %dx speed", async (hz, speed) => {
   const steps: number[] = [];
   const studio = studioOf({
     blocked: false,
@@ -146,7 +152,13 @@ it.each([15, 59.94, 144, 360])("moves people equally far in a second at %d Hz", 
         },
       ],
     ]),
-    orbit: { yaw: 0, goal: {}, update: () => false, stepTurn: () => false },
+    orbit: {
+      yaw: 0,
+      goal: {},
+      update: () => false,
+      stepTurn: () => false,
+      fingertip: { track() {} },
+    },
     renderer: { updateFrame() {} },
     darkroom: { width: 800, height: 600, focus: {}, resize: () => false, expose() {} },
     camera: new THREE.PerspectiveCamera(),
@@ -162,11 +174,12 @@ it.each([15, 59.94, 144, 360])("moves people equally far in a second at %d Hz", 
     device: { queue: { onSubmittedWorkDone: async () => {} } },
     nearest: () => 0.05,
   });
+  studio.setMotion("idle", false, speed === 0.25);
   const count = Math.ceil(hz);
   for (let frame = 1; frame <= count; frame++) {
     studio.tick(Math.min(1000, (1000 * frame) / hz));
     await Promise.resolve();
   }
-  expect(steps.reduce((sum, dt) => sum + motionSubsteps(dt), 0)).toBe(240);
-  expect(studio.motionTime).toBeCloseTo(1, 9);
+  expect(steps.reduce((sum, dt) => sum + motionSubsteps(dt), 0)).toBe(240 * speed);
+  expect(studio.motionTime).toBeCloseTo(speed, 9);
 });

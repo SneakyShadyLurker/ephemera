@@ -61,6 +61,13 @@ const pictureOf = (page: Page) =>
     device.queue.submit([commands.finish()]);
     await buffer.mapAsync(GPUMapMode.READ);
     const surfaces = new Float16Array(buffer.getMappedRange());
+    const canvas = document.querySelector("[data-figure] canvas")?.getBoundingClientRect();
+    if (!canvas) throw new Error("Missing figure canvas");
+    const tip = document.querySelector("[data-fingertip]")?.getBoundingClientRect();
+    const tx = tip ? (width * (tip.left - canvas.left)) / canvas.width : -width;
+    const ty = tip ? (height * (tip.top - canvas.top)) / canvas.height : -height;
+    let press = 0,
+      rebound = 0;
     const halves = [0, 1].map(() => ({ covered: 0, top: 1, movingLeft: 0 }));
     let room = 0,
       hips = 0;
@@ -78,6 +85,15 @@ const pictureOf = (page: Page) =>
         const half = halves[side];
         // Previous minus current world position in metres, whatever the camera does.
         if (half && role === roles.skin && (surfaces[pixel] ?? 0) > 0.004) half.movingLeft++;
+        if (
+          role === roles.skin &&
+          Math.abs(x - tx) < 0.02 * height &&
+          Math.abs(y - ty) < 0.02 * height
+        ) {
+          const retreat = surfaces[pixel + 2] ?? 0;
+          press = Math.max(press, retreat);
+          rebound = Math.max(rebound, -retreat);
+        }
         left = Math.min(left, x);
         right = Math.max(right, x);
       }
@@ -96,7 +112,15 @@ const pictureOf = (page: Page) =>
     }
     const [left, right] = halves;
     if (!left || !right) throw new Error("A window has two halves");
-    return { left, right, room: room / area, hips, covered: (left.covered + right.covered) / 2 };
+    return {
+      left,
+      right,
+      room: room / area,
+      hips,
+      covered: (left.covered + right.covered) / 2,
+      press,
+      rebound,
+    };
   }, MOTION);
 
 test("a group stands side by side in its room, moves, and shows one of them close", async ({
@@ -155,6 +179,38 @@ test("a group stands side by side in its room, moves, and shows one of them clos
   await expect(button(page, "Front")).toHaveAttribute("aria-pressed", "true");
   await drawFrames(page, 2);
   expect((await pictureOf(page)).covered).toBeLessThan(1.5 * together.covered);
+
+  // The actual skin under a stationary fingertip retreats, then springs
+  // back. Read its world-space motion, independently of the contact mark.
+  const tip = plate(page).locator("[data-fingertip]");
+  await button(page, "Touch figure").focus();
+  await page.keyboard.down("Space");
+  await expect(tip).toHaveAttribute("data-fingertip", "press");
+  await drawFrames(page, 1, 1000 / 60);
+  expect((await pictureOf(page)).press).toBeGreaterThan(0.0005);
+  await drawFrames(page, 24, 1000 / 60);
+  // A modifier pressed after Space must not swallow the release.
+  await page.keyboard.down("Alt");
+  await page.keyboard.up("Space");
+  await page.keyboard.up("Alt");
+  await expect(tip).toHaveAttribute("data-fingertip", "aim");
+  await drawFrames(page, 1, 1000 / 60);
+  expect((await pictureOf(page)).rebound).toBeGreaterThan(0.0005);
+
+  // Hold a turn long enough for the wall clock to run ahead. A change of
+  // state must keep the same narrow side view when it resets the solver.
+  await button(page, "Turn").click();
+  await drawFrames(page, 2);
+  await button(page, "Touch figure").focus();
+  await page.keyboard.down("Space");
+  await expect(tip).toHaveAttribute("data-fingertip", "press");
+  await drawFrames(page, 24, 1000 / 15);
+  await page.keyboard.up("Space");
+  await drawFrames(page, 21, 1000 / 15);
+  const heldTurn = (await pictureOf(page)).covered;
+  await button(page, "Cold").click();
+  await drawFrames(page, 2);
+  expect(Math.abs((await pictureOf(page)).covered - heldTurn)).toBeLessThan(heldTurn * 0.1);
 });
 
 test("a plain chip and a broken face map still show the figure in the saved pose", async ({
@@ -352,6 +408,27 @@ test("the chat keeps one figure through its replies, beside the story and over i
   // The portrait's picture is not part of this view.
   await expect(page.locator("[data-presence] img")).toHaveCount(0);
   const canvas = await stage.locator("canvas").elementHandle();
+  // Aim at the visible torso in the group and exercise the shared pointer
+  // path. The whole movement stays in the stage while it has capture.
+  const aim = stage.getByRole("button", { name: "Touch figure" });
+  const mark = stage.locator("[data-fingertip]");
+  const torso = async () => {
+    await aim.focus();
+    const point = await mark.evaluate((el) => {
+      const { x, y } = el.getBoundingClientRect();
+      return { x, y };
+    });
+    await aim.blur();
+    return point;
+  };
+  const start = await torso();
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await expect(mark).toHaveAttribute("data-fingertip", "press");
+  await page.mouse.move(start.x + 42, start.y - 20);
+  await expect(mark).toHaveAttribute("data-fingertip", "drag");
+  await page.mouse.up();
+  await expect(mark).toHaveAttribute("data-fingertip", "");
   const opened = await devices();
   const kept = async (place: "side" | "band") => {
     await expect(lit).toHaveAttribute("data-stage", place);
@@ -382,4 +459,42 @@ test("the chat keeps one figure through its replies, beside the story and over i
   await send(page, "Second.");
   await expect(messages(page).last().locator("[data-stage]")).toHaveCount(1);
   await kept("band");
+
+  // In the story the same vertical stroke can either pull the figure or
+  // scroll the page. Exercise Chromium's native gesture arbitration.
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
+  const client = await page.context().newCDPSession(page);
+  await client.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+  await stage.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  const free = button(page, "Free drag");
+  await free.click();
+  const { x, y } = await torso();
+  const touch = (type: "touchStart" | "touchMove" | "touchEnd", dy = 0) =>
+    client.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x, y: y + dy }],
+    });
+  const before = await top();
+  await touch("touchStart");
+  await touch("touchMove", -42);
+  await expect(mark).toHaveAttribute("data-fingertip", "drag");
+  await touch("touchEnd");
+  expect(await top()).toBe(before);
+  await free.click();
+  await touch("touchStart");
+  for (const dy of [-40, -80, -120]) await touch("touchMove", dy);
+  await touch("touchEnd");
+  await expect.poll(top).toBeGreaterThan(before + 40);
+  await expect(mark).toHaveAttribute("data-fingertip", "");
+
+  // A close-up can cover all the background a finger would usually turn.
+  await button(page, "Session").click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await kept("band");
+  await stage.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  for (const name of ["Turn left", "Turn right", "Free drag"]) {
+    const control = stage.getByRole("button", { name });
+    await expect(control).toBeInViewport({ ratio: 1 });
+    await expect.poll(async () => (await control.boundingBox())?.width).toBeGreaterThanOrEqual(44);
+  }
 });

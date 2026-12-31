@@ -13,7 +13,7 @@ export function easeQuintic(start: number, end: number, t: number): number {
 export const gesture = (t: number, start: number, inAt: number, outAt: number, end: number) =>
   easeQuintic(start, inAt, t) - easeQuintic(outAt, end, t);
 
-export function idleExpression(t: number, breath: number, blink: number): Vec {
+function idleExpression(t: number, breath: number, blink: number): Vec {
   const smile =
     0.75 * gesture(t, 0.45, 1.8, 2.4, 3.5) +
     0.91 * gesture(t, 3.6, 4.65, 5.85, 7.7) +
@@ -238,6 +238,8 @@ export function danceIdle(
     feet: [left, right],
     blink,
     breath,
+    // Keep timed smiles and brow accents in the same phrase as the limbs.
+    expression: idleExpression(t, breath, blink),
     gazeYaw: 0.56 * face.gazeYaw + 0.24 * lookBack + 0.15 * coy - 0.081 * drift,
     gazePitch: face.gazePitch + 0.09 * glance - 0.135 * hinge - 0.063 * coy,
   };

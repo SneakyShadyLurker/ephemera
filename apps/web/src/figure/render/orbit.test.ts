@@ -1,8 +1,42 @@
 import * as THREE from "three/webgpu";
 import { expect, it } from "vitest";
 import { clearRayIntervals, Orbit, rayBoxInterval } from "./orbit.ts";
+import { Fingertip, type Target } from "./pointer.ts";
+import type { Gesture } from "./response.ts";
 
 const head = { minX: -0.1, maxX: 0.1, minY: 1.5, maxY: 1.8, minZ: -0.12, maxZ: 0.12 };
+
+it("keeps a quick flick while picking and discards a late hit after cancellation", async () => {
+  const canvas = {
+    dataset: {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 500, height: 500 }),
+  } as unknown as HTMLCanvasElement;
+  const turns: number[] = [],
+    contacts: Gesture[] = [];
+  const tip = new Fingertip(canvas, new THREE.PerspectiveCamera(), (dx) => turns.push(dx));
+  const hit: Target = { distance: 2, take: (hand) => contacts.push(hand) };
+  const start = { clientX: 240, clientY: 240, timeStamp: 50 };
+  for (const [answer, cancel] of [
+    [hit, false],
+    [null, false],
+    [hit, true],
+  ] as const) {
+    const pick = Promise.withResolvers<Target | null>();
+    tip.pick = () => pick.promise;
+    tip.start(start);
+    tip.key("Blur", false);
+    tip.move({ ...start, clientX: 260, timeStamp: 60 });
+    if (cancel) tip.cancel();
+    else tip.release();
+    pick.resolve(answer);
+    await pick.promise;
+    await Promise.resolve();
+  }
+  expect(contacts).toHaveLength(1);
+  expect(contacts[0]!.released).toBe(true);
+  expect(contacts[0]!.speed.x).toBeGreaterThan(0);
+  expect(turns).toEqual([20]);
+});
 
 it("comes close to one person of a row past the next one, and never inside a head", () => {
   const camera = new THREE.PerspectiveCamera(24, 1, 0.05, 45);

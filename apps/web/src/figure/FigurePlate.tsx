@@ -19,6 +19,7 @@ import { LEAF_EDGE } from "../portraits/Portrait.tsx";
 import type { Girths } from "./FigureFacts.tsx";
 import type { Sitter } from "./match.ts";
 import type { Pose } from "./render/orbit.ts";
+import { Touch } from "./Touch.tsx";
 import { canSeat, type FaceFocus, type StudioFailure, useStudio } from "./use-studio.ts";
 
 const FAILURES: Record<StudioFailure, string> = {
@@ -103,6 +104,7 @@ function StudioPlate({
     motion,
     defaultView,
     tracing: rendering.includes("trace"),
+    slow: rendering.includes("slow"),
     bodyState,
     clothed,
     clay: devTools && rendering.includes("clay"),
@@ -131,8 +133,9 @@ function StudioPlate({
           ref={canvas}
           role="img"
           aria-label={label}
+          aria-description="Press or drag the figure. Drag the background or hold Alt to turn the view."
           className={cn(
-            "absolute inset-0 size-full cursor-grab touch-none bg-canvas text-ink outline-none active:cursor-grabbing",
+            "peer absolute inset-0 size-full cursor-grab touch-none bg-canvas text-ink outline-none data-over-figure:cursor-pointer active:cursor-grabbing",
             visible
               ? "opacity-100 transition-opacity duration-(--duration-panel-in) motion-reduce:transition-none"
               : "opacity-0",
@@ -153,6 +156,17 @@ function StudioPlate({
         >
           {FAILURES[failure]}
         </InlineStatus>
+      )}
+      {standing && (
+        <>
+          <Touch studio={studio} />
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-3 left-3 max-w-[calc(100%-1.5rem)] rounded-lg bg-canvas/85 px-2.5 py-1.5 text-note text-ink opacity-0 transition-opacity duration-(--duration-arrive) peer-data-over-figure:opacity-100 peer-active:opacity-0 touch:hidden"
+          >
+            Hold to press · Drag to pull · Alt-drag to turn
+          </span>
+        </>
       )}
       {failure === null && (
         <div
@@ -252,6 +266,14 @@ function StudioPlate({
                   Clay
                 </ToggleGroupItem>
               )}
+              <ToggleGroupItem
+                value="slow"
+                labelled
+                className="@max-[44rem]/controls:px-2"
+                title="Play the pose and its physical response at quarter speed."
+              >
+                ¼ speed
+              </ToggleGroupItem>
               <ToggleGroupItem
                 value="trace"
                 labelled

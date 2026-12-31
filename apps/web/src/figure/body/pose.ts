@@ -1,4 +1,4 @@
-import { floorSwing, type GroundSupport, supportPlane } from "./ground.ts";
+import { floorSwing, type GroundSupport, solePoint, supportPlane } from "./ground.ts";
 import { HIP_FINGERS, HIP_NORMAL, PALM } from "./hand.ts";
 import { type BodyModel, clamp, long, smooth } from "./model.ts";
 
@@ -54,6 +54,12 @@ export const DRIVER = {
 export interface PoseFrame {
   /** Local axis-angle rotations for named control joints (radians about world-aligned rest axes). */
   readonly rotations: ReadonlyMap<string, Vec>;
+  /** Loads about the parent axes, applied after authored reaches and before skin correctives. */
+  readonly reaction?: ReadonlyMap<number, Vec>;
+  /** Knee yield about the hip-to-ankle axis, left then right. */
+  readonly swivel?: readonly [number, number];
+  /** Ease an interrupted stride onto its existing support points. */
+  readonly plant?: number;
   /** Optional unbounded world-Y yaw composed outside local hips pitch/roll so turns keep tilt across revolutions. */
   readonly rootYaw?: number;
   /** Player's turn about the figure's place on the floor, outside the entire animated pose. */
@@ -820,6 +826,68 @@ export class Poser {
     return height;
   }
 
+  /** A clip may key the legs directly instead of specifying footprints.
+   * During a hold, settle each near-ground sole vertically without changing
+   * its heading or track. Share any missing reach at the hips. */
+  private settleStep(
+    J: ArrayLike<number>,
+    base: readonly Quat[],
+    local: Quat[],
+    angles: Vec[],
+    worldQ: Quat[],
+    worldT: Vec[],
+    point: (j: number, p: Vec) => Vec,
+    soles: readonly SoleLandmark[],
+    height: number,
+    amount: number,
+  ): number {
+    let sink = 0;
+    const legs = ["left", "right"].map((side) => {
+      const leg = this.jointMap.get(`${side}_leg`)!;
+      const knee = this.jointMap.get(`${side}_knee`)!;
+      const foot = this.jointMap.get(`${side}_foot`)!;
+      const toe = this.jointMap.get(`${side}_toe_base`)!;
+      let bottom = Infinity;
+      for (const lm of soles)
+        if (lm.joint === foot) bottom = Math.min(bottom, solePoint(lm, point)[1]);
+      const a = this.at(J, `${side}_leg`),
+        b = this.at(J, `${side}_knee`),
+        c = this.at(J, `${side}_foot`);
+      const start = point(leg, a),
+        span = sub(point(foot, c), start);
+      const upper = long(...sub(b, a)),
+        lower = long(...sub(c, b));
+      const drop = amount * Math.max(0, bottom - height);
+      const reach = Math.sqrt(Math.max(0, (upper + lower) ** 2 - span[0] ** 2 - span[2] ** 2));
+      sink = Math.max(sink, drop - span[1] - reach);
+      return { leg, knee, foot, toe, a, b, c, start, span, upper, lower, drop };
+    });
+    // Keep an intentionally raised or unsupported limb in its own pose.
+    if (legs.some(({ drop, upper, lower }) => drop > amount * 0.18 * (upper + lower))) return 0;
+    for (const { leg, knee, foot, toe, a, b, c, start, span, upper, lower, drop } of legs) {
+      const shift: Vec = [0, sink - drop, 0];
+      if (Math.abs(shift[1]) < 1e-7) continue;
+      const target = offset(span, shift, 1);
+      const pole = sub(point(knee, b), start);
+      const bend = hinge(
+        target,
+        long(...cross(span, pole)) < 1e-5 ? quatRotate(worldQ[foot]!, [0, 0, 1]) : pole,
+        upper,
+        lower,
+      );
+      worldQ[leg] = aim(worldQ[leg]!, sub(b, a), bend);
+      worldQ[knee] = aim(worldQ[knee]!, sub(c, b), sub(target, bend));
+      worldT[leg] = sub(start, quatRotate(worldQ[leg]!, a));
+      worldT[knee] = sub(offset(start, bend, 1), quatRotate(worldQ[knee]!, b));
+      for (const j of [foot, toe]) worldT[j] = offset(worldT[j]!, shift, 1);
+      for (const j of [leg, knee, foot]) {
+        local[j] = quatMul(quatConj(worldQ[this.model.parents[j]!]!), worldQ[j]!);
+        angles[j] = rotationVector(quatMul(local[j]!, quatConj(base[j]!)));
+      }
+    }
+    return sink;
+  }
+
   /** Aim the palm into the fitted support plane. Leave the wrist and hand
    * kinematic so the pressure comes from actual contact with moving skin. */
   private reachHip(
@@ -1026,6 +1094,27 @@ export class Poser {
         : (frame?.rootOffset[1] ?? 0)) - floorY;
     const rootDz = frame?.rootOffset[2] ?? 0;
 
+    // Swivel the two links together, undoing the rotation at the ankle.
+    // This leaves the foot transform intact even on a clip without explicit
+    // footprints. A straight leg has no transverse travel.
+    if (frame?.swivel)
+      for (const [i, side] of ["left", "right"].entries()) {
+        const angle = frame.swivel[i]!;
+        if (Math.abs(angle) < 1e-6) continue;
+        const leg = this.jointMap.get(`${side}_leg`)!;
+        const knee = this.jointMap.get(`${side}_knee`)!;
+        const foot = this.jointMap.get(`${side}_foot`)!;
+        const a = this.at(J, `${side}_leg`),
+          b = this.at(J, `${side}_knee`),
+          c = this.at(J, `${side}_foot`);
+        const shin = quatMul(localQ[leg]!, localQ[knee]!);
+        const span = offset(quatRotate(localQ[leg]!, sub(b, a)), quatRotate(shin, sub(c, b)), 1);
+        const about = quatAxisAngle(span, angle);
+        localQ[leg] = quatMul(about, localQ[leg]!);
+        localQ[foot] = quatMul(quatConj(quatMul(about, shin)), quatMul(shin, localQ[foot]!));
+        deltaAngle[leg] = rotationVector(quatMul(localQ[leg]!, quatConj(baseQuats[leg]!)));
+      }
+
     // 1. Forward kinematics over all 64 control joints in world rigid-transform form `(q_w, t_w)`.
     const worldQ: Quat[] = new Array<Quat>(count);
     const worldT: Vec[] = new Array<Vec>(count);
@@ -1034,6 +1123,11 @@ export class Poser {
     for (let j = 0; j < count; j++) {
       if (hold && jointNames[j] === reachingArm) {
         this.reachHip(J, baseQuats, localQ, deltaAngle, hold, worldQ, worldT);
+      }
+      const deflection = frame?.reaction?.get(j);
+      if (deflection) {
+        localQ[j] = quatMul(quatFromAxisAngleVec(deflection), localQ[j]!);
+        deltaAngle[j] = rotationVector(quatMul(localQ[j]!, quatConj(baseQuats[j]!)));
       }
       const q = localQ[j]!;
       const jx = J[3 * j]!;
@@ -1084,6 +1178,20 @@ export class Poser {
         }
       }
       if (Number.isFinite(height)) groundShiftY = -height;
+      if (frame.plant && !frame.feet && !lying && Number.isFinite(height)) {
+        groundShiftY -= this.settleStep(
+          J,
+          baseQuats,
+          localQ,
+          deltaAngle,
+          worldQ,
+          worldT,
+          point,
+          ground.soles,
+          height,
+          frame.plant,
+        );
+      }
       if (lying) {
         // A forearm taking the load during a roll can lever the feet
         // off the ground. Let unloaded segments swing at their own

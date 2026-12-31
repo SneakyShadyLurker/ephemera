@@ -12,6 +12,7 @@ import {
 import { cn } from "@/lib/cn";
 import { ChatFigureLink } from "../figure/FigureLink.tsx";
 import type { Sitter } from "../figure/match.ts";
+import { Touch } from "../figure/Touch.tsx";
 import { canSeat, type StudioFailure, useStudio } from "../figure/use-studio.ts";
 import { Leaf } from "../portraits/Portrait.tsx";
 import { useSettings } from "../settings/settings.ts";
@@ -109,6 +110,7 @@ function Figures({
 }) {
   const { figureMotion, figureView } = useSettings();
   const [chosen, setChosen] = useState<string | null>(null);
+  const [freeDrag, setFreeDrag] = useState(false);
   const one =
     sitters.find(({ id }) => id === chosen) ??
     (chosen === null && sitters.length > ROW ? sitters[0] : undefined);
@@ -142,9 +144,13 @@ function Figures({
         ref={canvas}
         role="img"
         aria-label={`Figure of ${names}`}
+        aria-description="Press or drag the figure. Drag the background to turn."
+        data-story-scroll={freeDrag ? undefined : ""}
+        className={cn("data-over-figure:cursor-pointer!", freeDrag && "touch-none!")}
         // Out of view it takes no room, and the studio draws no frames for it.
         hidden={lit && !near}
       />
+      {visible && near && <Touch studio={studio} />}
       {!visible && <Waiting>{status}</Waiting>}
       <div
         role="toolbar"
@@ -155,7 +161,12 @@ function Figures({
         {sitters.length > 1 && (
           <Menu>
             <MenuTrigger
-              render={<Button size="text" className="max-w-32 gap-1 px-2 no-underline" />}
+              render={
+                <Button
+                  size="text"
+                  className="max-w-32 gap-1 px-2 no-underline touch:min-w-11 touch:shrink"
+                />
+              }
               aria-label="Who is shown"
             >
               <span className="truncate">{one?.name ?? "Together"}</span>
@@ -191,12 +202,22 @@ function Figures({
             disabled={!visible}
             focusableWhenDisabled
             onClick={() => studio?.orbit.rotate(turn, 0)}
-            // A finger turns the figure itself; the buttons stay for whoever steers without one.
-            className="size-8 rounded-sm touch:not-focus-visible:sr-only"
+            className="size-8 rounded-sm touch:size-11"
           >
             <Icon size={16} />
           </Button>
         ))}
+        <Button
+          variant="quiet"
+          size="text"
+          aria-description="Drag in all directions over the figure. Turn off to scroll the story here."
+          aria-pressed={freeDrag}
+          disabled={!visible}
+          className="hidden rounded-sm px-2.5 aria-pressed:bg-surface-selected aria-pressed:text-ink touch:inline-flex"
+          onClick={() => setFreeDrag((value) => !value)}
+        >
+          Free drag
+        </Button>
         <ChatFigureLink
           id={character.id}
           aria-label="Open figure"
@@ -280,6 +301,10 @@ function useTurnIsNoScroll(stage: { readonly current: HTMLElement | null }): voi
     const onMove = (event: TouchEvent) => {
       const finger = event.touches[0];
       if (!(event.target instanceof HTMLCanvasElement) || !from || !finger || scrolls) return;
+      if (!event.target.hasAttribute("data-story-scroll")) {
+        event.stopPropagation();
+        return;
+      }
       const across = Math.abs(finger.clientX - from.x);
       const along = Math.abs(finger.clientY - from.y);
       scrolls = along >= CLEAR && along > across;

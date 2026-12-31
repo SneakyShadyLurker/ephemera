@@ -115,6 +115,8 @@ const wordsOf = (spec: FigureSpec, portrait?: PortraitCoefficients) =>
 /** A daylight studio where each person turns in place. */
 export class Studio {
   readonly orbit: Orbit;
+  private slow = false;
+  private reduced = false;
   private readonly device: GPUDevice;
   private readonly renderer: THREE.WebGPURenderer;
   private readonly canvas: HTMLCanvasElement;
@@ -191,10 +193,39 @@ export class Studio {
     (this.scene as unknown as Record<string, N>).backgroundNode = backdrop(this.centre, this.edge);
     this.room = new Room(this.scene, this.lightSample, this.darkroom.transport.scene);
     this.orbit = new Orbit(this.camera, canvas, () => this.wake(false), this.life.signal);
+    this.orbit.fingertip.focus = () => {
+      const watched = this.watched();
+      if (!watched) return undefined;
+      const figure = this.figures.get(watched.id)!;
+      return this.pose === "face" ? figure.liveHeadPoint().clone() : figure.liveTrunkPoint();
+    };
+    this.orbit.fingertip.pick = async (ray) => {
+      const candidates = this.shown.map((id) => this.figures.get(id)!);
+      const hits = await Promise.all(candidates.map((figure) => figure.hit(ray)));
+      let nearest = Infinity,
+        index = -1;
+      hits.forEach((hit, i) => {
+        if (hit && hit.distance < nearest) {
+          nearest = hit.distance;
+          index = i;
+        }
+      });
+      const hit = hits[index],
+        figure = candidates[index];
+      if (!hit || !figure) return null;
+      return { distance: nearest, take: (hand) => figure.touch(hit, hand, this.reduced) };
+    };
     this.orbit.clearance = (view, direction, floor) => this.viewClearance(view, direction, floor);
     const size = new ResizeObserver(() => this.wake(false));
     size.observe(canvas);
-    document.addEventListener("visibilitychange", () => this.wake(), { signal: this.life.signal });
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        if (document.hidden) this.orbit.cancelGesture();
+        this.wake();
+      },
+      { signal: this.life.signal },
+    );
     this.life.signal.addEventListener("abort", () => size.disconnect());
   }
 
@@ -410,6 +441,7 @@ export class Studio {
   /** Keep the last complete frame while building replacements. Leave the
    * rigs alone so unchanged group members keep their motion history. */
   hold(): void {
+    this.orbit.cancelGesture();
     // invite() can replace even the watched rig. Remember its old position
     // by identity across successive edits until the new row is complete.
     this.heldView ??= this.watched();
@@ -421,6 +453,7 @@ export class Studio {
 
   /** Arrange the finished row and report when its first frame reaches the GPU. */
   show(ids: readonly string[], anew: boolean, presented?: () => void): void {
+    this.orbit.cancelGesture();
     this.presented = presented;
     const watched = this.heldView ?? this.watched();
     this.heldView = undefined;
@@ -517,6 +550,7 @@ export class Studio {
 
   /** Takes a fixed view, framed to the canvas. */
   look(pose: Pose, glide: boolean): void {
+    this.orbit.cancelGesture();
     this.pose = pose;
     this.posed(pose);
     const alone = this.shown.length < 2;
@@ -623,10 +657,13 @@ export class Studio {
     this.wake();
   }
 
-  /** Select a new clip and rebase its first pose. */
-  setMotion(clip: FigureMotion, reducedMotion = false): void {
+  /** Rebase only when the clip changes. Speed changes keep the current pose and momentum. */
+  setMotion(clip: FigureMotion, reducedMotion = false, slow = false): void {
+    this.slow = slow;
+    this.reduced = reducedMotion;
     const motion = clip === "idle" && reducedMotion ? "relaxedIdle" : clip;
     if (this.motion === motion) return;
+    this.orbit.cancelGesture();
     const refitFaces =
       this.shown.length > 1 &&
       (this.motion === "idle" || motion === "idle" || this.motion === "standing");
@@ -717,7 +754,7 @@ export class Studio {
     this.last = time;
     // Keep pressure, damping and recoil independent of display refresh. Bank
     // fractional ticks so the skeleton and tissue advance by the same time.
-    this.motionAccum += Math.min(1 / 15, seconds);
+    this.motionAccum += Math.min(1 / 15, seconds) * (this.slow ? 0.25 : 1);
     const due = Math.floor(this.motionAccum * MOTION_HZ + 1e-7);
     let advanced = due > 0;
     for (const id of this.shown) {
@@ -815,6 +852,7 @@ export class Studio {
     const [u, v] = spread(this.samples % 16, 0);
     this.lightSample.value.set(...spread(this.samples, 1));
     camera.setViewOffset(width, height, u - 0.5, lift + v - 0.5, width, height);
+    this.orbit.fingertip.track();
     this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.viewProj, camera.coordinateSystem);
     const figures = this.shown.map((id) => this.figures.get(id)!);
@@ -856,8 +894,10 @@ export class Studio {
   }
 
   dispose(): void {
+    this.orbit.cancelGesture();
     this.life.abort();
     cancelAnimationFrame(this.frame);
+    this.shown = [];
     this.figures.clear();
     void this.compiled().then(() => {
       const { stock, renderer } = this;

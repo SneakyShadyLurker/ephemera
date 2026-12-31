@@ -2,6 +2,7 @@ import type { FigureView } from "@ephemera/core";
 import type * as THREE from "three/webgpu";
 import { clamp } from "../body/model.ts";
 import { MOTION_HZ } from "../sim/dynamic.ts";
+import { Fingertip } from "./pointer.ts";
 
 /** Views the studio frames itself. */
 export type Pose = FigureView | "turned";
@@ -126,6 +127,8 @@ const KEYS = Object.keys({
 
 /** Turn the figures, tilt the camera, zoom towards the pointer and pan. */
 export class Orbit {
+  readonly fingertip: Fingertip;
+  readonly cancelGesture: () => void;
   readonly goal: View = { rise: 0.04, distance: 5, x: 0, y: 0.86, z: 0 };
   private readonly now: View = { ...this.goal };
   private targetYaw = 0;
@@ -179,8 +182,18 @@ export class Orbit {
     this.camera = camera;
     this.canvas = canvas;
     this.wake = wake;
+    const turn = (dx: number, dy: number) => this.rotate(dx * 0.0065, dy * 0.005);
+    const tip = new Fingertip(canvas, camera, turn);
+    this.fingertip = tip;
     const held = new Map<number, readonly [number, number]>();
     let spread = 0;
+    // Discard the captured pointer too. A rebuild in the middle of a grab
+    // must not turn its remaining movement into a new background drag.
+    this.cancelGesture = () => {
+      held.clear();
+      spread = 0;
+      tip.cancel();
+    };
     const listen = <K extends keyof HTMLElementEventMap>(
       type: K,
       heard: (event: HTMLElementEventMap[K]) => void,
@@ -190,28 +203,47 @@ export class Orbit {
       canvas.setPointerCapture(event.pointerId);
       held.set(event.pointerId, [event.clientX, event.clientY]);
       spread = 0;
+      if (held.size === 1 && event.button === 0 && !event.shiftKey && !event.altKey) {
+        tip.start(
+          event,
+          false,
+          event.pointerType === "touch" && canvas.hasAttribute("data-story-scroll"),
+        );
+      } else tip.cancel();
     });
     const lift = (event: PointerEvent) => {
-      held.delete(event.pointerId);
+      if (!held.delete(event.pointerId)) return;
+      if (event.type === "pointerup") {
+        tip.move(event);
+        tip.release();
+      } else tip.cancel();
       spread = 0;
     };
     listen("pointerup", lift);
     listen("pointercancel", lift);
+    listen("lostpointercapture", lift);
+    listen("pointerleave", () => tip.leave());
+    canvas.ownerDocument?.defaultView?.addEventListener("blur", this.cancelGesture, { signal });
     listen("contextmenu", (event) => event.preventDefault());
     listen("pointermove", (event) => {
       const last = held.get(event.pointerId);
-      if (last === undefined) return;
+      if (last === undefined) {
+        if (!held.size && event.pointerType === "mouse" && !event.buttons) tip.point(event);
+        return;
+      }
       const dx = event.clientX - last[0];
       const dy = event.clientY - last[1];
       held.set(event.pointerId, [event.clientX, event.clientY]);
       const [a, b] = [...held.values()];
       if (a && b) {
         const wide = Math.hypot(a[0] - b[0], a[1] - b[1]);
-        if (spread > 0) this.zoom(spread / wide);
+        if (spread > 0 && wide > 0) this.zoom(spread / wide);
         spread = wide;
         this.pan(dx / 2, dy / 2);
-      } else if ((event.buttons & 2) !== 0 || event.shiftKey) this.pan(dx, dy);
-      else this.rotate(dx * 0.0065, dy * 0.005);
+      } else if (!tip.move(event)) {
+        if ((event.buttons & 2) !== 0 || event.shiftKey) this.pan(dx, dy);
+        else turn(dx, dy);
+      }
     });
     listen(
       "wheel",

@@ -358,12 +358,23 @@ estimated, the figure keeps its existing setting.
 The figures stand on a woven rug in a reading room. Sunlight from one tall
 window casts moving shadows across the rug and parquet.
 
-Drag sideways to turn the figures in place. Hair and soft tissue follow
+Tap a figure to poke it, or hold to press more firmly. Drag a wrist to
+guide the arm, tug the skin or brush a loose lock of hair. A quick flick
+carries more momentum. Only the person you touch responds. Their feet
+stay supported as the pose yields and resumes. **¼ speed** slows both
+the motion and the physical response in the studio.
+
+On a keyboard, focus **Touch figure**. Aim with the arrows, using Shift
+for small adjustments. Hold Space to press and use the arrows to drag.
+Release Space to let go.
+
+Drag the background sideways to turn the figures in place. Hair and soft tissue follow
 the turn and settle when you stop. In a group, everyone turns together
 and stays in the same spot. **Turn left** and **Turn right** turn them
 30 degrees at a time.
 
-Drag up or down to change the viewing angle. Scroll or pinch to zoom.
+Drag the background up or down to change the viewing angle. Hold Alt to
+turn or tilt from anywhere on the figure. Scroll or pinch to zoom.
 Use Shift-drag, right-drag or two fingers to pan. **Front**, **Side**,
 **Back** and **Face** turn and frame the figures for you.
 
@@ -588,10 +599,12 @@ your other settings:
 By night the room fades into the page around the figure; by day it is a
 window in the portrait's frame. Where the story would get too narrow beside
 it (phones, small windows, a docked Session on a mid-size one), the figure
-opens the latest reply as a band instead. Drag sideways to turn it. The wheel,
-and a vertical swipe over the band, keep scrolling the story. The controls
-that appear over it turn it, open its page and, for a group, choose who is
-shown; a group of more than three opens on its first person. Pose and starting
+opens the latest reply as a band instead. Touch the figure as in the
+studio, or drag the background sideways to turn it. The wheel and a
+vertical swipe over the band scroll the story. On a touchscreen, select
+**Free drag** to move in all directions over the figure. The controls
+over the figure let you turn it, open its page and choose who appears
+in a group. A group of more than three opens on its first person. Pose and starting
 view come from **Settings > 3D**, and current changes in the story apply as
 they do on the figure's page.
 

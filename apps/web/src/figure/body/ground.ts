@@ -58,7 +58,7 @@ const between = (a: Vec, b: Vec, t: number): Vec => [
   mix(a[2], b[2], t),
 ];
 
-function solePoint(lm: SoleLandmark, point: Transform): Vec {
+export function solePoint(lm: SoleLandmark, point: Transform): Vec {
   const p = point(lm.joint, lm.p);
   return lm.toeJoint !== undefined && lm.pToe && lm.toeWeight
     ? between(p, point(lm.toeJoint, lm.pToe), lm.toeWeight)
