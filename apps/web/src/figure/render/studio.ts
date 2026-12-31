@@ -9,6 +9,7 @@ import {
 import * as THREE from "three/webgpu";
 import { lashes } from "../body/brows.ts";
 import { type HeadBasis, type PortraitCoefficients, synthesizeHead } from "../body/dense.ts";
+import { coilReach } from "../body/groom.ts";
 import type { PlaybackMotion } from "../body/motion.ts";
 import { paced } from "../body/work.ts";
 import { MOTION_HZ } from "../sim/dynamic.ts";
@@ -626,7 +627,14 @@ export class Studio {
       );
       // The upright crown can reach the top on a short, wide canvas.
       // Add room for tall hair above it without lowering the feet into the bar.
-      const headroom = this.motion === "standing" ? 0.025 * tallest : 0;
+      let headroom = this.motion === "standing" ? 0.025 * tallest : 0;
+      for (const { spec, shape } of row) {
+        if (spec.hair.style !== "Afro" || spec.hair.tie !== "loose") continue;
+        // The usual frame includes a short Afro. Raising the target and
+        // increasing the half-height each provide half the extra room.
+        const crown = shape.height / 100 + coilReach(spec.hair.length);
+        headroom = Math.max(headroom, (crown - tallest * 1.045) / 2);
+      }
       view.y += headroom;
       view.distance = Math.max(
         (tallest * 0.545 + headroom) / (tangent * free) + 0.2,

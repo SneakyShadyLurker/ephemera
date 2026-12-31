@@ -29,7 +29,14 @@ function person(
     portraitFace,
   });
   const spec = { ...profileToFigureSpec(subject), statedAdult: true };
-  return { id, name: "Mara", specKey: "from-card", profileSubject: subject, spec };
+  return {
+    id,
+    name: "Mara",
+    specKey: "from-card",
+    profileSubject: subject,
+    spec,
+    cardDevelopment: {},
+  };
 }
 
 const coefficients = Array.from({ length: FIGURE_PORTRAIT_COEFFICIENTS }, (_, i) => (i ? 0 : 0.5));
@@ -116,6 +123,10 @@ describe("a face matched to a portrait", () => {
     expect(beard("short beard")).toBe("short");
     expect(beard("clean shaven")).toBe("none");
     expect(beard("", { beard: "none" })).toBe("none");
+    // Choosing the card's original clean shave still replaces visible stubble.
+    const portrait = applyPortraitFace(person(undefined, "male", saved), saved);
+    const shaved = applyPortraitFace(person({ beard: "none" }, "male", saved), saved);
+    expect(shaved.specKey).not.toBe(portrait.specKey);
   });
 
   it("belongs to one person of a group", () => {

@@ -40,6 +40,51 @@ describe("hair", () => {
     expect(groomed("bald", woman)).toBeNull();
   });
 
+  it("trims a fringe with the crown, even on a cut with cheek-length bangs", () => {
+    const hair = { ...specOf({ hair: "wolf cut" }).hair, length: 0.01 };
+    const { locks, points } = atOnce(prepareHair(model, woman, hair, 51))!;
+    let reach = 0;
+    for (let i = 0; i < locks.length; i += 4) {
+      const root = i - (i % (4 * points));
+      reach = Math.max(
+        reach,
+        Math.hypot(
+          locks[i]! - locks[root]!,
+          locks[i + 1]! - locks[root + 1]!,
+          locks[i + 2]! - locks[root + 2]!,
+        ),
+      );
+    }
+    expect(reach).toBeLessThan(0.011);
+  });
+
+  it("trims an undercut separately from the locs above it", () => {
+    const { locks } = groomed("dreadlocks with an undercut", woman)!;
+    const low = locks.filter(([root]) => root![1] < 1.55);
+    expect(low.length).toBeGreaterThan(0);
+    for (const lock of low) {
+      const [x, y, z] = lock[0]!;
+      expect(lock.every(([a, b, c]) => Math.hypot(a - x, b - y, c - z) < 0.013)).toBe(true);
+    }
+    expect(locks.some((lock) => lock[0]![1] - lock.at(-1)![1] > 0.2)).toBe(true);
+  });
+
+  it("keeps the sides of an Afro full when only the crown grows", () => {
+    const afro = specOf({ hair: "afro" }).hair;
+    const temples = crownOf(woman) - 0.12;
+    const sideReach = (length: number) => {
+      const { locks, points } = atOnce(prepareHair(model, woman, { ...afro, length }, 51))!;
+      const spans: number[] = [];
+      for (let root = 0; root < locks.length; root += 4 * points) {
+        if (locks[root + 1]! > temples) continue;
+        const tip = root + 4 * (points - 1);
+        spans.push(Math.hypot(...[0, 1, 2].map((k) => locks[tip + k]! - locks[root + k]!)));
+      }
+      return spans.sort((a, b) => a - b)[Math.floor(spans.length / 2)]!;
+    };
+    expect(sideReach(1.2)).toBeCloseTo(sideReach(afro.length), 2);
+  });
+
   it.each([
     ["long wavy brown hair", 0.4, 0.75],
     ["waist-length red hair in a single braid", 0.5, 0.95],

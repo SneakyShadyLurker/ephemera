@@ -141,7 +141,7 @@ it("shows what the story changed once it is seen, and leaves the card's figure a
     },
   });
   const specWith = (live?: ReturnType<typeof chat>) =>
-    currentFigures(people, sheet, "", memory, live).get(entry.id)?.spec;
+    currentFigures(people, sheet, memory, live).get(entry.id)?.spec;
 
   expect(specWith()?.breast).toBe(base.spec.breast + 350);
   expect(specWith(chat(false))).toEqual(specWith());
@@ -151,7 +151,7 @@ it("shows what the story changed once it is seen, and leaves the card's figure a
     seed: base.spec.seed,
   });
   expect(specWith(chat(true, "slender"))).toEqual(specWith());
-  expect(currentFigures(people, { ...sheet, revision: 8 }, "", memory, chat(true)).size).toBe(0);
+  expect(currentFigures(people, { ...sheet, revision: 8 }, memory, chat(true)).size).toBe(0);
   expect(base.spec.pregnancyWeeks).toBeUndefined();
 });
 

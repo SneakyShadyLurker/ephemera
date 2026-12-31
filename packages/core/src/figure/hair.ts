@@ -167,8 +167,33 @@ function hairDetails(text: string, crown: string) {
 export type HairShape = Omit<FigureHair, "root" | "tip">;
 export const isMultiBraid = (style: HairStyle | undefined) =>
   style === "Box braids" || style === "Cornrows";
-export const wornLength = (length: number, tie: HairTie) =>
-  tie !== "loose" && length > 0 ? Math.max(0.22, length) : length;
+
+/** Below this length the renderer grows a crop instead of hanging locks. */
+export const FALL_LENGTH = 0.14;
+// Cornrows need 16 cm across the scalp and at least 8 cm of free braid.
+const CORNROW_MIN = 0.24;
+export function wornLength(length: number, tie: HairTie, style?: HairStyle, locks = false) {
+  if (length <= 0) return 0;
+  if (tie !== "loose") return Math.max(0.22, length);
+  if (style === "Cornrows") return Math.max(CORNROW_MIN, length);
+  return locks ? Math.max(FALL_LENGTH, length) : length;
+}
+
+/** Fit a cut to the current length without changing the saved choice or
+ * side measurement. Both can take effect again when the crown grows. */
+export function hairAtLength<T extends HairShape>(source: T) {
+  const hair = { ...source, sides: Math.min(source.sides, source.length) };
+  if (hair.length < FALL_LENGTH || (hair.style === "Cornrows" && hair.length < CORNROW_MIN)) {
+    if (hair.style && cutFor(hair.style).locks) delete hair.style;
+    hair.locks = false;
+  }
+  if (hair.style === "Shaved" && hair.length > 0) delete hair.style;
+  if (hair.length === 0 || wornLength(hair.length, hair.tie) > hair.length) {
+    hair.tie = "loose";
+    if (hair.style && cutFor(hair.style).tie !== "loose") delete hair.style;
+  }
+  return hair;
+}
 
 export function hairShape(
   text: string,
@@ -197,9 +222,12 @@ export function hairShape(
   const size = tie !== "loose" && named?.tie === "loose" ? undefined : named;
   // "Short" and "very short" can trim a named cut, never lengthen it.
   const requested = stated ?? size?.length ?? usual;
+  const locks = !!shape?.locks || cuts.Locs.words.test(text);
   const length = wornLength(
     size && requested <= short ? Math.min(requested, size.length) : requested,
     tie,
+    details.style,
+    locks,
   );
   const faded = cut || /\b(?:mohawk|crew[- ]?cut)\b/i.test(text);
   const noFringe = /\b(?:no|without|lacks?|free of)\s+(?:a\s+)?(?:bangs|fringe)\b/i.test(text);
@@ -211,7 +239,7 @@ export function hairShape(
         ? Math.min(length, size.sides)
         : faded
           ? Math.min(length, 0.012)
-          : length < 0.14
+          : length < FALL_LENGTH
             ? length * (male > 0.5 ? 0.42 : 0.75)
             : length,
     curl,
@@ -236,6 +264,6 @@ export function hairShape(
           ? "middle"
           : (shape?.parting ?? parting),
     fringe: !noFringe && (shape?.fringe === true || /\b(?:bangs|fringe)\b/i.test(text)),
-    locks: !!shape?.locks || cuts.Locs.words.test(text),
+    locks,
   };
 }

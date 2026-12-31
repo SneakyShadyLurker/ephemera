@@ -92,6 +92,12 @@ export function compose(person: Person): Composition {
   };
 }
 
+export const pregnancyStage = (weeks: number) => clamp((weeks - 8) / 32, 0, 1);
+// Extra centimetres at the waist for the editor and the initial fit.
+// The fitter then measures the shaped skin to correct for frame variation.
+export const waistGrowth = (weeks: number, height: number) =>
+  23 * pregnancyStage(weeks) ** 1.8 * Math.sqrt(height / 168);
+
 /** Body volume in cubic metres from weight and fatness (Siri), with air in the lungs. */
 export const bodyVolume = (weight: number, fatPercent: number): number =>
   (weight / (495 / (fatPercent + 450)) + 1.3) / 1000;

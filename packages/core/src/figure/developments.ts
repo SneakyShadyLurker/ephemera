@@ -24,7 +24,15 @@ import {
   readBust,
   readWeight,
 } from "./read.ts";
-import { breastVolumeFor, canShowFigure, FIGURE_RANGE, type FigureSpec, sideOf } from "./spec.ts";
+import { sculptValues } from "./sculpt.ts";
+import {
+  breastVolumeFor,
+  breastVolumeLabel,
+  canShowFigure,
+  FIGURE_RANGE,
+  type FigureSpec,
+  sideOf,
+} from "./spec.ts";
 import { bustInWords } from "./words.ts";
 
 // The notebook projection contains only measured values and change types.
@@ -394,18 +402,22 @@ export function developFigure(
   const notes: string[] = [];
   const hide = new Set<string>();
   const { pregnancy, chest } = change;
-  const waist = locks.waist === undefined ? change.waist : undefined;
-  const hips = locks.hips === undefined ? change.hips : undefined;
+  const waist = locks.waist === undefined && locks.waistCm === undefined ? change.waist : undefined;
+  const hips = locks.hips === undefined && locks.hipsCm === undefined ? change.hips : undefined;
   const cardWeeks = card.pregnancy?.weeks ?? 0;
   const ended = cardWeeks > 0 && pregnancy === null;
   const changedStage = cardWeeks > 0 && pregnancy !== undefined && pregnancy?.weeks !== cardWeeks;
   const unlocked = locks.waist === undefined && locks.proportions?.belly === undefined;
+  const fixedWaist = locks.waistCm !== undefined;
   // A stated waist already includes the pregnancy on the card. Grow from
   // there, or release that measurement when the stage no longer applies.
   const cardWaistStage = base.girths?.waist === undefined ? 0 : cardWeeks;
-  const releaseWaist = unlocked && changedStage && (pregnancy?.weeks ?? 0) < cardWaistStage;
-  const measured =
-    waist !== undefined
+  const releaseWaist =
+    !fixedWaist && unlocked && changedStage && (pregnancy?.weeks ?? 0) < cardWaistStage;
+  // A manual circumference is the target at every stage, including after birth.
+  const measured = fixedWaist
+    ? pregnancy?.weeks
+    : waist !== undefined
       ? (change.waistAtWeek ?? pregnancy?.weeks)
       : releaseWaist
         ? undefined
@@ -519,7 +531,7 @@ export function developFigure(
     const rightMl = Math.max(0, breastVolumeFor(base.breast, original, -1) + right.delta + growth);
     const mean = split ? (leftMl + rightMl) / 2 : base.breast + left.delta + growth;
     const breast = Math.min(FIGURE_RANGE.breast[1], final ?? Math.max(minimum, mean));
-    if (split && leftMl + rightMl > 0)
+    if (split && locks.intimate?.breastLeftShare === undefined && leftMl + rightMl > 0)
       spec.intimate = {
         ...base.intimate,
         breasts: { ...original, ...breastSplit(leftMl, rightMl) },
@@ -532,11 +544,7 @@ export function developFigure(
         chest?.estimatedMl !== undefined ||
         (final === undefined && (growth !== 0 || removed || left.estimated || right.estimated)) ||
         (girth !== null && !cup && !chest?.totalMl);
-      const ml = (value: number) => `${Number(value.toFixed(1))} mL`;
-      const size =
-        spec.intimate.breasts.measuredLeftShare === undefined
-          ? `${ml(breast)} per side`
-          : `Left ${ml(breastVolumeFor(breast, spec.intimate.breasts, 1))} · right ${ml(breastVolumeFor(breast, spec.intimate.breasts, -1))}`;
+      const size = breastVolumeLabel(breast, spec.intimate.breasts, 1);
       notes.push(`${cup ? `${cup.eu} · ` : ""}${size}${estimated ? " (estimated)" : ""}`);
     }
   }
@@ -550,7 +558,7 @@ export function developFigure(
         spec.activity,
         spec.seed,
       );
-      return { ...next, ptosis: locks.intimate?.breastPtosis ?? next.ptosis };
+      return { ...next, ...sculptValues("breasts", locks.intimate) };
     };
     if ((left.added && right.added) || (left.removed && right.removed)) {
       Object.assign(breasts, changedProfile(removed, spec.breast));

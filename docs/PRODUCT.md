@@ -401,11 +401,22 @@ every 30 seconds. You can still turn the figures or change the view.
 **Path tracing** starts on and adds indirect light
 while the figure moves. Switch it off to reduce GPU load.
 
-In **Adjust anatomy**, **Breast shape** offers fourteen profiles and **Nipple
-shape** offers ten. Each control sets its own shape on both sides. **Vulva
-shape** offers eight profiles for figures with a vulva. **Apply** saves the shape.
-You can also change the [hairstyle and hair condition](FIGURE.md#hair).
-Choose **From card** to restore either hair setting independently.
+Open **Adjust anatomy** and choose a body area. Hover over a label or
+tap it for help. Start with a shape, then adjust the curves, fullness,
+position and firmness. You can also change the measurements, proportions,
+[hair](FIGURE.md#hair), grooming, facial features and skin details.
+**Breast shape** offers fourteen profiles, **Nipple shape** ten,
+**Butt shape** nine and **Vulva shape** eight. The breast and nipple
+presets each set their own shape on both sides. Sliders show the chosen
+shape before you apply it.
+
+Choose **Preview** to try your changes in 3D and **Show saved** to compare.
+**Discard** drops unsaved edits. **Apply** saves them to this person's
+figure on the card. They stay in place when you reopen the card or refresh
+the reading. **Reset to card** clears all your anatomy edits for that
+person and keeps a matched portrait. Choose **From card** to restore
+the hairstyle or hair condition separately. Changing the cut replaces
+earlier styling adjustments, so choose the cut before fine-tuning it.
 
 Open **Facial features**, choose a region and move a slider to lock a feature.
 Sliders marked **Shift** start from the generated shape or matched portrait.

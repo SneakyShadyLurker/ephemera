@@ -83,7 +83,7 @@ values.
   An edit there invalidates a reading even when the summary stays the same.
   A rename, greeting or backstory edit alone leaves the fit intact.
 - A per-subject `version` tracks the sculpt separately. Increment
-  `FIGURE_PROFILE_VERSION` for a major change to saved fits. The first
+  `FIGURE_PROFILE_VERSION` when the fit from measurements changes. The first
   eligible visit resolves older subjects again using their saved measurements,
   seeds and edits. GET flags `needsSave`, then a non-forced
   analysis persists the upgrade. A fit-only change costs no model calls.
@@ -115,15 +115,47 @@ the same endpoint saves the local fit once the sheet establishes eligibility.
 Subsequent visits reuse the stored values. Configuring a model later allows
 a local fit to gain an extraction. **Refresh anatomy** re-runs extraction
 while keeping each subject's seed, portrait and edits. **Adjust anatomy**
-includes measurements, regional proportions, facial features, bust volume
-and shape, nipple shape, butt shape, vulva shape where applicable, skin tone,
-undertone, freckles, regional **Skin details** (freckle zones, tan lines,
-sheen, texture, sun exposure, moles, stretch marks, vascularity, imperfections,
-body hair, cellulite and body scars) and grooming. **Hip width** adjusts the span from
-side to side. **Glutes** changes rear projection. Both keep any stated
-hip circumference, so moving either control can change the other dimension.
-**Apply** sends only your changes to
+groups measurements and sliders by body area. Open a label for a short
+explanation. The editor starts from the saved fit, even during story changes.
+Changing age, height, weight or training updates estimates as you edit.
+For example, after changing weight you can enter the previous waist to keep it.
+
+- **Build & limbs** sets training and the relative size of the shoulders,
+  arms, legs and thighs. **Waist & abdomen** sets the waist target and belly.
+  A circumference is a fitting target. The measured result above the editor
+  can differ, especially at the limits of the model.
+- **Breasts** sets a mean volume in mL, the left share, underbust and
+  shape. Clear the underbust field to use the card or fitted measurement.
+  Adjust the upper and lower curves, spacing, angle, projection,
+  taper, drop, firmness and position separately. **Chest** offers a chest
+  circumference on builds without breast controls. **Nipples & areolae**
+  sets shape, dimensions, colour, texture, firmness, inversion and balance.
+  Choosing a nipple shape replaces the previous inversion setting.
+- **Hips & buttocks** sets the hip measurement and seat shape. Hip width
+  changes the span from side to side. Glutes changes rear projection. At a
+  fixed circumference, either can affect the other. The finer controls
+  change fullness, lift, width, depth, hip dips, cleft and dimples.
+- **Pelvis & grooming** sets external anatomy, its dimensions, contours,
+  colour and pubic hair. Changing anatomy keeps the other body measurements.
+- **Hair** sets the cut, condition, crown and side lengths, curl, volume,
+  parting, fringe, tousle and facial hair. A new cut replaces previous
+  styling adjustments and keeps the hair condition and facial hair.
+- **Skin details** sets tone, undertone, freckles, tan lines, sheen,
+  grain, sun exposure, moles, stretch
+  marks, veins, blemishes, body hair, cellulite and scars.
+
+**Preview** fits the pending edits in this tab with the same seed, reading,
+measurements and portrait. **Show saved** returns to the saved figure.
+Editing again ends the preview. **Discard** drops the pending changes.
+**Apply** sends only the changes to
 `PATCH /api/figure/:characterId/subjects/:subjectId` with the profile revision.
+The server merges the locks into that person's encrypted profile on the
+card. Individual dimensions take priority over presets and later readings.
+A shared slider changes that dimension on both sides while preserving
+other differences. A shape choice replaces both sides of that shape.
+The editor shares the limits in `packages/core/src/figure/sculpt.ts`
+with the stored profile and request schemas.
+
 Under **Facial features**, moving a slider locks it. **Shift** measures a
 change from the generated shape or the portrait. Locking a shift at zero
 keeps that shape. A first portrait match treats existing shape locks as
@@ -196,7 +228,9 @@ abdominal adjustment that prevents growth.
   A measurement taken before pregnancy remains a starting waist.
   A later stage adds only the growth since the measurement. When the
   pregnancy ends, the reader releases that waist and estimates the earlier
-  breast volume. New measurements and manual edits take priority.
+  breast volume. A waist set in the editor holds its circumference across
+  stages while the abdomen changes shape. The separate belly control
+  overrides that change in shape.
 - A completed augmentation selects the augmented shape and firmness.
   A stated final size takes priority over an added volume. With no
   measurements, a size description gives an estimated result. Without
@@ -417,7 +451,12 @@ fitter holds the stated measurements.
    body detail out through the neck and limits body and hand coefficients
    to three standard deviations. Fitting the same skeleton and fine contours
    at lean mass separates the fat layer. An explicit chest measurement constrains the scan
-   even when the card also gives a cup size. A stated underbust constrains
+   even when the card also gives a cup size. The fit limits the target to
+   2.5 standard deviations from the expected chest for the body composition.
+   On builds without separate breast volume, it limits the change to 1.25
+   standard deviations and directs growth into the ribcage.
+   The original measurement stays on the card.
+   A stated underbust constrains
    a separate ring of ribs tracked from the template, clear of overhanging
    tissue. This adjustment is bounded to 1.25 standard deviations from the
    fitted ribcage. A bra band alone never sets this measurement. A manual
@@ -704,7 +743,9 @@ The attachment follows the locally subdivided skin through level six in
 `render/areola.ts` and `render/nipples.ts`. Each side has its own surface
 frame, curvature, relief and pigment. The local scale sets the
 areola's outline, 16 per-person seeded 3D Montgomery tubercles, smooth-muscle
-puckering, and dome or inversion dimple. A raised collar blends into the
+puckering, and dome or inversion dimple. The inversion control draws the tip
+in gradually. The surface and contact solver share the same retraction
+through changes of state. A raised collar blends into the
 skin around the 96×128 papilla mesh. Its outer skirt extends under the
 curved surface. In motion, the base stretches and shears with the skin while
 a viscoelastic cantilever and contact solver (`sim/nipple.ts`, mirrored in
@@ -1169,14 +1210,22 @@ frame before subdivision.
 
 ## Hair
 
-In **Adjust anatomy**, choose a **Hairstyle** and **Hair condition** and press
-**Apply**. **From card** clears either choice independently. Cuts keep the
-root and tip colours, and only change texture or parting when the style
-specifies one. Named styles in `packages/core/src/figure/hair.ts` also supply
-defaults for cards, including older profiles. Explicit measurements take
-precedence. A parting or thinning hair on a card preserves the existing cut
-length. A breeze changes the resting drape and applies gusts during motion.
-Wet hair hangs in tighter, darker clumps.
+In **Adjust anatomy > Hair**, **From card** restores the cut or condition
+independently. Shortening the crown trims the sides to match and releases
+ties the hair can no longer reach. Named cuts on a card fit the shortest
+length they need. Trimming below 24 cm releases cornrows, below 22 cm
+releases ties and below 14 cm releases box braids and locs. Lengthening
+the crown restores the style and any longer side setting. The sides can
+be trimmed separately under locs and box braids. Cornrows gather the
+whole scalp, so the side control is hidden. A short fringe follows
+the crop. Long Afro coils pack together as they grow.
+
+Named styles in `packages/core/src/figure/hair.ts` supply defaults for cards,
+including older profiles. Cuts keep the root and tip colours and change
+texture or parting only when specified. Explicit measurements take
+precedence. A parting or thinning hair preserves the existing cut length.
+A breeze changes the resting drape and applies gusts during motion. Wet
+hair hangs in tighter, darker clumps.
 
 ### How hair grows
 

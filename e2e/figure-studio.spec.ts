@@ -267,8 +267,16 @@ test("a figure that is edited gives back what the one before held", async ({ pag
   await button(page, SHEET_WOMAN).click();
   await ready(page);
   await editorOf(page).locator("summary").click();
+  const increase = button(page, `Increase ${SHEET_WOMAN} height in cm`);
+  await increase.click();
+  await button(page, "Preview").click();
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText("169 cm");
+  await ready(page);
+  await button(page, "Show saved").click();
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText("168 cm");
+  await button(page, "Discard").click();
   const grow = async (height: number) => {
-    await button(page, `Increase ${SHEET_WOMAN} height in cm`).click();
+    await increase.click();
     await editorOf(page).getByRole("button", { name: "Apply" }).click();
     await expect(factsOf(page, SHEET_WOMAN)).toContainText(`${height} cm`);
   };

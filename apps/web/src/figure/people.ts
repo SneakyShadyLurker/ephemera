@@ -31,6 +31,8 @@ export interface FigurePerson {
   id: string;
   name: string;
   spec: FigureSpec;
+  /** Card measurements and stage only. The editor never inherits story developments. */
+  cardDevelopment: FigureDevelopment;
   /** Active changes, for the facts panel only. */
   current?: string;
   /** Deterministic content digest of `spec` so studio effects avoid JSON round-trips. */
@@ -84,6 +86,7 @@ export function figurePeople(
       id: entry.id,
       name: entry.anchor.name,
       spec,
+      cardDevelopment: cardFigureChanges(entry, appearance),
       specKey: sha256Hex(JSON.stringify(spec)),
       ...(profileSubject === undefined ? {} : { profileSubject }),
     };
@@ -143,7 +146,6 @@ function liveChanges(entry: CastEntry, corrections: ChatCast["corrections"]) {
 export function currentFigures(
   people: readonly FigurePerson[],
   sheet: CastSheet,
-  appearance: string,
   memory: FigureProfileResponse["memory"],
   live?: {
     sheet: NonNullable<ChatCast["sheet"]>;
@@ -167,7 +169,7 @@ export function currentFigures(
     const chatId = bound?.sheet.entries[index]?.id;
     const active = chatId ? bound?.register.entries.find(({ id }) => id === chatId) : undefined;
     const liveUpdate = active && bound ? liveChanges(active, bound.corrections) : {};
-    const baseline = cardFigureChanges(entry, appearance);
+    const baseline = person.cardDevelopment;
     const change = mergeFigureChanges(baseline, saved, liveUpdate);
     const projected = developFigure(
       person.spec,

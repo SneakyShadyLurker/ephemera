@@ -50,7 +50,7 @@ import {
   FIGURE_PROFILE_KEY,
   patchFigureSubject,
 } from "./queries.ts";
-import { useFigureReading } from "./use-reading.ts";
+import { type FigurePreview, type RefitFigure, useFigureReading } from "./use-reading.ts";
 import type { FaceFocus } from "./use-studio.ts";
 
 /*
@@ -81,6 +81,7 @@ function failedWriteMessage(failed: FailedFaceWrite, withPanel: boolean): string
 }
 
 export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
+  const [preview, setPreview] = useState<FigurePreview | null>(null);
   const {
     character,
     cast,
@@ -91,8 +92,9 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
     hasFigures,
     clientAppearanceHash,
     people,
+    refit,
     projected,
-  } = useFigureReading(id);
+  } = useFigureReading(id, { preview });
   const [failedWrite, setFailedWrite] = useState<(FailedFaceWrite & { id: string }) | null>(null);
   const [confirmedMissing, setConfirmedMissing] = useState<{
     id: string;
@@ -220,6 +222,9 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
           castRevision={cast.data.sheet.revision}
           portrait={excluded.length + pending.length === 0 ? character.data.portrait : null}
           people={people}
+          refit={refit}
+          preview={preview}
+          onPreview={setPreview}
           projected={projected}
           excluded={excluded}
           pending={pending}
@@ -400,7 +405,10 @@ function Sitting({
   castRevision,
   portrait,
   people,
+  refit,
   projected,
+  preview,
+  onPreview,
   excluded,
   pending,
   profile,
@@ -414,7 +422,10 @@ function Sitting({
   castRevision: number;
   portrait: number | null;
   people: readonly FigurePerson[];
+  refit: RefitFigure;
   projected: ReadonlyMap<string, FigurePerson> | undefined;
+  preview: FigurePreview | null;
+  onPreview: (value: FigurePreview | null) => void;
   excluded: readonly CastSheetEntry[];
   pending: readonly CastSheetEntry[];
   profile: FigureProfileResponse | undefined;
@@ -429,6 +440,7 @@ function Sitting({
   const [chosen, setChosen] = useState<string>(TOGETHER);
   const [available, setAvailable] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+  const previewOrigin = useRef<{ fromEnd: number; trigger: HTMLElement } | null>(null);
   const nextFocusNonce = useRef(0);
   const [focusFace, setFocusFace] = useState<FaceFocus | null>(null);
   /** Set when this cast revision is rejected as missing/obsolete; retries reload the sheet instead of replaying 404s. */
@@ -831,7 +843,7 @@ function Sitting({
       ref={scroller}
       data-skip-target=""
       tabIndex={-1}
-      className="min-h-0 flex-1 overflow-y-auto outline-none"
+      className="min-h-0 flex-1 scroll-pb-28 overflow-y-auto outline-none"
     >
       <div
         className={`${FRAME} grid grid-cols-[minmax(0,1fr)] gap-5 pt-4 pb-6 desktop:h-[calc(100%-3rem)] desktop:grid-rows-[minmax(0,1fr)] desktop:grid-cols-[minmax(0,1fr)_20rem] desktop:gap-8 desktop:pt-6`}
@@ -847,13 +859,33 @@ function Sitting({
           onBuilt={onBuilt}
           className="h-[max(24rem,68dvh)] desktop:h-auto"
         />
-        <aside className="grid min-h-0 content-start gap-5 desktop:overflow-y-auto desktop:pr-1">
+        <aside className="grid min-h-0 scroll-pb-28 content-start gap-5 desktop:overflow-y-auto desktop:pr-1">
+          {preview && shown.includes(preview.person) && (
+            <div className="flex items-center justify-between gap-2 text-note desktop:hidden">
+              <span className="truncate text-dusk">Previewing {preview.person.name}</span>
+              <Button
+                size="text"
+                variant="outline"
+                className="shrink-0"
+                onClick={() => {
+                  const origin = previewOrigin.current;
+                  const panel = scroller.current;
+                  if (!origin || !panel) return;
+                  origin.trigger.focus({ preventScroll: true });
+                  panel.scrollTo({ top: panel.scrollHeight - origin.fromEnd, behavior: "instant" });
+                }}
+              >
+                Back to edits
+              </Button>
+            </div>
+          )}
           {people.length > 1 && (
             <ToggleGroup
               aria-label="Who is shown"
               value={[chosen]}
               onValueChange={(value) => {
                 const next = value[0] ?? TOGETHER;
+                onPreview(null);
                 setChosen(next);
                 setFocusFace(null);
                 if (next === TOGETHER ? savedFaces.size > 0 : savedFaces.has(next)) reveal();
@@ -908,7 +940,22 @@ function Sitting({
                 <FigureEditor
                   characterId={characterId}
                   person={person}
-                  {...(sitters[index]?.fit ? { portrait: sitters[index].spec } : {})}
+                  refit={refit}
+                  previewing={preview?.person === person}
+                  onPreview={
+                    available
+                      ? (patch, trigger) => {
+                          const panel = scroller.current;
+                          // The facts above the editor change height as the preview loads.
+                          previewOrigin.current =
+                            patch && trigger && panel
+                              ? { fromEnd: panel.scrollHeight - panel.scrollTop, trigger }
+                              : null;
+                          onPreview(patch ? { person, patch } : null);
+                          if (patch) reveal();
+                        }
+                      : undefined
+                  }
                   revision={profileRevision}
                   appearanceHash={serverHash}
                 />

@@ -458,11 +458,11 @@ export function createMalePelvis(
               : 0
         : pSpec.foreskin === "partial"
           ? state === "cold"
-            ? 0.72
+            ? mix(0.66, 0.76, pSpec.prepuceDetail)
             : state === "relaxed"
-              ? 0.44
+              ? mix(0.2, 0.6, pSpec.prepuceDetail)
               : state === "semi"
-                ? 0.08
+                ? 0.14 * pSpec.prepuceDetail
                 : 0
           : 0;
     const hasRetractedFolds =

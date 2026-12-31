@@ -306,7 +306,15 @@ describe("editing a figure", () => {
     const { edit, send, analyze, calls } = setup([person], [reading, reading]);
     const read = await analyze({ model: MODEL });
     // Made before the first reading arrived, an edit still lies on top of it.
-    const edited = await edit(person, { revision: 0, patch: { height: 178 } });
+    const edited = await edit(person, {
+      revision: 0,
+      patch: {
+        height: 178,
+        waistCm: 68,
+        hair: { curl: 0.39 },
+        intimate: { breastFirmness: 0.44, buttHipDip: 0.1, vulvaMinoraPeak: 0.36 },
+      },
+    });
     expect(edited.profile).toMatchObject({
       revision: 2,
       subjects: [{ seed: read.profile?.subjects[0]?.seed, spec: { height: 178 } }],
@@ -314,8 +322,24 @@ describe("editing a figure", () => {
     const stale = await send(person, { revision: 1, patch: { height: 160 } });
     expect(stale.status).toBe(409);
     expect(await stale.json()).toEqual({ error: "conflict", revision: 2 });
+    await edit(person, {
+      revision: 2,
+      patch: {
+        hair: { volume: 0.74 },
+        intimate: { breastShape: "teardrop", breastSpacing: -0.19 },
+      },
+    });
     const again = await analyze({ model: MODEL, force: true });
-    expect(again.profile?.subjects[0]?.spec.height).toBe(178);
+    expect(again.profile?.subjects[0]?.spec).toMatchObject({
+      height: 178,
+      girths: { waist: 68 },
+      hair: { curl: 0.39, volume: 0.74 },
+      intimate: {
+        breasts: { shape: "teardrop", firmness: 0.44, spacing: -0.19 },
+        butt: { hipDip: 0.1 },
+        vulva: { minoraPeak: 0.36 },
+      },
+    });
     const reset = await edit(person, {
       revision: again.profile?.revision,
       patch: {},

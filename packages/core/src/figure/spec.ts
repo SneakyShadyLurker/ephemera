@@ -10,7 +10,7 @@ import type { HairCondition, HairStyle } from "./hair.ts";
  */
 
 /** Bump for a new fit. Retain the source reading, seed, portrait and edits when rebuilding. */
-export const FIGURE_PROFILE_VERSION = 13;
+export const FIGURE_PROFILE_VERSION = 14;
 
 /** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
 export const FIGURE_APPEARANCE_FIELDS = [
@@ -38,6 +38,8 @@ export const FIGURE_RANGE = {
   /** Centimetres, where the card states them. */
   waist: [50, 170],
   hips: [70, 170],
+  /** Chest tape on a frame without a separate breast volume, in cm. */
+  chest: [65, 175],
   /** No anatomical maximum. Keep whole centimetres and mL individually representable. */
   bustGirth: [65, Number.MAX_SAFE_INTEGER],
   /** Centimetres around the ribcage just below the breast root. */
@@ -222,6 +224,18 @@ export function breastVolumeFor(
   return (
     mean * (share === undefined ? 1 + side * pair.asymmetry : 2 * (side === 1 ? share : 1 - share))
   );
+}
+
+/** Always report the same left and right volumes that the figure uses. */
+export function breastVolumeLabel(
+  mean: number,
+  pair: FigureIntimate["breasts"],
+  digits: number,
+): string {
+  const ml = (value: number) => `${Number(value.toFixed(digits))} mL`;
+  return pair.measuredLeftShare === undefined
+    ? `${ml(mean)} per side`
+    : `Left ${ml(breastVolumeFor(mean, pair, 1))} · right ${ml(breastVolumeFor(mean, pair, -1))}`;
 }
 
 export interface BreastProfile {
