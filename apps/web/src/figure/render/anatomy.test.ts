@@ -11,7 +11,16 @@ import { atOnce } from "../body/work.ts";
 import { Engine } from "../sim/engine.ts";
 import { PelvicFrame, pelvicAnchors } from "../sim/pelvic.ts";
 import { fakeRenderer, shippedModel, specOf } from "../testing.ts";
-import { createMalePelvis, SCROT_RINGS, SCROT_SEGS, SHAFT_RINGS, SHAFT_SEGS } from "./anatomy.ts";
+import {
+  createMalePelvis,
+  evalSpine,
+  measureFemalePelvis,
+  type PelvisRig,
+  SCROT_RINGS,
+  SCROT_SEGS,
+  SHAFT_RINGS,
+  SHAFT_SEGS,
+} from "./anatomy.ts";
 import { bodyBoundsBoxes, geometryBounds } from "./figure.ts";
 import {
   anchorOnSurface,
@@ -29,7 +38,7 @@ import { clampFloorRise, clearRayIntervals, Orbit, rayBoxExit, rayBoxInterval } 
 import { hairMeshes } from "./strands.ts";
 import { Studio } from "./studio.ts";
 import { buildMeshTopology, type MeshTopology, refineTopology } from "./surface.ts";
-import { createFemalePelvis, VULVA_GRID, vulvaBed } from "./vulva.ts";
+import { createFemalePelvis, VULVA_GRID, VULVA_UV_SCALE, vulvaBed } from "./vulva.ts";
 
 let model: BodyModel;
 let femaleSkin: Float32Array;
@@ -1526,32 +1535,49 @@ describe("high-poly intimate anatomy meshes", () => {
         createFemalePelvis(model, femaleSkin, spec, "relaxed", mat, vulvaBed(new THREE.Matrix4())),
       );
     }
+    const smallClitSpec = specOf({
+      gender: "female",
+      genitals: "small clitoris",
+      height: "168cm",
+      weight: "60kg",
+    });
     const smallClit = createFemalePelvis(
       model,
       femaleSkin,
-      specOf({ gender: "female", genitals: "small clitoris", height: "168cm", weight: "60kg" }),
+      smallClitSpec,
       "relaxed",
       mat,
       vulvaBed(new THREE.Matrix4()),
     );
     const contact = vulvaBed(new THREE.Matrix4());
+    const plumpButterflySpec = specOf({
+      gender: "female",
+      age: "45",
+      height: "160cm",
+      weight: "95kg",
+      build: "plump",
+      genitals: "butterfly labia, prominent clitoris",
+    });
     const plumpButterfly = createFemalePelvis(
       model,
       plumpFemaleSkin,
-      specOf({
-        gender: "female",
-        age: "45",
-        height: "160cm",
-        weight: "95kg",
-        build: "plump",
-        genitals: "butterfly labia, prominent clitoris",
-      }),
+      plumpButterflySpec,
       "relaxed",
       mat,
       contact,
     );
+    const landmarkSpecs = new Map<PelvisRig, { spec: FigureSpec; skin: Float32Array }>([
+      [smallClit, { spec: smallClitSpec, skin: femaleSkin }],
+      [plumpButterfly, { spec: plumpButterflySpec, skin: plumpFemaleSkin }],
+    ]);
 
     const { rows, stride, center, floor, crown, margin, sulcus, back } = VULVA_GRID;
+    // Capture relaxed rest coordinates per rig so we verify state-invariance (zero texture swimming).
+    const relaxedRest = new Map<PelvisRig, Float32Array>();
+    for (const rig of [...rigs.values(), smallClit, plumpButterfly]) {
+      rig.update("relaxed");
+      relaxedRest.set(rig, new Float32Array(rig.shown.geometry.getAttribute("rest").array));
+    }
     for (const st of ["cold", "semi", "aroused", "relaxed"] as const) {
       for (const rig of [...rigs.values(), smallClit, plumpButterfly]) {
         rig.update(st);
@@ -1560,6 +1586,13 @@ describe("high-poly intimate anatomy meshes", () => {
         expect(minTriangleArea(rig.shown.geometry)).toBeGreaterThan(1e-11);
         assertContinuousUVs(rig.shown.geometry);
         const geo = rig.shown.geometry;
+        // Material rest coordinates must remain bit-for-bit invariant across physiological states.
+        const restNow = geo.getAttribute("rest").array;
+        const restRef = relaxedRest.get(rig)!;
+        for (let idx = 0; idx < restRef.length; idx++) {
+          if (restNow[idx] !== restRef[idx])
+            throw new Error(`Rest coordinate shifted in state ${st} at float ${idx}`);
+        }
         // The entire shell is one strip sequence. This also catches crossings
         // between modules, which separate per-component checks would miss.
         assertNoStripIntersections(geo, 0, rows, stride - 1, true);
@@ -1595,12 +1628,54 @@ describe("high-poly intimate anatomy meshes", () => {
         expect(wall).toBeGreaterThan(0);
         expect(pos.getY(bottom) - pos.getY(bottom - crown)).toBeGreaterThan(0.055);
         const lip = bottom - Math.round(0.125 * (rows - 1)) * stride;
-        expect(geo.getAttribute("anat").getW(bottom)).toBeLessThan(0.02);
+        const anat = geo.getAttribute("anat");
+        const anat2 = geo.getAttribute("anat2");
+        expect(anat.getW(bottom)).toBeLessThan(0.02);
+        // The outer flank and anterior/posterior ends must join body skin cleanly (`join = 1`, `mucosal = 0`),
+        // while the interior lining must mark both the clitoral glans and vestibular mucosa.
+        expect(anat2.getW(center)).toBe(1);
+        expect(anat2.getW((rows - 1) * stride + center)).toBe(1);
+        expect(anat.getX(center)).toBe(0);
+        expect(anat.getX(bottom)).toBeGreaterThan(0.8);
+        let peakGlans = 0;
+        for (let r = 0; r < rows; r++) {
+          peakGlans = Math.max(peakGlans, anat.getZ(r * stride + center));
+        }
+        expect(peakGlans).toBeGreaterThan(0.6);
         const uv = geo.getAttribute("uv");
-        expect(uv.getY(bottom) - uv.getY(lip)).toBeGreaterThan(1.6);
+        // Verify glans (edge = 4.85) and frenulum (edge = 7.84) UV knots lock independently
+        // to the fitted spine, cap, and state-scaled clitoris size across size extremes.
+        const lm = landmarkSpecs.get(rig);
+        if (lm) {
+          const { spine, spineU, spineT, bodyScale } = measureFemalePelvis(model, lm.skin, lm.spec);
+          const vSpec = lm.spec.intimate.vulva;
+          const swelling = st === "aroused" ? 1 : st === "semi" ? 0.48 : 0;
+          const cold = st === "cold" ? 1 : 0;
+          const glansScale = vSpec.clitorisScale * (1 + 0.14 * swelling - 0.05 * cold);
+          const length = 0.875 + (vSpec.cleftLength - 1) * 0.52;
+          const cap = 0.284 + 0.055 * vSpec.hoodCoverage - 0.009 * swelling;
+          const [, capY, capZ] = evalSpine(spine, spineU, spineT, 0.569 + (cap - 0.5) * length);
+          const mm = bodyScale * 0.001;
+          let glansCross = -1;
+          let frenCross = -1;
+          for (let r = 0; r < rows; r++) {
+            const [, sy, sz] = evalSpine(spine, spineU, spineT, r / (rows - 1));
+            const edge = (capZ - sz + 0.42 * (capY - sy)) / (mm * glansScale);
+            if (glansCross < 0 && edge >= 4.85) glansCross = r;
+            if (frenCross < 0 && edge >= 7.84) frenCross = r;
+          }
+          expect(glansCross).toBeGreaterThan(0);
+          expect(frenCross).toBeGreaterThan(glansCross);
+          expect(uv.getY(glansCross * stride + center) / VULVA_UV_SCALE).toBeCloseTo(0.195, 4);
+          expect(uv.getY(frenCross * stride + center) / VULVA_UV_SCALE).toBeCloseTo(0.27, 4);
+        }
+        const innerSpan = uv.getY(bottom) - uv.getY(lip);
+        const marginSpan = uv.getY(bottom - margin) - uv.getY(lip - margin);
+        expect(innerSpan).toBeGreaterThan(0.85);
         // The recess has its own UV chart. Its depth must not compress
         // the adjacent free edge or open a crack at either root.
-        expect(uv.getY(bottom - margin) - uv.getY(lip - margin)).toBeLessThan(0.7);
+        expect(marginSpan).toBeLessThan(0.7);
+        expect(innerSpan / marginSpan).toBeGreaterThan(1.5);
         const face = geo.index!.array;
         const normal = geo.getAttribute("normal");
         let shear = 0;
@@ -1615,6 +1690,7 @@ describe("high-poly intimate anatomy meshes", () => {
             shear = Math.max(shear, Math.abs(a - b), Math.abs(c - d));
             maxVStep = Math.max(maxVStep, Math.abs(a - d), Math.abs(b - c));
             if (Math.abs(k - center) !== floor) continue;
+            const isLeftSplit = k === center - floor;
             for (const [left, right] of [
               [face[i - 5]!, face[i]!],
               [face[i - 4]!, face[i + 5]!],
@@ -1625,6 +1701,25 @@ describe("high-poly intimate anatomy meshes", () => {
                   normal.array[3 * left + axis] !== normal.array[3 * right + axis]
                 )
                   throw new Error(`Split root at row ${r}, column ${k}`);
+              }
+              // Verify the actual indexed split vertices (including duplicated exterior roots)
+              // stay strictly on their own chart sides across the 0.34..0.36 / 0.64..0.66 gutters
+              // and carry identical anat/anat2 masks for seamless shader reconciliation.
+              const uLeft = uv.getX(left) / VULVA_UV_SCALE;
+              const uRight = uv.getX(right) / VULVA_UV_SCALE;
+              if (isLeftSplit) {
+                if (Math.abs(uLeft - 0.34) > 1e-4 || Math.abs(uRight - 0.36) > 1e-4)
+                  throw new Error(`Left split gutter mismatch at row ${r}: ${uLeft} vs ${uRight}`);
+              } else {
+                if (Math.abs(uLeft - 0.64) > 1e-4 || Math.abs(uRight - 0.66) > 1e-4)
+                  throw new Error(`Right split gutter mismatch at row ${r}: ${uLeft} vs ${uRight}`);
+              }
+              for (let ch = 0; ch < 4; ch++) {
+                if (
+                  anat.array[4 * left + ch] !== anat.array[4 * right + ch] ||
+                  anat2.array[4 * left + ch] !== anat2.array[4 * right + ch]
+                )
+                  throw new Error(`Split root mask mismatch at row ${r}, column ${k}`);
               }
             }
           }

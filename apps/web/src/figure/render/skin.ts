@@ -12,6 +12,7 @@ import irisUrl from "../assets/iris.avif";
 import poresUrl from "../assets/pores.avif";
 import socksUrl from "../assets/socks.avif";
 import tintUrl from "../assets/tint.avif";
+import vulvaUrl from "../assets/vulva.avif";
 import { CHEEK } from "../body/beard.ts";
 import { brow as browCurve } from "../body/brows.ts";
 import { HAIRLINE, HAIRLINE_STEP, partAt, WHORL } from "../body/scalp.ts";
@@ -32,6 +33,7 @@ import {
   type Relief,
 } from "./surface.ts";
 import type { AttachedKind, AttachedSite, Site } from "./visible.ts";
+import { VULVA_UV_SCALE } from "./vulva.ts";
 
 const {
   abs,
@@ -117,6 +119,8 @@ export interface Scans {
   /** 2-panel 4K atlas: left [0..0.5] areola normal+cavity, right [0.5..1] melanin/vascular/pucker. */
   areola: THREE.Texture;
   intimate: THREE.Texture;
+  /** 2-panel 4K canonical vulva atlas: left [0..0.5] micro-relief+cavity, right [0.5..1] melanin/vascular/moisture. */
+  vulva: THREE.Texture;
   iris: THREE.Texture;
 }
 
@@ -220,6 +224,7 @@ const SCANS: Record<keyof Scans, readonly [url: string, wrap: Wrap]> = {
   body: [bodyUrl, { ...tiled, anisotropy: 2 }],
   areola: [areolaUrl, { ...single, anisotropy: 8 }],
   intimate: [intimateUrl, tiled],
+  vulva: [vulvaUrl, { ...single, anisotropy: 8 }],
   iris: [irisUrl, single],
 };
 
@@ -686,6 +691,29 @@ function areolaPanels(map: THREE.Texture, point: N, across: N, down: N) {
       .grad(dx, dy)
       .xyz.toVar();
   return { normal: panel(0.004), tint: panel(0.504) };
+}
+
+/** Canonical 2-panel 4K vulva atlas lookup matching `complexion.py`'s exact half-panel layout
+ * (`[0, 0.5]` relief/cavity, `[0.5, 1]` melanin/vascular/moisture), with split-distance-aware
+ * gradient clamping so neither the `0.35`/`0.65` chart gutters nor the `0.5` panel seam can bleed. */
+function vulvaPanels(map: THREE.Texture, point: N, across: N, down: N) {
+  const uv = point.clamp(0.005, 0.995).toVar();
+  const splitDist = min(abs(uv.x.sub(0.35)), abs(uv.x.sub(0.65))).toVar();
+  const borderDist = min(min(splitDist, min(uv.x, uv.x.oneMinus())), min(uv.y, uv.y.oneMinus()));
+  // Keep full texel footprint (including 8x anisotropy & trilinear mips) strictly inside each chart.
+  const maxGrad = min(borderDist.mul(0.18), float(0.006)).max(0.0005).toVar();
+  const gradient = (d: N) =>
+    d
+      .mul(maxGrad.div(d.length().max(maxGrad)))
+      .mul(vec2(0.5, 1))
+      .toVar();
+  const dx = gradient(across);
+  const dy = gradient(down);
+  const panel = (offset: number) =>
+    texture(map, vec2(uv.x.mul(0.5).add(offset), uv.y))
+      .grad(dx, dy)
+      .xyz.toVar();
+  return { normal: panel(0), phys: panel(0.5), splitDist };
 }
 
 /** Gain for the normal map at both sides of the collar. */
@@ -1858,10 +1886,14 @@ export function attachedSkinMaterial(
       uvAcross,
       uvDown,
     } = site;
+    const isPelvis = kind === "pelvis";
+    const isFemaleVulva = isPelvis && look.vulvaBed !== undefined;
+    const isNipple = kind === "nipple";
+
     const r = rest.xyz;
     const rs = personal(r, look).toVar();
-    const { skinBase } = laying(site.flat, { rest, across, down }, false);
-    const { micro, bodyCavity, reflectance } = skinBase(scans, rs);
+    const { skinBase } = laying(site.flat, { rest, across, down }, isFemaleVulva);
+    const { micro, bodyCavity, reflectance, marks } = skinBase(scans, rs);
     const cavity = bodyCavity.clamp(0.12, 0.92).toVar();
     // Preserve the lining's depth attenuation below the albedo ramp.
     const floor = kind === "pelvis" ? mix(0.05, 0.005, look.femalePelvis) : 0.05;
@@ -1872,19 +1904,23 @@ export function attachedSkinMaterial(
     const patch = attachMottle.y;
     const flake = attachMottle.z;
 
-    const isPelvis = kind === "pelvis";
-    const isNipple = kind === "nipple";
-
     // Branch-specific anatomical signals (compiled statically per material kind).
     let melanin: N;
     let blood: N;
+    let effUndertone: N = look.undertone;
     let extraCavity: N = float(0);
     let extraBump: N = vec3(0);
+    let bodyMicroScale: N = float(1);
     let veinTint: N = float(0);
     let mucosa: N = float(0);
     let arousalFlush: N = float(0);
     let glansLike: N = float(0);
     let rugaeAmt: N = float(0);
+    let matteCrepe: N = float(0);
+    let moistFilm: N = float(0);
+    let moistBreakup: N = float(0.5);
+    let vulvaDry: N = float(0);
+    let coldTint: N = float(0);
     let darkMul: N = float(0);
     let nail: N = float(0);
     let nipPapF: N = float(0);
@@ -1986,25 +2022,194 @@ export function attachedSkinMaterial(
       mucosa = papF.mul(float(0.08).add(look.arousal.mul(0.28)).add(look.cold.mul(0.04)));
       glansLike = papF.mul(float(0.12).add(erect.mul(0.14)));
       rugaeAmt = mix(float(0.65), float(0.32), papF).mul(float(1).sub(look.arousal.mul(0.45)));
+    } else if (isFemaleVulva) {
+      // Dedicated 4K 2-panel canonical vulva atlas (`vulva.avif`) with skin-tone-calibrated
+      // outer keratinized skin, wavy organic Hart's line, non-keratinized rose/berry mucosa,
+      // smooth pearlescent clitoral glans, dappled wetness, and seamless body-skin join.
+      const mucosalRaw = anat.x;
+      const marginPig = anat.y;
+      const glansZone = anat.z;
+      const crepeZone = anat2.x;
+      const wetBase = anat2.y;
+      const engorge = anat2.z;
+      const join = anat2.w;
+      const local = join.oneMinus().toVar();
+
+      const invScale = 1 / VULVA_UV_SCALE;
+      const {
+        normal: rawNorm,
+        phys: rawPhys,
+        splitDist,
+      } = vulvaPanels(scans.vulva, uv.mul(invScale), uvAcross.mul(invScale), uvDown.mul(invScale));
+
+      // Reconcile chart edges at the +/-FLOOR UV split (u = 0.34/0.36 and 0.64/0.66, splitDist = 0.01)
+      // so duplicated exterior and lining vertices at the exact same 3D point evaluate identical
+      // neutral relief and shared physiological values with zero seam discontinuity.
+      const rootSeam = smoothstep(0.0105, 0.026, splitDist).toVar();
+      const sharedRootPhys = mix(vec3(0.5, 0.25, 0.1), vec3(0.28, 0.68, 0.68), mucosalRaw);
+      const vNorm = mix(vec3(0.5), rawNorm, rootSeam).toVar();
+      const vPhys = mix(sharedRootPhys, rawPhys, rootSeam).toVar();
+
+      // Organic wavy Hart's line (mucocutaneous junction) modulated by the 4K melanin field.
+      const mucosal = smoothstep(
+        0.16,
+        0.84,
+        mucosalRaw.add(
+          vPhys.x.sub(0.5).mul(0.32).mul(mucosalRaw.mul(mucosalRaw.oneMinus()).mul(4)),
+        ),
+      )
+        .clamp(0, 1)
+        .toVar();
+      mucosa = mucosal;
+      glansLike = glansZone;
+      arousalFlush = engorge;
+      rugaeAmt = crepeZone.mul(float(1).sub(engorge.mul(0.45))).mul(local);
+      // Soft velvety thin outer labial skin stays matte-satin (eliminates chalky specular ribbons on crests).
+      matteCrepe = crepeZone.mul(mucosal.oneMinus()).mul(local).toVar();
+
+      // Match body skin `dry` term at `join = 1` (fading out smoothly inside hydrated mucosa).
+      vulvaDry = patch
+        .mul(0.42)
+        .add(flake.mul(0.18))
+        .add(0.42)
+        .clamp(0, 1)
+        .mul(0.27)
+        .mul(mix(0.27, 1, look.age))
+        .mul(mucosal.oneMinus())
+        .toVar();
+
+      // Exact UV-derived tangent frame preserving orientation, handedness, and flipY green sign.
+      const tanU = normalize(tang.xyz.sub(n0.mul(dot(tang.xyz, n0))).add(vec3(1e-6, 0, 0)));
+      const hand = tang.w.greaterThanEqual(0).select(float(1), float(-1));
+      const tanV = normalize(
+        cross(n0, tanU)
+          .mul(hand)
+          .add(vec3(0, 1e-6, 0)),
+      );
+
+      // Region-specific micro-relief strength:
+      // - Outer join: 100% body detail.avif, 0% vulva map (invisible seam)
+      // - Labia minora & hood: tactile 4K velvety dermal crepe (tighter in Cold, tauter in Aroused)
+      // - Vestibule & canal rugae: silky mucosal striations + rich transverse rugae
+      // - Clitoral glans: ultra-smooth taut pearlescent dome
+      const reliefGain = mix(
+        float(0.46),
+        float(1.42).add(look.cold.mul(0.28)).sub(engorge.mul(0.22)),
+        crepeZone,
+      )
+        .mul(mix(float(1), float(0.88), mucosal))
+        .mul(mix(float(1), float(0.18), glansZone))
+        .mul(local)
+        .toVar();
+      extraBump = tanU
+        .mul(vNorm.x.sub(0.5).mul(2))
+        .add(tanV.mul(float(0.5).sub(vNorm.y).mul(2)))
+        .mul(reliefGain);
+      extraCavity = vNorm.z
+        .sub(0.5)
+        .mul(mix(float(0.32), float(0.88), crepeZone).add(mucosal.mul(0.42)))
+        .mul(glansZone.mul(0.75).oneMinus())
+        .mul(local);
+
+      // Fade body skin pore grain (detail.avif) off smooth mucosa & clitoral glans while keeping 1.0 at join.
+      bodyMicroScale = mix(
+        float(1),
+        mix(float(0.86), float(0.22), crepeZone)
+          .mul(mix(float(1), float(0.14), mucosal))
+          .mul(mix(float(1), float(0.06), glansZone)),
+        local,
+      ).toVar();
+
+      // Multi-skin-tone biologically calibrated keratinized vs non-keratinized melanin model.
+      const baseMel = baseMelanin(look.tone).mul(slow.mul(0.06).add(patch.mul(0.035)).add(1));
+      const regionalGain = pelvicMelBase(look);
+      const labialGain = mix(float(0.3), float(0.74), look.tone)
+        .add(look.pelvisPigment.mul(mix(float(0.24), float(0.4), look.tone)))
+        .max(0.08);
+      // Organic high-res mottled pigment variation on labia/hood/majora (strictly 1.0 at join).
+      const mottlePig = mix(float(1), vPhys.x.mul(0.72).add(0.64), local);
+      const outerMel = baseMel.add(
+        marginPig.mul(mix(labialGain, regionalGain, join)).mul(mottlePig),
+      );
+
+      // Non-keratinized mucosa inside Hart's line has significantly lower melanin across ALL
+      // Fitzpatrick I-VI skin tones while keeping glans harmoniously warm on deep skin.
+      const glansMelDrop = glansZone.mul(mix(float(0.06), float(0), look.tone));
+      const mucosaMel = float(0.11)
+        .add(look.tone.pow(1.22).mul(1.44))
+        .add(look.pelvisPigment.mul(0.14))
+        .mul(slow.mul(0.05).add(patch.mul(0.04)).add(1))
+        .mul(vPhys.x.mul(0.24).add(0.88))
+        .mul(glansMelDrop.oneMinus())
+        .mul(engorge.mul(0.06).oneMinus())
+        .max(0.06);
+      melanin = mix(outerMel, mucosaMel, mucosal).max(0.03).toVar();
+
+      // Carotenoid skin undertone fades softly across Hart's line while preserving warm living rose/berry.
+      effUndertone = look.undertone.mul(mucosal.mul(0.5).oneMinus());
+
+      // Rich microvascular haemoglobin + fine dermal capillaries + live physiological state response.
+      // Matches body `marks.z * 0.26` capillaries at `join = 1` for a 100% invisible mons seam.
+      const bodyCaps = marks.z.mul(0.26).mul(mucosal.oneMinus());
+      const vascMap = vPhys.y.mul(local);
+      const outerMajoraBlood = marginPig.mul(mix(float(0.16), float(0.07), look.tone));
+      const labialBlood = crepeZone
+        .mul(mix(float(0.36), float(0.2), look.tone))
+        .mul(vascMap.mul(0.55).add(0.75));
+      const mucosalBlood = mucosal.mul(
+        mix(float(0.64), float(0.46), look.tone).add(
+          vascMap.mul(mix(float(0.32), float(0.2), look.tone)),
+        ),
+      );
+      const glansBlood = glansZone.mul(mix(float(0.16), float(0.1), look.tone));
+      const arousalBlood = engorge
+        .mul(mucosal.mul(0.38).add(glansZone.mul(0.24)).add(crepeZone.mul(0.2)))
+        .mul(mix(float(1), float(0.68), look.tone));
+      const coldVasoconstrict = look.cold.mul(local).mul(mix(float(0.09), float(0.05), look.tone));
+      blood = float(0.39)
+        .add(slow.mul(0.09))
+        .add(patch.mul(0.07))
+        .add(flake.mul(0.05))
+        .add(bodyCaps)
+        .add(outerMajoraBlood)
+        .add(labialBlood)
+        .add(mucosalBlood)
+        .add(glansBlood)
+        .add(arousalBlood)
+        .sub(coldVasoconstrict)
+        .max(0.04)
+        .toVar();
+
+      // Subtle cool tone shift in Cold state on exposed outer labia (distinct from Relaxed & Aroused).
+      coldTint = look.cold
+        .mul(local)
+        .mul(mucosal.mul(0.6).oneMinus())
+        .mul(mix(float(0.22), float(0.1), look.tone));
+
+      // Organic micro-broken moisture film for glistening hydrated mucosa without CG plastic chrome.
+      moistBreakup = vPhys.z.toVar();
+      moistFilm = wetBase
+        .mul(vPhys.z.mul(0.7).add(0.48))
+        .mul(engorge.mul(0.62).add(0.56))
+        .mul(local)
+        .clamp(0, 1.1)
+        .toVar();
+
+      darkMul = marginPig.mul(0.24).mul(local).add(mucosal.mul(0.12));
     } else if (isPelvis) {
-      // High-poly sculpted male & female external pelvic anatomy sampling seamless intimate.avif with analytic gradients.
+      // High-poly sculpted male external pelvic anatomy sampling seamless intimate.avif with analytic gradients.
       glansLike = anat.x;
       const pig = anat.y;
       rugaeAmt = anat.z;
       veinTint = anat2.x;
       mucosa = anat2.y;
       arousalFlush = anat2.z;
-      // The fourth channel marks the return to body skin on the female
-      // shell. The male mesh uses it for the existing scar line.
-      const join = look.vulvaBed ? anat2.w : float(0);
-      const local = join.oneMinus();
-      const scarLine = look.vulvaBed ? float(0) : anat2.w;
+      const scarLine = anat2.w;
 
       const intTex = texture(scans.intimate, uv).grad(uvAcross, uvDown).toVar();
       extraCavity = intTex.z
         .sub(0.5)
-        .mul(mix(float(0.55), float(0.14), mucosa).add(rugaeAmt.mul(0.45)))
-        .mul(local);
+        .mul(mix(float(0.55), float(0.14), mucosa).add(rugaeAmt.mul(0.45)));
 
       // Exact UV-derived tangent frame preserving tube orientation, handedness, and flipY green sign (+dH/dv = 1 - 2G).
       const tanU = normalize(tang.xyz.sub(n0.mul(dot(tang.xyz, n0))).add(vec3(1e-6, 0, 0)));
@@ -2017,8 +2222,7 @@ export function attachedSkinMaterial(
       extraBump = tanU
         .mul(intTex.x.sub(0.5).mul(2))
         .add(tanV.mul(float(0.5).sub(intTex.y).mul(2)))
-        .mul(float(0.52).add(rugaeAmt.mul(0.92)).mul(mucosa.mul(0.68).oneMinus()))
-        .mul(local);
+        .mul(float(0.52).add(rugaeAmt.mul(0.92)).mul(mucosa.mul(0.68).oneMinus()));
 
       // Phenotype-calibrated melanin & vascular mucosa model across all skin tones.
       const pigGain = mix(float(0.22), float(0.72), look.tone)
@@ -2029,7 +2233,7 @@ export function attachedSkinMaterial(
         .mul(2.75)
         .add(0.11)
         .mul(slow.mul(0.06).add(patch.mul(0.035)).add(1))
-        .add(pig.mul(mix(pigGain, pelvicMelBase(look), join)))
+        .add(pig.mul(pigGain))
         .add(glansLike.mul(mix(float(-0.14), float(0.12), look.tone)))
         .add(scarLine.mul(mix(float(-0.08), float(0.14), look.tone)))
         .max(0.03)
@@ -2039,18 +2243,18 @@ export function attachedSkinMaterial(
         .add(slow.mul(0.09))
         .add(patch.mul(0.07))
         .add(flake.mul(0.05))
-        .add(local.mul(0.08))
+        .add(0.08)
         .add(glansLike.mul(mix(float(0.58), float(0.24), look.tone)))
         .add(
           arousalFlush
             .mul(glansLike.mul(0.65).add(0.35))
             .mul(mix(float(0.42), float(0.18), look.tone)),
         )
-        .add(pig.mul(mix(float(0.16), mix(float(0.06), float(0.07), join), look.tone)))
+        .add(pig.mul(mix(float(0.16), float(0.06), look.tone)))
         .max(0.04)
         .toVar();
 
-      darkMul = pig.mul(0.28).mul(local).add(glansLike.mul(0.18));
+      darkMul = pig.mul(0.28).add(glansLike.mul(0.18));
     } else {
       // High-poly bare 5-toe feet & toenails.
       const sole = smoothstep(-0.2, -0.75, n0.y);
@@ -2071,23 +2275,34 @@ export function attachedSkinMaterial(
 
     const finish = skinFinish(look, cavity, float(1), slow, flake);
     settled.ambient.assign(finish.visibility(openness));
-    const human = skinColour(melanin.add(finish.melanin), blood.add(finish.blood), look.undertone);
+    const human = skinColour(melanin.add(finish.melanin), blood.add(finish.blood), effUndertone);
     const grey = human.dot(vec3(0.3, 0.55, 0.15));
     const nonHuman = look.tint.mul(grey.mul(1.9)).mul(darkMul.oneMinus().clamp(0.45, 1));
+    const cavityDark = isFemaleVulva ? vec3(0.042, 0.008, 0.011) : vec3(0.025, 0.007, 0.006);
     const bare = mix(human, nonHuman, look.tinted)
-      .mul(mix(vec3(0.025, 0.007, 0.006), vec3(1), smoothstep(0.02, 0.36, openness)))
+      .mul(mix(cavityDark, vec3(1), smoothstep(0.02, 0.36, openness)))
       .mul(
         mix(
           vec3(1),
           reflectance,
-          isNipple ? mix(float(BODY_PIGMENT), float(0.55), nipPapF) : BODY_PIGMENT,
+          isNipple
+            ? mix(float(BODY_PIGMENT), float(0.55), nipPapF)
+            : isFemaleVulva
+              ? mix(float(BODY_PIGMENT), float(0.35), mucosa)
+              : BODY_PIGMENT,
         ),
       )
       .mul(
         mix(vec3(1), vec3(0.68, 0.78, 0.95), veinTint.mul(mix(float(0.48), float(0.2), look.tone))),
       )
-      .mul(mix(vec3(1), vec3(0.95, 0.96, 1.03), nipColdTint))
-      .mul(finish.contrast.add(extraCavity).add(1).max(0.05));
+      .mul(mix(vec3(1), vec3(0.95, 0.96, 1.03), isFemaleVulva ? coldTint : nipColdTint))
+      .mul(
+        finish.contrast
+          .mul(isFemaleVulva ? bodyMicroScale : float(1))
+          .add(extraCavity)
+          .add(1)
+          .max(0.05),
+      );
 
     // Toenails & cuticle folds (kind === "foot").
     colour = bare;
@@ -2114,7 +2329,7 @@ export function attachedSkinMaterial(
 
     const bump = site
       .poseSlope(micro)
-      .mul(mix(float(1), float(0.35), max(glansLike, mucosa)))
+      .mul(isFemaleVulva ? bodyMicroScale : mix(float(1), float(0.35), max(glansLike, mucosa)))
       .mul(isNipple ? mix(float(0.55), float(0.38), nipPapF) : float(1))
       .mul(look.age.mul(0.22).add(0.95))
       .add(extraBump)
@@ -2122,35 +2337,76 @@ export function attachedSkinMaterial(
       .mul(nail.mul(0.92).oneMinus());
     const normal = transformNormalToView(normalize(n0.sub(bump.sub(n0.mul(dot(n0, bump))))));
 
-    const skinRough = finish.roughness
-      .sub(mucosa.mul(float(0.16).add(arousalFlush.mul(0.09))))
-      .sub(glansLike.mul(0.06))
-      .add(rugaeAmt.mul(0.055))
-      .toVar();
+    const skinRough = (
+      isFemaleVulva
+        ? finish.roughness
+            .add(vulvaDry.mul(0.094))
+            .add(rugaeAmt.mul(0.055))
+            .add(matteCrepe.mul(0.11))
+            .sub(moistFilm.mul(0.14))
+            .sub(glansLike.mul(0.06))
+        : finish.roughness
+            .sub(mucosa.mul(float(0.16).add(arousalFlush.mul(0.09))))
+            .sub(glansLike.mul(0.06))
+            .add(rugaeAmt.mul(0.055))
+    ).toVar();
     const filtered = filterFinish(site, skinRough);
-    const roughness = filtered.skin.mul(mix(1, 0.36, nail)).clamp(0.18, 0.98);
+    const roughness = filtered.skin
+      .mul(mix(1, 0.36, nail))
+      .clamp(isFemaleVulva ? 0.22 : 0.18, 0.98);
 
     settled.normal.assign(normal);
     settled.roughness.assign(roughness);
     settled.specular.assign(
       smoothstep(0.05, 0.5, openness).mul(
-        skinSpecular(look).add(mucosa.mul(arousalFlush).mul(0.14)),
+        isFemaleVulva
+          ? skinSpecular(look)
+              .mul(matteCrepe.mul(0.28).oneMinus())
+              .add(moistFilm.mul(arousalFlush).mul(0.06))
+          : skinSpecular(look).add(mucosa.mul(arousalFlush).mul(0.14)),
       ),
     );
-    // Natural satin gloss on glans & aroused papillae (preserving realistic specular contrast across deep skin tones).
-    const wetness = mucosa.mul(
-      isNipple
-        ? float(0.12).add(arousalFlush.mul(0.38))
-        : float(0.1).add(arousalFlush.mul(smoothstep(0.35, 0.95, mucosa)).mul(0.34)),
-    );
+    // Natural satin gloss on glans, hydrated mucosa & aroused papillae (soft velvety matte on outer labia minora).
+    const wetness = isFemaleVulva
+      ? moistFilm
+          .mul(float(0.11).add(arousalFlush.mul(0.28)))
+          .add(glansLike.mul(float(0.05).add(arousalFlush.mul(0.12))))
+      : mucosa.mul(
+          isNipple
+            ? float(0.12).add(arousalFlush.mul(0.38))
+            : float(0.1).add(arousalFlush.mul(smoothstep(0.35, 0.95, mucosa)).mul(0.34)),
+        );
     const coatToneAtten = isNipple
       ? mix(look.tone.mul(0.35).oneMinus(), float(0.92), mix(float(0.58), float(0.9), nipPapF))
-      : mix(look.tone.mul(0.35).oneMinus(), float(0.85), mucosa.mul(0.7));
-    const skinCoat = finish.coat.add(wetness).max(0).mul(coatToneAtten);
+      : isFemaleVulva
+        ? mix(
+            look.tone.mul(0.35).oneMinus(),
+            float(0.68).sub(look.tone.mul(0.18)),
+            moistFilm.clamp(0, 1),
+          )
+        : mix(look.tone.mul(0.35).oneMinus(), float(0.85), mucosa.mul(0.7));
+    const skinCoat = (
+      isFemaleVulva
+        ? finish.coat.mul(matteCrepe.mul(0.68).oneMinus()).add(wetness)
+        : finish.coat.add(wetness)
+    )
+      .max(0)
+      .mul(isFemaleVulva ? vulvaDry.mul(0.46).oneMinus() : float(1))
+      .mul(coatToneAtten);
     settled.coat.assign(smoothstep(0.1, 0.5, openness).mul(mix(skinCoat, float(0.55), nail)));
     settled.coatRoughness.assign(
       mix(
-        mix(filtered.film, float(0.18), mucosa.mul(float(0.4).add(arousalFlush.mul(0.5)))),
+        isFemaleVulva
+          ? mix(
+              filtered.film,
+              mix(
+                float(0.29),
+                float(0.15),
+                moistBreakup.mul(float(0.4).add(arousalFlush.mul(0.6))),
+              ),
+              moistFilm.clamp(0, 1),
+            )
+          : mix(filtered.film, float(0.18), mucosa.mul(float(0.4).add(arousalFlush.mul(0.5)))),
         float(0.14),
         nail,
       ),
@@ -2159,11 +2415,31 @@ export function attachedSkinMaterial(
       vec3(0.045)
         .mul(look.tone.mul(0.35).oneMinus())
         .mul(nail.oneMinus())
-        .mul(mucosa.mul(0.75).oneMinus())
+        .mul(
+          (isFemaleVulva ? max(moistFilm.clamp(0, 1), matteCrepe.mul(0.7)) : mucosa)
+            .mul(0.75)
+            .oneMinus(),
+        )
         .mul(smoothstep(0.08, 0.45, openness)),
     );
     settled.sheenRoughness.assign(float(0.64));
-    settled.spread.assign(nail.mul(0.75).oneMinus());
+    // Thin, blood-rich labial folds and vascular mucosa have a shorter optical scatter mean-free-path
+    // (~1.8-2.6 mm) than broad torso skin (8.5 mm); keeping spread proportional prevents red light
+    // from draining off narrow sunlit labia minora ridges into cyan-white edges with orange halos.
+    const vulvaSpread = isFemaleVulva
+      ? mix(
+          float(0.22),
+          mix(
+            float(0.68),
+            float(0.2),
+            max(matteCrepe, max(mucosa.mul(0.85), glansLike)).clamp(0, 1),
+          ),
+          smoothstep(0.05, 0.45, openness),
+        )
+          .mul(anat2.w.oneMinus())
+          .add(anat2.w)
+      : float(1);
+    settled.spread.assign(isFemaleVulva ? vulvaSpread.clamp(0.18, 1) : nail.mul(0.75).oneMinus());
     settled.cavity.assign(openness.mul(sqrt(openness)));
     return colour;
   });
