@@ -1138,10 +1138,14 @@ export function createMalePelvis(
 interface FemaleAnchor {
   /** Distinct limit points from the anterior commissure (or lower mons) to the perineum. */
   spine: readonly Vec[];
+  /** Matching canonical template spine waypoints for seamless rest-space alignment at the body join. */
+  templateSpine: readonly Vec[];
   /** Normalized cumulative arc-length parameter for each spine vertex in [0, 1]. */
   spineU: readonly number[];
   /** Smooth unit tangents at each spine landmark for C1 Hermite evaluation. */
   spineT: readonly Vec[];
+  /** Smooth unit tangents along the canonical template spine. */
+  templateSpineT: readonly Vec[];
   midX: number;
   thighHalf: number;
   clearance: readonly [number, number];
@@ -1201,11 +1205,15 @@ export function measureFemalePelvis(
   const midX = raw.reduce((s, p) => s + p[0], 0) / raw.length;
   // Deduplicate consecutive identical control vertices so no spine segment ever collapses to zero length.
   const spine: Vec[] = [];
-  for (const p of raw) {
+  const templateSpine: Vec[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const p = raw[i]!;
     const pt: Vec = [midX, p[1], p[2]];
     const prev = spine[spine.length - 1];
     if (!prev || Math.hypot(pt[1] - prev[1], pt[2] - prev[2]) > 1e-4) {
       spine.push(pt);
+      const wp = waypoints[i]!;
+      templateSpine.push([0, wp[1], wp[2]]);
     }
   }
   const cum: number[] = [0];
@@ -1221,6 +1229,11 @@ export function measureFemalePelvis(
     const b = spine[Math.min(spine.length - 1, k + 1)]!;
     return unit([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
   });
+  const templateSpineT: Vec[] = templateSpine.map((_, k) => {
+    const a = templateSpine[Math.max(0, k - 1)]!;
+    const b = templateSpine[Math.min(templateSpine.length - 1, k + 1)]!;
+    return unit([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
+  });
 
   const topY = spine[0]![1];
   const lowY = Math.min(...spine.map((p) => p[1]));
@@ -1231,8 +1244,10 @@ export function measureFemalePelvis(
   const next = random(spec.seed ^ 0x91e4c2a1);
   return {
     spine,
+    templateSpine,
     spineU,
     spineT,
+    templateSpineT,
     midX,
     thighHalf: Math.min(...clearance),
     clearance,
@@ -1285,7 +1300,11 @@ export function pelvicLayout(rings: number, segments: number, center: number, fl
 }
 
 /** Separate GPU resources per figure, sharing live positions with its caster. */
-export function pelvicShell(layout: ReturnType<typeof pelvicLayout>, clay: boolean) {
+export function pelvicShell(
+  layout: ReturnType<typeof pelvicLayout>,
+  clay: boolean,
+  splitU?: readonly [left: number, right: number],
+) {
   const { tube, groups, seams, ring, faces, shadowFaces, splits, count } = layout;
   const { rings, segs: segments } = tube;
   const points = new Float32Array(count * 3);
@@ -1353,7 +1372,8 @@ export function pelvicShell(layout: ReturnType<typeof pelvicLayout>, clay: boole
         maps.rest.copyAt(copy, maps.rest, source);
         maps.anat.copyAt(copy, maps.anat, source);
         maps.anat2.copyAt(copy, maps.anat2, source);
-        maps.uv.setXY(copy, maps.uv.getX(source), maps.uv.getY(exterior));
+        const copyU = splitU ? (exterior < source ? splitU[0] : splitU[1]) : maps.uv.getX(source);
+        maps.uv.setXY(copy, copyU, maps.uv.getY(exterior));
       }
     }
     position.needsUpdate = true;

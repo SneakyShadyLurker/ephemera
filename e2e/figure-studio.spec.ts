@@ -379,7 +379,7 @@ test("no large shader is left for a frame to compile", async ({ page, request })
       early: scans.filter((s) => s.startTime < (model?.responseEnd ?? Infinity)).length,
     };
   });
-  expect(early).toEqual({ scans: 11, early: 0 });
+  expect(early).toEqual({ scans: 12, early: 0 });
 
   // The tab keeps the calculated body, and the next studio still has every shader to make.
   await page.getByRole("link", { name: "Settings", exact: true }).click();

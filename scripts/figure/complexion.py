@@ -615,6 +615,429 @@ def areola():
     return red, green, blue
 
 
+def vulva():
+    """High-resolution 2-panel (4096 x 2048) linear canonical female vulvar micro-anatomy atlas.
+
+    Uses three disjoint UV charts separated by edge-padded gutters so mipmaps never bleed across
+    the lining split at the vestibular roots:
+      - Left exterior chart  u in [0.02, 0.34]  (outer flank -> majora -> sulcus -> minora -> medial root)
+      - Center lining chart  u in [0.36, 0.64]  (hood underside -> glans -> frenulum -> meatus -> canal rugae -> fourchette)
+      - Right exterior chart u in [0.66, 0.98]  (independent asymmetric right labia & majora)
+
+    Left panel (2048 x 2048): tangent-space micro-relief (R=+dH/du, G=-dH/dv, B=micro-cavity).
+    Right panel (2048 x 2048): skin-tone-agnostic physiological melanin/Hart's line mottling (R),
+    microvascular haemoglobin & fine capillary network (G), and organic dappled mucosal moisture (B).
+    """
+    rng = np.random.default_rng(79317)
+    size = 2048
+    # Nominal panel span = 116 mm (~57 micrometres/texel).
+    width = 116.0
+    step = width / size
+
+    # flipY=true upload places row 0 at V=1 (posterior perineum) and row size-1 at V=0 (anterior mons).
+    u_axis = (np.arange(size, dtype=np.float32) + 0.5) / size
+    v_axis = 1.0 - (np.arange(size, dtype=np.float32) + 0.5) / size
+    u = u_axis[None, :]
+    v = v_axis[:, None]
+
+    # Chart split indices (exact pixel boundaries matching UV gutters 0.34..0.36 and 0.64..0.66).
+    c_left_end = round(0.35 * size)   # 717
+    c_right_start = round(0.65 * size) # 1331
+
+    # Independent full-panel multi-scale organic fields (zero left/right mirroring).
+    n10 = noise(rng, size, 10)
+    n16 = noise(rng, size, 16)
+    n28 = noise(rng, size, 28)
+    n48 = noise(rng, size, 48)
+    n84 = noise(rng, size, 84)
+    n144 = noise(rng, size, 144)
+    n240 = noise(rng, size, 240)
+    n380 = noise(rng, size, 380, order=1)
+
+    wx = (0.011 * noise(rng, size, 14) + 0.0045 * noise(rng, size, 40) + 0.0016 * noise(rng, size, 108)).astype(np.float32)
+    wy = (0.011 * noise(rng, size, 14) + 0.0045 * noise(rng, size, 40) + 0.0016 * noise(rng, size, 108)).astype(np.float32)
+
+    def voronoi_lobules(cell_mm, warp_scale):
+        """Soft biological Voronoi epidermal lobules across the panel in mm."""
+        count = round((width / cell_mm) ** 2 * 1.1)
+        pts = rng.random((count, 2), dtype=np.float32) * width
+        tree = cKDTree(pts, boxsize=np.array([width, width], dtype=np.float32))
+        px = np.mod((u + wx * warp_scale) * width, width)
+        py = np.mod(((1.0 - v) + wy * warp_scale) * width, width)
+        edge = np.empty((size, size), dtype=np.float32)
+        d0_out = np.empty((size, size), dtype=np.float32)
+        for start in range(0, size, 64):
+            rows = slice(start, start + 64)
+            d, _ = tree.query(np.stack((px[rows], py[rows]), -1), k=2, workers=3)
+            d0_out[rows] = d[..., 0]
+            edge[rows] = d[..., 1] - d[..., 0]
+        return edge, d0_out
+
+    # Shared fine epidermal grain, soft Voronoi lobules, and fine shaved follicle pores.
+    skin_grain = grain(rng, size, width * 0.72)
+    maj_pores = (
+        follicles(rng, size, width, 0.95, 0.075, 0.028, 1.12)
+        + follicles(rng, size, width, 0.30, 0.135, 0.046, 0.92)
+    )
+    edge_c, d0_c = voronoi_lobules(0.95, 0.65)
+    edge_f, _ = voronoi_lobules(0.48, 0.42)
+    edge_h, d0_h = voronoi_lobules(2.15, 0.72)
+    lobule_med = gaussian_filter(
+        (1.0 - bell(edge_c, 0.25)) * np.clip(1.0 - 0.36 * (d0_c / 0.8) ** 2, 0.25, 1.0),
+        1.35, mode="nearest",
+    )
+    lobule_fine = gaussian_filter(1.0 - bell(edge_f, 0.14), 0.85, mode="nearest")
+    lobule_plump = gaussian_filter(
+        (1.0 - bell(edge_h, 0.48)) * np.clip(1.0 - 0.40 * (d0_h / 1.75) ** 2, 0.20, 1.0),
+        2.3, mode="nearest",
+    )
+
+    # Capillary / fine dermal venule thread network (asymmetric across whole panel).
+    cap_f1 = noise(rng, size, 42) + 0.16 * noise(rng, size, 112)
+    cap_f2 = noise(rng, size, 74) + 0.18 * noise(rng, size, 184)
+    cap_threads = (
+        0.68 * bell(cap_f1, 0.11) * smooth(-0.15, 0.85, n16)
+        + 0.48 * bell(cap_f2, 0.095) * smooth(-0.25, 0.95, n28)
+    )
+    # Organic moisture micro-dapple & delicate streak breakup field.
+    moist_mottle = np.clip(
+        0.50 + 0.26 * n28 + 0.22 * n84 + 0.14 * n240,
+        0.08, 1.0,
+    )
+
+    # =====================================================================
+    # 1. EXTERIOR CHARTS (Left u <= 0.35, Right u >= 0.65)
+    # =====================================================================
+    # Edge-clamped local coordinate s_ext: 0 = vestibular root (+/-FLOOR), 1 = outer skirt.
+    s_left = np.clip((0.34 - u) / 0.32, 0.0, 1.0)
+    s_right = np.clip((u - 0.66) / 0.32, 0.0, 1.0)
+    s_ext = np.where(u < 0.5, s_left, s_right).astype(np.float32)
+
+    # Longitudinal anatomical envelopes on exterior chart:
+    # v in [0.02, 0.18]: mons/anterior commissure
+    # v in [0.18, 0.34]: clitoral hood flanks & anterior roots
+    # v in [0.30, 0.86]: main labia minora / sulcus / majora cushions
+    # v in [0.84, 0.98]: posterior fourchette & perineum
+    ext_v_keep = smooth(0.055, 0.145, v) * smooth(0.955, 0.885, v)
+    ext_outer_fade = smooth(0.945, 0.865, s_ext)
+    ext_keep = ext_v_keep * ext_outer_fade
+
+    # Organic warped s coordinate for natural non-geometric zone transitions.
+    s_w = s_ext + 0.032 * n16 + 0.015 * n48 + 0.006 * n144
+    v_w = v + 0.022 * n16 + 0.009 * n48
+
+    # Anatomical masks on exterior chart:
+    # Hart's line (mucocutaneous junction) sits organically around s_ext ~ 0.25 on the upper medial wall.
+    harts_line = smooth(0.285, 0.185, s_w) * smooth(0.20, 0.32, v) * smooth(0.89, 0.80, v)
+    margin_band = bell(s_w - 0.35, 0.11) * smooth(0.18, 0.31, v) * smooth(0.90, 0.79, v)
+    minora_lat = smooth(0.26, 0.37, s_w) * smooth(0.62, 0.52, s_w) * smooth(0.19, 0.32, v) * smooth(0.90, 0.80, v)
+    minora_body = smooth(0.18, 0.29, s_w) * smooth(0.62, 0.53, s_w) * smooth(0.18, 0.31, v) * smooth(0.90, 0.80, v)
+    sulcus_band = bell(s_w - 0.655, 0.048) * smooth(0.18, 0.30, v) * smooth(0.91, 0.81, v)
+    majora_band = smooth(0.67, 0.75, s_ext) * smooth(0.94, 0.85, s_ext) * ext_v_keep
+    hood_flank = bell(v_w - 0.245, 0.085) * smooth(0.70, 0.45, s_ext) * smooth(0.02, 0.12, s_ext)
+
+    # A. Labia minora velvety micro-crepe: heavily domain-warped oblique-radial micro-folds
+    #    across the free margin plus soft longitudinal creases along the lateral wall.
+    rad_phase = (
+        v_w * 245.0
+        + s_w * 58.0
+        + 3.1 * n28
+        + 1.45 * n84
+        + 0.55 * n240
+    )
+    rad_crepe = (
+        0.54 * np.sin(rad_phase)
+        + 0.30 * np.cos(rad_phase * 1.78 + 1.1 + 0.9 * n48)
+        + 0.16 * np.sin(rad_phase * 2.95 - 0.7)
+    )
+    rad_break = np.clip(0.58 + 0.50 * n48 + 0.24 * n144, 0.10, 1.32)
+    # Fine longitudinal elastic pleats curving smoothly parallel to the sulcus (never transverse comb ticks!).
+    long_phase = (
+        s_w * 195.0
+        + 2.6 * n28
+        + 1.1 * n84
+        + 1.8 * np.sin(v_w * 16.0 + 1.4 * n16)
+    )
+    long_crepe = 0.58 * np.sin(long_phase) + 0.42 * np.cos(long_phase * 1.74 - 0.9)
+    long_break = np.clip(0.58 + 0.48 * n48, 0.12, 1.28)
+
+    # Delicate physiological sebaceous micro-pebbling on thin hairless labial skin.
+    micro_pebble = np.maximum(0.0, n240 * 0.55 + n380 * 0.45 - 0.22) * 0.017
+
+    # Arched hood drape creases curving organically over the anterior commissure.
+    hood_phase = v_w * 160.0 + s_w * 64.0 + 2.2 * n28 + 0.9 * n84
+    hood_drape = (0.60 * np.sin(hood_phase) + 0.40 * np.cos(hood_phase * 1.72 + 0.6)) * rad_break
+
+    # Silky fine mucosal striations & micro-dimpling on medial minora inside Hart's line.
+    med_striae = (
+        0.58 * np.sin(s_w * 155.0 + 2.2 * n28 + 0.9 * n84)
+        + 0.42 * np.cos(v_w * 115.0 - s_w * 48.0 + 1.8 * n48)
+    ) * np.clip(0.55 + 0.45 * n48, 0.15, 1.15)
+
+    # Soft longitudinal adipose-cushion skin tension lines on labia majora (running along the cushion,
+    # never perpendicular tick-marks across the sulcus!).
+    maj_crease_phase = s_w * 118.0 + 2.8 * n28 + 1.1 * n84 + 1.5 * np.sin(v_w * 12.0 + n16)
+    maj_creases = (0.62 * np.sin(maj_crease_phase) + 0.38 * np.cos(maj_crease_phase * 1.85 + 1.1)) * long_break
+
+    h_ext = (
+        # Minora tactile velvety lobules + organic oblique-radial edge micro-crepe + lateral pleats
+        minora_body * (0.064 * lobule_med + 0.036 * lobule_fine + 0.042 * rad_crepe * rad_break)
+        + margin_band * (0.046 * rad_crepe * rad_break + 0.034 * lobule_fine)
+        + minora_lat * (0.034 * long_crepe * long_break + micro_pebble * 1.4)
+        # Medial silky mucosa inside Hart's line
+        + harts_line * (0.018 * med_striae + 0.014 * lobule_fine)
+        # Clitoral hood supple drape
+        + hood_flank * (0.034 * hood_drape + 0.020 * lobule_fine)
+        # Interlabial sulcus silky longitudinal gather lines (strictly parallel to sulcus)
+        + sulcus_band * (0.022 * long_crepe * long_break + 0.012 * skin_grain)
+        # Labia majora soft skin grain, delicate pores, and subtle longitudinal tension lines
+        + majora_band * (0.95 * skin_grain + 0.85 * maj_pores + 0.011 * maj_creases)
+        # Whisper-fine universal micro-grain on non-mucosal exterior
+        + (1.0 - 0.72 * harts_line) * 0.42 * skin_grain
+    ) * ext_keep
+
+    # Exterior Right Panel:
+    # R: organic feathered mottled melanin across lateral minora & margin (never a crisp rim outline!)
+    #    dropping smoothly across wavy Hart's line onto vascular medial mucosa.
+    mottle_mel = 0.48 * n16 + 0.32 * n48 + 0.20 * n144
+    margin_stipple = np.clip(0.55 * n84 + 0.45 * n240, -0.5, 0.75)
+    ext_mel = (
+        0.50
+        + majora_band * (0.09 * mottle_mel + 0.02)
+        + sulcus_band * (0.06 + 0.08 * mottle_mel)
+        + minora_lat * (0.10 + 0.16 * mottle_mel)
+        + margin_band * (0.11 + 0.16 * mottle_mel + 0.08 * np.maximum(0.0, margin_stipple))
+        + hood_flank * (0.04 + 0.07 * mottle_mel)
+        - harts_line * (0.32 - 0.08 * mottle_mel)
+    )
+    ext_mel = np.clip(0.50 + (ext_mel - 0.50) * ext_keep, 0.05, 0.96)
+
+    # G: microvascular haemoglobin & fine dermal capillaries (0 at outer join).
+    vasc_mottle = np.clip(0.84 + 0.24 * n28 + 0.15 * n84, 0.46, 1.26)
+    ext_vasc = (
+        harts_line * (0.80 * vasc_mottle + 0.20 * cap_threads)
+        + margin_band * (0.50 * vasc_mottle + 0.16 * cap_threads)
+        + minora_lat * (0.34 * vasc_mottle + 0.15 * cap_threads)
+        + sulcus_band * (0.30 * vasc_mottle + 0.11 * cap_threads)
+        + hood_flank * (0.28 * vasc_mottle + 0.11 * cap_threads)
+        + majora_band * (0.07 * vasc_mottle + 0.04 * cap_threads)
+    ) * ext_keep
+    ext_vasc = np.clip(ext_vasc, 0.0, 1.0)
+
+    # B: organic dappled mucosal moisture (concentrated inside Hart's line; dry satin on outer minora/majora).
+    ext_moist = (
+        harts_line * (0.84 * moist_mottle + 0.14 * np.clip(0.5 - med_striae * 0.5, 0.0, 1.0))
+        + margin_band * (0.14 * moist_mottle * smooth(0.36, 0.22, s_w))
+        + sulcus_band * (0.16 * moist_mottle)
+        + hood_flank * (0.08 * moist_mottle * smooth(0.28, 0.10, s_w))
+    ) * ext_keep
+    ext_moist = np.clip(ext_moist, 0.0, 1.0)
+
+    # =====================================================================
+    # 2. CENTER LINING CHART (u in [0.36, 0.64], x_lin in [-1, 1])
+    # =====================================================================
+    x_lin = np.clip((u - 0.50) / 0.14, -1.0, 1.0).astype(np.float32)
+    ax_lin = np.abs(x_lin)
+    x_w = x_lin + 0.055 * n16 + 0.025 * n48
+    vl_w = v + 0.014 * n16 + 0.006 * n48
+
+    # Landmark masks on lining chart:
+    # v in [0.02, 0.15]: anterior hood arch & preputial roof
+    # v ~ 0.195:         clitoral glans dome (smooth, taut, highly vascular)
+    # v in [0.24, 0.33]: frenulum & anterior vestibule
+    # v ~ 0.365:         urethral meatus & periurethral folds
+    # v in [0.41, 0.87]: vaginal introitus, hymenal caruncles & transverse vaginal rugae
+    # v in [0.87, 0.98]: posterior fourchette & perineal bridge
+    lin_v_keep = smooth(0.02, 0.07, v) * smooth(0.98, 0.93, v)
+
+    glans_r = np.hypot(x_w / 0.58, (vl_w - 0.195) / 0.058)
+    glans_dome = smooth(1.16, 0.28, glans_r)
+    hood_roof = smooth(0.152, 0.102, vl_w) * smooth(0.02, 0.075, v) * (1.0 - glans_dome)
+    corona_groove = bell(vl_w - 0.148 - 0.022 * x_w * x_w, 0.013) * smooth(0.85, 0.25, ax_lin)
+
+    # Frenulum paired mucosal bands diverging downward from below the glans.
+    fren_env = smooth(0.22, 0.255, vl_w) * smooth(0.35, 0.285, vl_w)
+    fren_x = 0.18 + 0.42 * smooth(0.23, 0.33, vl_w)
+    fren_bands = (bell(ax_lin - fren_x, 0.13) + 0.45 * bell(x_w, 0.16)) * fren_env
+
+    # Urethral meatus & delicate radiating periurethral mucosal folds.
+    meatus_dx = x_w / 0.32
+    meatus_dy = (vl_w - 0.365) / 0.032
+    meatus_r = np.hypot(meatus_dx, meatus_dy)
+    meatus_ang = np.arctan2(meatus_dy, meatus_dx)
+    meatus_zone = smooth(1.45, 0.35, meatus_r)
+    meatus_folds = (
+        0.58 * np.sin(meatus_ang * 7.0 + 1.3 * n28)
+        + 0.42 * np.cos(meatus_ang * 11.0 - 0.9 * n48)
+    ) * bell(meatus_r - 0.55, 0.38) * smooth(0.15, 0.35, meatus_r)
+
+    # Vestibule general zone (between glans and fourchette, outside deep canal).
+    vestibule_zone = smooth(0.21, 0.27, v) * smooth(0.92, 0.85, v) * (1.0 - 0.85 * glans_dome)
+
+    # Introital hymenal rim & transverse vaginal rugae (rugae vaginales).
+    canal_env = smooth(0.405, 0.465, vl_w) * smooth(0.875, 0.815, vl_w)
+    hymenal_rim = (
+        bell(vl_w - 0.445, 0.034) + bell(vl_w - 0.835, 0.032)
+        + 0.65 * canal_env * smooth(0.48, 0.84, ax_lin)
+    )
+    hymenal_rim = np.clip(hymenal_rim, 0.0, 1.0)
+    rugae_core = canal_env * smooth(0.92, 0.42, ax_lin)
+    # Organic interlocking transverse mucosal rugae: wavy transverse ridges broken by longitudinal columns.
+    rugae_phase = (
+        vl_w * 165.0
+        + 2.6 * n28
+        + 1.15 * n84
+        + 1.55 * np.cos(x_w * 5.2 + n16 * 1.4)
+    )
+    rugae_wave = (
+        0.58 * np.sin(rugae_phase)
+        + 0.28 * np.sin(rugae_phase * 1.95 + 0.8 + 0.6 * n48)
+        + 0.14 * np.cos(rugae_phase * 3.1 - 1.1)
+    )
+    rugae_break = np.clip(0.68 + 0.42 * n28 + 0.24 * n84, 0.18, 1.32)
+
+    # Silky longitudinal vestibular striations.
+    vest_striae = (
+        0.60 * np.sin(x_w * 36.0 + 1.8 * n28 + 0.7 * n84)
+        + 0.40 * np.cos(x_w * 64.0 - vl_w * 28.0 + 1.2 * n48)
+    ) * np.clip(0.55 + 0.45 * n48, 0.15, 1.15)
+
+    # Fourchette & perineal bridge.
+    fourchette_zone = bell(vl_w - 0.90, 0.036)
+    perineum_zone = smooth(0.90, 0.955, vl_w) * smooth(0.99, 0.95, v)
+
+    h_lin = (
+        # Preputial hood roof drape & subtle preputial corona groove above glans
+        hood_roof * (0.030 * np.sin(vl_w * 140.0 + 1.8 * n28 + 0.8 * x_w * x_w * 8.0) + 0.020 * lobule_fine)
+        - 0.034 * corona_groove
+        # Clitoral glans: ultra-smooth pearlescent dome (whisper-fine micro-luster only)
+        + glans_dome * (0.0048 * lobule_fine + 0.0028 * n240)
+        # Frenulum & vestibule silky striations + fine velvety mucosal micro-cobble
+        + vestibule_zone * (1.0 - 0.75 * rugae_core) * (0.021 * vest_striae + 0.018 * lobule_fine)
+        + fren_bands * 0.026
+        # Periurethral radiating folds
+        + meatus_zone * (0.034 * meatus_folds)
+        # Plump scalloped hymenal caruncles & rich interlocking transverse vaginal rugae
+        + hymenal_rim * (0.062 * lobule_plump + 0.028 * lobule_med)
+        + rugae_core * (0.086 * rugae_wave * rugae_break + 0.036 * lobule_med + 0.016 * lobule_fine)
+        # Fourchette delicate gather & perineal skin transition
+        + fourchette_zone * (0.026 * np.sin(x_w * 28.0 + 1.5 * n28) + 0.015 * lobule_fine)
+        + perineum_zone * (0.85 * skin_grain + 0.010 * lobule_fine)
+    ) * lin_v_keep
+
+    # Center Lining Right Panel:
+    # R: low mucosal melanin (harmoniously warm on glans, vestibule, rugae; gently rising on hood & perineum).
+    lin_mel = (
+        0.28
+        + 0.08 * mottle_mel
+        + hood_roof * (0.22 + 0.08 * mottle_mel)
+        - glans_dome * 0.05
+        + corona_groove * 0.09
+        + perineum_zone * (0.22 + 0.06 * mottle_mel)
+    )
+    lin_mel = np.clip(lin_mel, 0.08, 0.85)
+
+    # G: rich microvascular haemoglobin (peak on clitoral glans, urethral meatus, hymenal ring & rugae).
+    lin_vasc = (
+        0.64 * vasc_mottle
+        + 0.22 * cap_threads * (1.0 - 0.55 * glans_dome)
+        + glans_dome * (0.22 * np.clip(0.92 + 0.12 * n48, 0.78, 1.08))
+        + meatus_zone * 0.22
+        + fren_bands * 0.12
+        + hymenal_rim * 0.18
+        + rugae_core * (0.22 + 0.10 * np.clip(-rugae_wave, 0.0, 1.0))
+        + fourchette_zone * 0.08
+        - hood_roof * 0.34
+        - perineum_zone * 0.42
+    ) * lin_v_keep
+    lin_vasc = np.clip(lin_vasc, 0.0, 1.0)
+
+    # B: organic dappled mucosal moisture & glans luster.
+    rugae_pool = np.clip(0.55 + 0.35 * rugae_wave, 0.2, 1.0)
+    lin_moist = (
+        glans_dome * (0.72 + 0.20 * moist_mottle)
+        + vestibule_zone * (0.78 * moist_mottle)
+        + fren_bands * 0.16
+        + meatus_zone * 0.22
+        + hymenal_rim * (0.24 * moist_mottle)
+        + rugae_core * (0.26 * rugae_pool * moist_mottle)
+        + fourchette_zone * (0.38 * moist_mottle)
+        - hood_roof * 0.58
+        - perineum_zone * 0.68
+    ) * lin_v_keep
+    lin_moist = np.clip(lin_moist, 0.0, 1.0)
+
+    # =====================================================================
+    # 3. CHART-ISOLATED NORMAL + CAVITY EXTRACTION (ZERO GUTTER CLIFFS!)
+    # =====================================================================
+    def chart_relief(h_slice, u_width_mm, sigma_aa=0.95, spread=0.52, contrast=8.4):
+        """Compute tangent-space slopes and micro-cavity on one isolated chart with edge clamping."""
+        hs = gaussian_filter(h_slice.astype(np.float32), sigma_aa, mode="nearest")
+        step_u = u_width_mm / hs.shape[1]
+        step_v = width / hs.shape[0]
+        # Edge-clamped central differences (never wrap across chart boundary!).
+        pad_u = np.pad(hs, ((0, 0), (1, 1)), mode="edge")
+        pad_v = np.pad(hs, ((1, 1), (0, 0)), mode="edge")
+        du = (pad_u[:, 2:] - pad_u[:, :-2]) * (0.68 / step_u)
+        dv = (pad_v[2:, :] - pad_v[:-2, :]) * (0.68 / step_v)
+        cav = contrast * (hs - gaussian_filter(hs, (spread / step_v, spread / step_u), mode="nearest"))
+        return (
+            np.clip(0.5 + du, 0.04, 0.96),
+            np.clip(0.5 + dv, 0.04, 0.96),
+            np.clip(0.5 + cav, 0.04, 0.96),
+        )
+
+    # Exact active interior slices before 20-px gutter replication:
+    # Left chart active columns:  [0 .. l_end]       where u = 0.34 is ~696
+    # Center chart active cols:   [c_start .. c_end] where u in [0.36, 0.64] is ~737..1311
+    # Right chart active columns: [r_start .. size]  where u = 0.66 is ~1352
+    l_end = round(0.34 * size)
+    c_start = round(0.36 * size)
+    c_end = round(0.64 * size)
+    r_start = round(0.66 * size)
+
+    # Physical horizontal spans per chart (~50 mm per exterior half, ~24 mm center lining).
+    lu, lv, lc = chart_relief(h_ext[:, :l_end], 50.0)
+    cu, cv, cc = chart_relief(h_lin[:, c_start:c_end], 26.0, sigma_aa=1.0, spread=0.58, contrast=7.6)
+    ru, rv, rc = chart_relief(h_ext[:, r_start:], 50.0)
+
+    def assemble(left_ch, center_ch, right_ch):
+        out = np.empty((size, size), dtype=np.float32)
+        out[:, :l_end] = left_ch
+        out[:, l_end:c_left_end] = left_ch[:, -1:]
+        out[:, c_left_end:c_start] = center_ch[:, :1]
+        out[:, c_start:c_end] = center_ch
+        out[:, c_end:c_right_start] = center_ch[:, -1:]
+        out[:, c_right_start:r_start] = right_ch[:, :1]
+        out[:, r_start:] = right_ch
+        return out
+
+    left_u = assemble(lu, cu, ru)
+    left_v = assemble(lv, cv, rv)
+    left_cav = assemble(lc, cc, rc)
+
+    mel_tex = assemble(ext_mel[:, :l_end], lin_mel[:, c_start:c_end], ext_mel[:, r_start:])
+    vasc_tex = assemble(ext_vasc[:, :l_end], lin_vasc[:, c_start:c_end], ext_vasc[:, r_start:])
+    moist_tex = assemble(ext_moist[:, :l_end], lin_moist[:, c_start:c_end], ext_moist[:, r_start:])
+
+    # Clean neutral outer panel margin (8 px) so there is zero cross-panel bleed at u=0.5.
+    edge_u = smooth(0.002, 0.012, u) * smooth(0.998, 0.988, u)
+    edge_v = smooth(0.002, 0.012, v) * smooth(0.998, 0.988, v)
+    keep_border = edge_u * edge_v
+    left_u = 0.5 + (left_u - 0.5) * keep_border
+    left_v = 0.5 + (left_v - 0.5) * keep_border
+    left_cav = 0.5 + (left_cav - 0.5) * keep_border
+    mel_tex = 0.5 + (mel_tex - 0.5) * keep_border
+    vasc_tex *= keep_border
+    moist_tex *= keep_border
+
+    # Pack side-by-side into 4096 x 2048 (left = normal+cavity, right = melanin+vascular+moisture).
+    red = np.concatenate((left_u, mel_tex), axis=1).astype(np.float32)
+    green = np.concatenate((left_v, vasc_tex), axis=1).astype(np.float32)
+    blue = np.concatenate((left_cav, moist_tex), axis=1).astype(np.float32)
+    return red, green, blue
+
+
 def main(directory, only=None):
     directory.mkdir(parents=True, exist_ok=True)
     want = set(only) if only else None
@@ -638,6 +1061,8 @@ def main(directory, only=None):
             bake(directory, "face-hd", hd, 48)
     if want is None or "areola" in want:
         bake(directory, "areola", areola(), 58)
+    if want is None or "vulva" in want:
+        bake(directory, "vulva", vulva(), 58)
 
 
 if __name__ == "__main__":

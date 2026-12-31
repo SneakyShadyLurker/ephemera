@@ -63,18 +63,92 @@ const THIGH_BASE = 0.645;
 const sq = (v: number) => v * v;
 const bell = (v: number) => Math.exp(-sq(v));
 
+/** Scale factor applied to canonical `[0, 1]` vulva UVs so triangle UV areas keep high precision. */
+export const VULVA_UV_SCALE = 4;
+
+/** Exterior chart split U coordinates (matching `complexion.py` gutters `0.34..0.36` and `0.64..0.66`). */
+const VULVA_SPLIT_U: readonly [number, number] = [0.34 * VULVA_UV_SCALE, 0.66 * VULVA_UV_SCALE];
+
+// Piecewise-linear exterior transverse parameterization matching `scripts/figure/complexion.py` 1:1.
+const EXT_U_KNOTS: readonly (readonly [col: number, s: number])[] = [
+  [FLOOR, 0.0],
+  [ROOT, 0.045],
+  [LIP, 0.285],
+  [LIP + MARGIN, 0.395],
+  [RETURN, 0.615],
+  [OUTER, 0.695],
+  [SHOULDER, 0.825],
+  [CROWN, 0.915],
+  [HALF, 1.0],
+];
+
+function exteriorS(c: number): number {
+  for (let j = 0; j < EXT_U_KNOTS.length - 1; j++) {
+    const [c0, s0] = EXT_U_KNOTS[j]!;
+    const [c1, s1] = EXT_U_KNOTS[j + 1]!;
+    if (c <= c1) return s0 + ((c - c0) / (c1 - c0)) * (s1 - s0);
+  }
+  return 1;
+}
+
+const columnU = Float32Array.from({ length: STRIDE }, (_, k) => {
+  if (k > 2 * HALF) {
+    return (0.98 + ((k - 2 * HALF) / BACK) * 0.016) * VULVA_UV_SCALE;
+  }
+  const c = Math.abs(k - HALF);
+  if (c <= FLOOR) {
+    return (0.5 + ((k - HALF) / FLOOR) * 0.14) * VULVA_UV_SCALE;
+  }
+  const sExt = exteriorS(c);
+  const u = k < HALF ? 0.34 - 0.32 * sExt : 0.66 + 0.32 * sExt;
+  return u * VULVA_UV_SCALE;
+});
+
+/** Monotone piecewise-linear evaluation through strictly increasing `(row, v)` knots. */
+function evalMonotoneKnots(row: number, rows: readonly number[], vals: readonly number[]): number {
+  const last = rows.length - 1;
+  if (row <= rows[0]!) return vals[0]!;
+  if (row >= rows[last]!) return vals[last]!;
+  for (let j = 0; j < last; j++) {
+    const r0 = rows[j]!;
+    const r1 = rows[j + 1]!;
+    if (row <= r1) return vals[j]! + ((row - r0) / (r1 - r0)) * (vals[j + 1]! - vals[j]!);
+  }
+  return vals[last]!;
+}
+
+/** Enforces minimum row spacing between interior landmark knots so `dv/drow > 0` everywhere. */
+function spaceKnots(raw: readonly number[], minStep = 4): number[] {
+  const n = raw.length;
+  const out = raw.slice();
+  out[0] = 0;
+  out[n - 1] = ROWS;
+  for (let i = 1; i < n - 1; i++) {
+    out[i] = Math.max(out[i - 1]! + minStep, Math.min(ROWS - (n - 1 - i) * minStep, out[i]!));
+  }
+  for (let i = n - 2; i >= 1; i--) {
+    out[i] = Math.min(out[i + 1]! - minStep, out[i]!);
+  }
+  return out;
+}
+
 // The role of a column follows its place on the section. Compute these
 // weights once for all rows, state changes and characters.
 const channels = Array.from({ length: STRIDE }, (_, k) => {
   const c = Math.abs(k - HALF);
   const fold = smooth(OUTER, RETURN, c);
   return {
+    c,
     fold,
     lining: c <= FLOOR,
-    join: smooth(CROWN, JOIN, c),
-    hood: smooth(ROOT + 2, FLOOR - 5, c),
-    edge: bell((c - LIP - MARGIN / 2) / (MARGIN + 4)) * fold,
-    inner: smooth(LIP + MARGIN, LIP, c) * fold,
+    join: smooth(SHOULDER + 4, JOIN, c),
+    hood: smooth(ROOT + 14, FLOOR - 2, c),
+    // Broad rolled-margin & outer-labia envelope (eliminates sharp perimeter outlining).
+    edge: smooth(LIP - 10, LIP + 6, c) * smooth(OUTER - 2, RETURN - 8, c) * fold,
+    edgePeak: bell((c - LIP - MARGIN * 0.5) / (MARGIN + 10)) * fold,
+    // Hart's line reaches smoothly onto the upper medial slope so mucosa and margin meet seamlessly.
+    mucosal: smooth(LIP + 6, LIP - 14, c) * fold,
+    latWall: smooth(LIP, LIP + MARGIN + 6, c) * smooth(OUTER - 2, RETURN, c),
     sulcus: bell((c - RETURN - 0.5 * SULCUS) / SULCUS),
   };
 });
@@ -581,15 +655,32 @@ export function createFemalePelvis(
   bed: VulvaBed,
   clay = false,
 ): PelvisRig {
-  const { spine, spineU, spineT, midX, clearance, bodyScale, phase, thighHalf } =
-    measureFemalePelvis(model, skin, spec);
+  const {
+    spine,
+    templateSpine,
+    spineU,
+    spineT,
+    templateSpineT,
+    midX,
+    clearance,
+    bodyScale,
+    phase,
+    thighHalf,
+  } = measureFemalePelvis(model, skin, spec);
   const mm = bodyScale * 0.001;
   const v = spec.intimate.vulva;
   const profile = LABIA[v.shape];
   const point = (t: number) => evalSpine(spine, spineU, spineT, t);
+  const templatePoint = (t: number) => evalSpine(templateSpine, spineU, templateSpineT, t);
   const fullness = smooth(1.05, 1.42, v.majoraFullness);
   layout ??= pelvicLayout(ROWS + 1, SEGMENTS, HALF, FLOOR);
-  const { position: pos, geometry, shadow, maps, finish } = pelvicShell(layout, clay);
+  const {
+    position: pos,
+    geometry,
+    shadow,
+    maps,
+    finish,
+  } = pelvicShell(layout, clay, VULVA_SPLIT_U);
   const opening = bed.opening.value;
   bed.chart.value.set(midX, bodyScale);
   const length = 0.875 + (v.cleftLength - 1) * 0.52;
@@ -603,6 +694,24 @@ export function createFemalePelvis(
     v.majoraFullness,
     v.minoraThickness,
   );
+  // Preallocated per-row attribute scratch buffers (zero allocations across state switches).
+  const rowCount = ROWS + 1;
+  const rowY = maps ? new Float32Array(rowCount) : null;
+  const rowZ = maps ? new Float32Array(rowCount) : null;
+  const rowTy = maps ? new Float32Array(rowCount) : null;
+  const rowTz = maps ? new Float32Array(rowCount) : null;
+  const rowS = maps ? new Float32Array(rowCount) : null;
+  const rowEdge = maps ? new Float32Array(rowCount) : null;
+  const rowCleft = maps ? new Float32Array(rowCount) : null;
+  const rowDetail = maps ? new Float32Array(rowCount) : null;
+  const rowRoot = maps ? new Float32Array(rowCount) : null;
+  const rowGlansPole = maps ? new Float32Array(rowCount) : null;
+  const rowInnerArc = maps ? new Float32Array(rowCount) : null;
+  const rowVExt = maps ? new Float32Array(rowCount) : null;
+  const rowVIn = maps ? new Float32Array(rowCount) : null;
+  // Rest coordinates are fixed material coordinates baked once from the canonical relaxed pose
+  // so skin pores, mottling and outer-join detail never swim across physiological states.
+  let restFrozen = false;
 
   function update(state: FigureState): void {
     const cold = state === "cold" ? 1 : 0;
@@ -636,9 +745,16 @@ export function createFemalePelvis(
     const cap = 0.284 + 0.055 * v.hoodCoverage - 0.009 * swelling;
     const tucked = clamp((1.45 - v.minoraScale) * (1 - spread) * 1.5, 0, 1);
     const [, capY, capZ] = point(middle + (cap - 0.5) * length);
-    let outerArc = 0;
-    let lastY = spine[0]![1],
-      lastZ = spine[0]![2];
+    // Landmark row trackers for piecewise-monotone canonical UV alignment across all shapes & states.
+    let rHoodStart = -1;
+    let rHoodRim = -1;
+    let rGlans = -1;
+    let rFrenulum = -1;
+    let rMeatus = -1;
+    let rRimFront = -1;
+    let rIntroitus = -1;
+    let rRimBack = -1;
+    let rFourchette = -1;
     for (let row = 0; row <= ROWS; row++) {
       const t = row / ROWS;
       const [, y, z] = point(t);
@@ -814,66 +930,263 @@ export function createFemalePelvis(
         pos.setXYZ(left + k, midX - spanX * Math.cos(angle), py, z - SLOPE * (py - y));
       }
       pos.copyAt(left + BACK, pos, center - HALF);
-      if (maps) {
-        const { rest, uv, anat, anat2 } = maps;
-        // The floor follows the complete inner contour. The exterior
-        // follows the fitted spine without the long diversion down the lining.
-        outerArc += Math.hypot(y - lastY, z - lastZ) / (34 * mm);
-        lastY = y;
-        lastZ = z;
+      if (
+        maps &&
+        rowY &&
+        rowZ &&
+        rowTy &&
+        rowTz &&
+        rowS &&
+        rowEdge &&
+        rowCleft &&
+        rowDetail &&
+        rowRoot &&
+        rowGlansPole &&
+        rowInnerArc
+      ) {
+        const [, ty, tz] = templatePoint(t);
+        rowY[row] = y;
+        rowZ[row] = z;
+        rowTy[row] = ty;
+        rowTz[row] = tz;
+        rowS[row] = s;
+        rowEdge[row] = edge;
+        rowCleft[row] = cleft;
+        rowDetail[row] = detail;
+        rowRoot[row] = root;
+        rowGlansPole[row] = head.pole;
         const prev = center - STRIDE;
-        const innerArc =
+        rowInnerArc[row] =
           row === 0
             ? 0
-            : uv.getY(prev) +
-              Math.hypot(pos.getY(center) - pos.getY(prev), pos.getZ(center) - pos.getZ(prev)) /
-                (34 * mm);
-        const cover = smooth(-9.65, -7, edge) * smooth(1.7, -1.6, edge) * detail;
-        const local = smooth(0.08, 0.41, cleft);
+            : rowInnerArc[row - 1]! +
+              Math.hypot(pos.getY(center) - pos.getY(prev), pos.getZ(center) - pos.getZ(prev)) / mm;
+        const longit = (q / reach) * (1 + 0.115 * smooth(0, -0.83, q / reach));
+        if (rHoodStart < 0 && edge >= -9.65) rHoodStart = row;
+        if (rHoodRim < 0 && edge >= 0) rHoodRim = row;
+        if (rGlans < 0 && edge >= 4.85) rGlans = row;
+        if (rFrenulum < 0 && edge >= 7.84) rFrenulum = row;
+        if (rMeatus < 0 && s >= 0.527) rMeatus = row;
+        if (rRimFront < 0 && longit <= 1.05) rRimFront = row;
+        if (rIntroitus < 0 && q <= 0) rIntroitus = row;
+        if (longit >= -1.05) rRimBack = row;
+        if (rFourchette < 0 && s >= 0.797) rFourchette = row;
+      }
+    }
+    if (
+      maps &&
+      rowY &&
+      rowZ &&
+      rowTy &&
+      rowTz &&
+      rowS &&
+      rowEdge &&
+      rowCleft &&
+      rowDetail &&
+      rowRoot &&
+      rowGlansPole &&
+      rowInnerArc &&
+      rowVExt &&
+      rowVIn
+    ) {
+      const { rest, uv, anat, anat2 } = maps;
+      // Resolve fallback landmark rows if an extreme cleftLength pushes any knot past the grid end.
+      const kHoodStart = rHoodStart >= 0 ? rHoodStart : Math.round(0.16 * ROWS);
+      const kHoodRim = rHoodRim >= 0 ? rHoodRim : Math.round(0.26 * ROWS);
+      const kGlans = rGlans >= 0 ? rGlans : Math.round(0.34 * ROWS);
+      const kFrenulum = rFrenulum >= 0 ? rFrenulum : Math.round(0.42 * ROWS);
+      const kMeatus = rMeatus >= 0 ? rMeatus : Math.round(0.54 * ROWS);
+      const kRimFront = rRimFront >= 0 ? rRimFront : Math.round(0.6 * ROWS);
+      const kIntroitus = rIntroitus >= 0 ? rIntroitus : Math.round(0.69 * ROWS);
+      const kRimBack = rRimBack >= 0 ? rRimBack : Math.round(0.77 * ROWS);
+      const kFourchette = rFourchette >= 0 ? rFourchette : Math.round(0.84 * ROWS);
+
+      const extRows = spaceKnots([
+        0,
+        kHoodStart,
+        kHoodRim,
+        kGlans,
+        kMeatus,
+        kIntroitus,
+        kFourchette,
+        ROWS,
+      ]);
+      const extVals = [0.02, 0.16, 0.255, 0.33, 0.52, 0.68, 0.85, 0.98];
+
+      const inRows = spaceKnots([
+        0,
+        kHoodStart,
+        kHoodRim,
+        kGlans,
+        kFrenulum,
+        kMeatus,
+        kRimFront,
+        kRimBack,
+        kFourchette,
+        ROWS,
+      ]);
+      const inVals = [0.02, 0.09, 0.14, 0.195, 0.27, 0.365, 0.42, 0.86, 0.9, 0.98];
+      const rimFrontRow = inRows[6]!;
+      const rimBackRow = inRows[7]!;
+      const arcStart = rowInnerArc[rimFrontRow]!;
+      const arcSpan = Math.max(1e-4, rowInnerArc[rimBackRow]! - arcStart);
+      const rowSpan = Math.max(1, rimBackRow - rimFrontRow);
+
+      for (let row = 0; row <= ROWS; row++) {
+        rowVExt[row] = evalMonotoneKnots(row, extRows, extVals) * VULVA_UV_SCALE;
+        let vin: number;
+        if (row > rimFrontRow && row < rimBackRow) {
+          // Physical arc-length progression inside the deep blind canal prevents rugae stretching,
+          // blended with a small linear floor so dv stays strictly positive on every row.
+          const arcFrac = (rowInnerArc[row]! - arcStart) / arcSpan;
+          const linFrac = (row - rimFrontRow) / rowSpan;
+          vin = 0.42 + (0.86 - 0.42) * (0.92 * arcFrac + 0.08 * linFrac);
+        } else {
+          vin = evalMonotoneKnots(row, inRows, inVals);
+        }
+        rowVIn[row] = vin * VULVA_UV_SCALE;
+      }
+
+      const spreadWidth = 0.021 + spread * 0.006;
+      const majCenterX = 0.0114 + spread * 0.0086;
+      const majWidth = 0.0106 + clamp(v.majoraFullness - 0.75, 0, 0.8) * 0.0038;
+      const sulcusX = majCenterX + majWidth * 1.48;
+      const glansSize = glans;
+      for (let row = 0; row <= ROWS; row++) {
+        const y = rowY[row]!;
+        const z = rowZ[row]!;
+        const ty = rowTy[row]!;
+        const tz = rowTz[row]!;
+        const s = rowS[row]!;
+        const edge = rowEdge[row]!;
+        const cleft = rowCleft[row]!;
+        const detail = rowDetail[row]!;
+        const root = rowRoot[row]!;
+        const glansPole = rowGlansPole[row]!;
+        const vExt = rowVExt[row]!;
+        const vIn = rowVIn[row]!;
+        // Drive anterior hood coverage independently of sq(emerge) so the hood arch stays uniformly textured.
+        const hoodCover =
+          smooth(-11.5, -4.8, edge) * smooth(1.6, -1.0, edge) * smooth(0.08, 0.44, cleft);
+        const local = smooth(0.14, 0.52, cleft);
+        const zone = majoraZone(ty, tz, v.cleftLength);
+        const meatusRow = bell((s - 0.527) / 0.022) * detail;
+        const glansMaxR = Math.min(root - FILLET_RADIUS, 2.87 * glansSize);
+        const coronaRow = bell((edge - 0.8) / 2.2) * (0.45 + 0.55 * v.hoodCoverage) * detail;
+        const rowOffset = row * STRIDE;
         for (let k = 0; k <= SEGMENTS; k++) {
-          const i = row * STRIDE + k;
+          const i = rowOffset + k;
           const weights = channels[k]!;
+          const c = weights.c;
           const fold = weights.fold * detail;
           const lip = weights.edge * detail;
-          const inner = weights.inner * detail;
-          const hoodSkin = weights.hood * cover;
-          const deep = Math.max(0, (pos.getY(i) - y) / mm - 8);
-          rest.setXYZW(
-            i,
-            (pos.getX(i) - midX) / bodyScale,
-            0.815 + (pos.getY(i) - spine[0]![1]) / bodyScale,
-            0.126 + (pos.getZ(i) - spine[0]![2]) / bodyScale,
+          const latWall = weights.latWall * detail;
+          const px = pos.getX(i);
+          const py = pos.getY(i);
+          const pz = pos.getZ(i);
+          const dxMm = (px - midX) / mm;
+          const restX = (px - midX) / bodyScale;
+          const dy = py - y;
+          const dz = pz - z;
+          if (!restFrozen) {
+            // Fixed relaxed material coordinates: exact canonical body template `(restX, ty, tz)` at the
+            // outer flank join (`weights.join -> 1`), smoothly blending in the local relaxed 3D surface
+            // curvature inward so mons/majora triplanar grain stays isotropic with zero vertical streaks
+            // and zero texture swimming across physiological states.
+            const curveWeight = 1 - weights.join;
+            const canalLimit = mm * 16;
+            const dScale = dy > canalLimit ? (canalLimit + (dy - canalLimit) * 0.25) / dy : 1;
+            rest.setXYZW(
+              i,
+              restX,
+              ty + (dy * dScale * curveWeight) / bodyScale,
+              tz + (dz * dScale * curveWeight) / bodyScale,
+              0,
+            );
+          }
+          uv.setXY(i, columnU[k]!, weights.lining ? vIn : vExt);
+
+          const glansRad =
+            weights.lining && glansMaxR > 1e-4 ? Math.hypot(dxMm / glansMaxR, glansPole) : 2;
+          const glansMask = weights.lining ? smooth(1.22, 0.26, glansRad) * detail : 0;
+          const hoodMask = weights.hood * hoodCover * (1 - glansMask);
+          const coronaShadow = coronaRow * smooth(FLOOR + 4, FLOOR - 6, c) * (1 - glansMask);
+          const meatusMask = weights.lining ? meatusRow * bell(dxMm / 1.4) : 0;
+          const deep = Math.max(0, dy / mm - 6);
+
+          // anat.x: non-keratinized mucosal weight (0 outer skin -> Hart's line -> 1 vestibule/glans/canal).
+          const mucosalRaw = clamp(weights.mucosal * detail * (1 - hoodMask), 0, 1);
+
+          // anat.y: outer skin & broad feathered labial hyperpigmentation (matches body labiaShade at join).
+          const skinPigment = zone * bell(restX / spreadWidth);
+          const minoraOuter = Math.max(latWall, lip);
+          const lateralBase = 0.14 + 0.34 * v.marginDarkening;
+          const marginBoost = 0.18 + 0.52 * v.marginDarkening;
+          const labialPig =
+            skinPigment * (1 - minoraOuter * 0.72) +
+            mix(lateralBase, marginBoost, weights.edgePeak) * minoraOuter +
+            0.1 * weights.sulcus * detail;
+          const hoodPig = skinPigment * 0.75 + (0.12 + 0.26 * v.marginDarkening) * hoodCover;
+          const marginPig = clamp(
+            mix(labialPig, hoodPig, hoodMask) * (1 - mucosalRaw * 0.88),
             0,
+            1,
           );
-          uv.setXY(i, (3 * k) / SEGMENTS, weights.lining ? innerArc : outerArc);
-          const visible = 1 - 0.52 * fold + 0.41 * lip - 0.47 * weights.sulcus * detail;
-          // Carry the body's regional weight onto the external cushions.
-          // Keep the hood on the outer skin side of the rolled margin.
-          const zone = majoraZone(rest.getY(i), rest.getZ(i), v.cleftLength);
-          const skinPigment = zone * bell(rest.getX(i) / (0.021 + spread * 0.006));
-          const pigment = skinPigment * (1 - fold) + 0.15 * fold + lip * v.marginDarkening * 0.68;
-          anat.setXYZW(
-            i,
-            mix(0.32 * fold + 0.56 * inner, 0.18, hoodSkin),
-            mix(pigment, 0.46 + 0.42 * v.marginDarkening, hoodSkin),
-            mix(0.34 * fold - 0.27 * inner, 0.28, hoodSkin),
-            Math.max(0.006, visible * Math.exp(-deep * 0.068)),
-          );
-          anat2.setXYZW(
-            i,
+
+          // anat.w: smooth physical geometric AO matching body labioSulcusOcc across the outer join.
+          const sulcusAo = 1 - (0.18 + 0.12 * tucked) * weights.sulcus * detail;
+          const cleftAo =
+            1 - (0.13 + 0.1 * tucked) * fold * (1 - weights.edgePeak) * (1 - glansMask);
+          const outerSulcusOcc = bell((Math.abs(restX) - sulcusX) / 0.0072) * zone * weights.join;
+          const baseOpen =
+            sulcusAo *
+            cleftAo *
+            (1 - 0.34 * coronaShadow) *
+            (1 - 0.26 * meatusMask) *
+            (1 - 0.24 * outerSulcusOcc);
+          const openness = Math.max(0.006, baseOpen * Math.exp(-deep * 0.072));
+
+          // anat2.x: labia minora/hood velvety micro-crepe regime weight (0 on outer majora & glans).
+          const crepeZone = clamp(
+            Math.max(latWall * 0.96, lip * 0.94) * (1 - glansMask) + hoodMask * 0.62,
             0,
-            mix(0.31 * fold + 0.55 * inner, 0.05 + 0.07 * swelling, hoodSkin),
-            mix((0.22 + 0.78 * swelling) * fold, 0.12 + 0.45 * swelling, hoodSkin),
-            mix(1, weights.join, local),
+            1,
           );
+
+          // anat2.y: baseline hydration (matte-satin on outer majora & outer minora; hydrated on mucosa/glans).
+          const rawWet =
+            mucosalRaw * 0.76 + glansMask * 0.2 + weights.sulcus * detail * 0.08 + lip * 0.05;
+          const wetBase = clamp(
+            rawWet * (0.84 + 0.36 * swelling - 0.12 * cold) + 0.12 * swelling * lip,
+            0,
+            1,
+          );
+
+          // anat2.z: physiological vasocongestion (cold vasoconstriction vs semi/aroused engorgement).
+          const engorge = clamp(
+            (0.14 + 0.86 * swelling) *
+              (1 - 0.52 * cold) *
+              Math.max(mucosalRaw, glansMask, fold * 0.78, hoodMask * 0.45),
+            0,
+            1,
+          );
+
+          // anat2.w: wide smooth join weight (1.0 on outer majora flanks, mons & perineal ends).
+          const join = mix(1, weights.join, local);
+
+          anat.setXYZW(i, mucosalRaw, marginPig, glansMask, openness);
+          anat2.setXYZW(i, crepeZone, wetBase, engorge, join);
         }
       }
+      restFrozen = true;
     }
     bed.rows.needsUpdate = true;
     finish();
   }
 
-  update(initial);
+  // Always bake fixed material rest coordinates from the canonical relaxed state first.
+  update("relaxed");
+  if (initial !== "relaxed") update(initial);
   const shown = new THREE.Mesh(geometry, material);
   shown.receiveShadow = true;
   shown.frustumCulled = false;

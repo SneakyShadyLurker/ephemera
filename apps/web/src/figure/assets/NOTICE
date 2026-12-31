@@ -28,8 +28,8 @@ The distribution includes GNM.txt (Apache License 2.0), PhotoHuman.txt,
 ONNX-Runtime.txt and ONNX-ThirdPartyNotices.txt under /licences/.
 
 detail.avif, pores.avif, tint.avif, cloth.avif, socks.avif, face.avif,
-face-age.avif, face-hd.avif, body.avif, areola.avif, intimate.avif and
-iris.avif were generated for this project.
+face-age.avif, face-hd.avif, body.avif, areola.avif, intimate.avif, vulva.avif
+and iris.avif were generated for this project.
 
 The tongue mesh in the GNM oral geometry includes material under the MIT
 License. See https://github.com/google/GNM/blob/main/LICENSE
