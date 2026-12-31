@@ -9,6 +9,7 @@ import {
 } from "./composition.ts";
 import { ART_FAMILIES, type ArtFamily } from "./families.ts";
 import { ideogramFormat, ideogramPrompts } from "./ideogram.ts";
+import { holdsJson } from "./json-answer.ts";
 import { artLayout, type Boxed, type BoxedCover, boxedCover } from "./layout.ts";
 import { ART_LOOKS, type ArtLookId } from "./looks.ts";
 import { mossFormat, mossPrompts, mossSceneFormat, mossScenePrompts, prefixed } from "./moss.ts";
@@ -1226,6 +1227,12 @@ export function artWorkflowPrompts(
     (family !== "moss" || kind === "subject");
   // A structured answer takes the POV keyword and the realism line inside its own fields.
   const { pov = false, photo = false } = requirements;
+  const boxed = artLayout({ family, mossProfile: settings.mossProfile }, kind, surface, {
+    composition,
+    pov,
+  });
+  // JSON has no reader where the graph takes prose: the image model would paint its words.
+  if (family !== "ideogram" && boxed === null && holdsJson(prompt)) return null;
   // Control words are never renderable content, even in a malformed answer.
   const sceneText = surface === "scene" ? prompt.toUpperCase() : "";
   if (sceneText.includes(PHOTO_FALLBACK)) return null;
@@ -1239,17 +1246,11 @@ export function artWorkflowPrompts(
     return estimatedImageTokens(caption) > 4096 ? null : { prompt: caption };
   }
   if (sceneText.includes("NO_PORTRAIT")) {
-    const boxed =
-      family === "moss" &&
-      artLayout({ family, mossProfile: settings.mossProfile }, kind, surface, {
-        composition,
-        pov,
-      }) === "scene";
     if (
       surface !== "scene" ||
       !photo ||
       pov ||
-      boxed ||
+      boxed !== null ||
       family === "ideogram" ||
       !/^NO_PORTRAIT(?:\s|$)/.test(prompt)
     )
@@ -1285,10 +1286,6 @@ export function artWorkflowPrompts(
       expected,
     );
   } else {
-    const boxed = artLayout({ family, mossProfile: settings.mossProfile }, kind, surface, {
-      composition,
-      pov,
-    });
     const size = renderSizeOf(family, surface);
     if (boxed !== null && boxed !== "scene") {
       const { mossTrigger, mossProfile } = settings;

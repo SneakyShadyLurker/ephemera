@@ -7,7 +7,7 @@ export {
   pitchKey,
 } from "./brainstorm.ts";
 export { incompleteForAutomaticKeep } from "./complete.ts";
-export { type PictureRequirements, REPAIR_ART } from "./composition.ts";
+export { type PictureRequirements, REPAIR_ART, REPAIR_PROSE } from "./composition.ts";
 export { ART_FAMILIES, type ArtFamily } from "./families.ts";
 export { artLayout } from "./layout.ts";
 export { legacyBlocks } from "./legacy-blocks.ts";

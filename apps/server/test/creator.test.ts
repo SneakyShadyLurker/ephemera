@@ -21,6 +21,8 @@ import {
   decodeArtFrames,
   imageCardPrompt,
   MEMORY_LIMITS,
+  REPAIR_ART,
+  REPAIR_PROSE,
   REWORK_PRECISE_SYSTEM_PROMPT,
   REWORK_SYSTEM_PROMPT,
   reworkEventSchema,
@@ -593,22 +595,29 @@ describe("POST /api/creator/art", () => {
     expect([upstream.records.length, comfy.state.prompts.size]).toEqual(calls);
   });
 
-  it("has a malformed layout rebuilt once from the source, and never paints it", async () => {
+  it("has an answer in the wrong form rebuilt once from the source, and never paints it", async () => {
     const layout = (...slots: string[]) =>
       JSON.stringify({
         summary: IMAGE_PROMPT,
         items: slots.map((slot) => ({ slot, caption: "A keeper." })),
       });
     const bad = layout("left", "left");
-    for (const [second, last, painted] of [
-      [layout("left", "right"), { type: "done" }, 1],
-      [bad, { type: "error", code: "upstream" }, 0],
+    const good = layout("left", "right");
+    // A group's cover takes a layout, a subject's takes prose.
+    for (const [kind, second, repair, last, painted] of [
+      ["group", good, REPAIR_ART, { type: "done" }, 1],
+      ["group", bad, REPAIR_ART, { type: "error", code: "upstream" }, 0],
+      ["subject", "A keeper by a lamp.", REPAIR_PROSE, { type: "done" }, 1],
+      ["subject", good, REPAIR_PROSE, { type: "error", code: "upstream" }, 0],
     ] as const) {
       const context = setup({ upstream: { turns: [{ chunks: [bad] }, { chunks: [second] }] } });
-      const events = await art(context, { kind: "group", workflow: "moss-fixture" });
+      const events = await art(context, { kind, workflow: "moss-fixture" });
       expect(events.at(-1)).toEqual(last);
       expect(context.upstream.records).toHaveLength(2);
       expect(JSON.stringify(sent(context, 1))).not.toContain(IMAGE_PROMPT);
+      expect(sent(context, 1).messages[0]?.content).toBe(
+        `${artMetaprompt("moss", kind)}\n\n${repair}`,
+      );
       expect(graphs(context)).toHaveLength(painted);
       expectContentFree(context.lines);
     }

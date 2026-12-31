@@ -102,3 +102,7 @@ export const withPov = (text: string) =>
 
 export const REPAIR_ART =
   "Rebuild one complete valid answer from the original notes and instructions. Check the requested people, views, shared identity, exact title, field names and placement. Keep descriptions concise. Remove repetition and secondary scenery before shortening any identifying details or action. Return only the requested answer.";
+
+/* The same where the graph reads prose, without the words on fields and placement that suggest JSON. */
+export const REPAIR_PROSE =
+  "Write one complete answer again from the original notes and instructions, in plain text as they ask, never as JSON or with field names. Return only the requested answer.";

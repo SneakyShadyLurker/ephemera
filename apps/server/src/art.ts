@@ -16,6 +16,7 @@ import {
   PHOTO_FALLBACK,
   type PictureRequirements,
   REPAIR_ART,
+  REPAIR_PROSE,
   REWORK_LIMITS,
   type ReasoningEffort,
   randomSeed,
@@ -390,7 +391,8 @@ async function writePrompts(
   let writing: ArtWriting = source;
   let moment = source.moment;
   let compact = false;
-  let repairing = false;
+  /** What the one rebuild of an unusable answer is told; empty until then. */
+  let repair = "";
   const retryRefusal = upstream.refusalBudget(model);
   const callSettings = upstream.settings(
     effortSettings(resolved.info, options.reasoning),
@@ -402,7 +404,7 @@ async function writePrompts(
     const text = writing.text(portrait !== undefined);
     const base =
       compact && writing.compactInstructions ? writing.compactInstructions() : writing.instructions;
-    const instructions = profile + base + (repairing ? `\n\n${REPAIR_ART}` : "");
+    const instructions = profile + base + repair;
     const room = creatorRoom("art", resolved, options.ratio, [instructions, text], portraitTokens);
     if (room === null) {
       if (compact || !writing.compactInstructions) return failed("too_large");
@@ -445,7 +447,7 @@ async function writePrompts(
       if (!moment) return failed("upstream", "InvalidImagePrompt");
       writing = moment();
       moment = undefined;
-      repairing = false;
+      repair = "";
       compact = false;
       continue;
     }
@@ -470,8 +472,8 @@ async function writePrompts(
         composition: source.composition,
         pov: writing.requirements?.pov ?? false,
       }) !== null;
-    if (!structured || repairing) return failed("upstream", "InvalidImagePrompt");
+    if (repair !== "") return failed("upstream", "InvalidImagePrompt");
     // Rewrite from the original source only. Never echo the failed answer or resubmit a partial completion.
-    repairing = true;
+    repair = `\n\n${structured ? REPAIR_ART : REPAIR_PROSE}`;
   }
 }
