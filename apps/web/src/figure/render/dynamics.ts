@@ -19,8 +19,9 @@ import {
 import {
   ARM_PATCH,
   AXILLARY_TRAVEL,
-  armCapsuleScale,
   EMPTY_HEIGHT,
+  FLANK_GAP,
+  FLANK_STIFFENING,
   INTERFACE_STEPS,
   MAX_CONTACT_STEP,
   medialPlanes,
@@ -929,7 +930,7 @@ export class GpuDynamics {
       slipPack[4 * (baseNodes + i)] = rig.damping[i]!;
       slipPack[4 * (baseNodes + i) + 1] = rig.fascialTether[i]!;
       slipPack[4 * (2 * baseNodes + i)] = rig.breastSupport[i]!;
-      slipPack[4 * (2 * baseNodes + i) + 1] = armCapsuleScale(rig.axillaryTether[i]!);
+      slipPack[4 * (2 * baseNodes + i) + 1] = rig.armScale[i]!;
       slipPack[4 * (2 * baseNodes + i) + 2] = recoveryRegularization(rig, i);
       slipPack[4 * (2 * baseNodes + i) + 3] = rig.deepGlide[i]!;
       slipPack[4 * (3 * baseNodes + i)] = rig.septa[3 * i]!;
@@ -2557,11 +2558,20 @@ export class GpuDynamics {
                   0,
                   float(1).sub(d2.sub(signed.mul(signed)).div(ARM_PATCH * ARM_PATCH)),
                 ).toVar();
-                const depth = clamp(pair.y.sub(signed), 0, MAX_CONTACT_STEP);
-                push.assign(support.mul(support).mul(depth).div(denominator));
-                If(push.greaterThan(0), () => {
+                If(signed.lessThan(pair.y).and(support.greaterThan(0)), () => {
                   const old = previous.sub(posPrevRO.element(j.add(base2U)).xyz);
                   travel.assign(sep.sub(old));
+                  // Same two elastic contributions as resolvePatches.
+                  const depth = pair.y.sub(signed).toVar();
+                  const pressure = min(depth, MAX_CONTACT_STEP).div(denominator).toVar();
+                  If(pair.y.equal(FLANK_GAP), () => {
+                    const index = k.sub(armStart).toVar();
+                    const depths = patchesRO.element(armEnd.add(index.shiftRight(uint(2))));
+                    const rest = depths.element(index.bitAnd(uint(3)));
+                    const extra = clamp(depth.sub(rest), 0, MAX_CONTACT_STEP);
+                    pressure.addAssign(extra.div(pair.w.mul(invDt2).div(FLANK_STIFFENING).add(1)));
+                  });
+                  push.assign(support.mul(support).mul(pressure));
                 });
               });
             }).Else(() => {
@@ -3154,7 +3164,7 @@ export class GpuDynamics {
     const smooth2Pass = makeSmoothPass(dispBRO, dispARW);
 
     // 7. Compose the live skin and anchor the cleft before subdivision.
-    // Mirror settleSkin in the live chest and pelvis frames (6-7 buffers).
+    // Mirror settleSkin in the live chest and pelvis frames (up to 8 buffers).
     const anchorsRO = anchors ? storage(anchors, "vec4").toReadOnly() : null;
     const composeSkinPass = Fn(() => {
       const v = instanceIndex;
@@ -3183,29 +3193,34 @@ export class GpuDynamics {
           skin.assign(mix(skin, bed, anchor.w));
         });
       }
-      if (rig.female) {
-        // Compare only displacement from the individual's skinned pose.
-        // Each end already follows its own joint weights, including the arm.
-        const fold = skinBindingsRO.element(v.add(uint(skinCount))).toVar();
-        If(fold.w.greaterThan(0), () => {
-          const motion = skin.sub(kinSkinRO.element(v).xyz).sub(dispBRO.element(uint(fold.y)).xyz);
-          const relative = tslMulMat4Vector(frameRO, OFF_SPINE3_TO_STAND, motion);
-          const delta = fold.xz.sub(relative.xz).mul(fold.w).toVar();
-          const limit = AXILLARY_TRAVEL * rig.radii.arm;
-          const ratio = dot(delta, delta)
-            .div(limit * limit)
-            .toVar();
-          const gain = float(1).div(sqrt(sqrt(ratio.mul(ratio).add(1))));
-          const shift = vec3(delta.x, 0, delta.y).mul(gain);
-          skin.addAssign(tslMulMat4Vector(frameRO, OFF_STAND_TO_SPINE3, shift));
-        });
-      }
+      // Compare only displacement from the individual's skinned pose.
+      // Each end already follows its own joint weights, including the arm.
+      const fold = skinBindingsRO.element(v.add(uint(skinCount))).toVar();
+      If(fold.w.greaterThan(0), () => {
+        const motion = skin.sub(kinSkinRO.element(v).xyz).sub(dispBRO.element(uint(fold.y)).xyz);
+        const relative = tslMulMat4Vector(frameRO, OFF_SPINE3_TO_STAND, motion);
+        // Let the crease unfold as the upper arm rises or swings forward.
+        const side = tslMulMat4Point(frameRO, OFF_SPINE3_TO_STAND, kinSkinRO.element(v).xyz).x;
+        const raise = side
+          .greaterThan(0)
+          .select(frameRO.element(OFF_DRIVERS).w, frameRO.element(OFF_DRIVERS + 1).x);
+        const support = float(1).sub(smoothstep(0, 0.25, raise));
+        const delta = fold.xz.sub(relative.xz).mul(fold.w).mul(support).toVar();
+        delta.x.mulAssign(smoothstep(1.26, 1.31, tplRestRO.element(v).y));
+        const limit = AXILLARY_TRAVEL * rig.radii.arm;
+        const ratio = dot(delta, delta)
+          .div(limit * limit)
+          .toVar();
+        const gain = float(1).div(sqrt(sqrt(ratio.mul(ratio).add(1))));
+        const shift = vec3(delta.x, 0, delta.y).mul(gain);
+        skin.addAssign(tslMulMat4Vector(frameRO, OFF_STAND_TO_SPINE3, shift));
+      });
       If(clothed.greaterThan(0), () => {
         skin.addAssign(kinSkinRO.element(v.add(uint(skinCount))).xyz);
       });
       const indentation = float(0).toVar();
       if (rig.female) {
-        const inner = skinBindingsRO.element(v.add(uint(skinCount))).toVar();
+        const inner = fold;
         const slope = posRO.element(nodeCount).x;
         If(v.equal(uint(0)), () => {
           // Carry the shared world-space tangent through subdivision. Only
@@ -3242,7 +3257,7 @@ export class GpuDynamics {
     // displacements to the skin, before computing strain or attachments.
     // Reuse both smoothing buffers. The site list contains no duplicates.
     const skinContact: THREE.ComputeNode[] = [];
-    if (rig.female && softMap.armSites.length > 16) {
+    if (softMap.armSites.length > 16) {
       const sites = storage(topology.armSites, "vec4").toReadOnly();
       const rawSites = softMap.armSites;
       const count = rawSites.length / 4 - 4;
@@ -3360,12 +3375,9 @@ export class GpuDynamics {
                   const dr = group.w.mul(point.w.sub(other.w)).toVar();
                   If(dr.lessThan(thickness), () => {
                     const delta = point.xyz.sub(other.xyz).toVar();
-                    const d2 = dot(delta, delta).toVar();
-                    If(d2.lessThan(far2), () => {
-                      const depth = float(thickness)
-                        .sub(dr)
-                        .sub(d2.sub(dr.mul(dr)).mul(curvature))
-                        .toVar();
+                    const tangent = dot(delta, delta).sub(dr.mul(dr)).toVar();
+                    If(tangent.lessThan(far2), () => {
+                      const depth = float(thickness).sub(dr).sub(tangent.mul(curvature)).toVar();
                       If(depth.greaterThan(correction), () => {
                         const peer = sites.element(base.add(k).add(uint(4))).toVar();
                         const split = smoothstep(
@@ -3373,7 +3385,7 @@ export class GpuDynamics {
                           separate,
                           group.w.mul(peer.z.sub(site.z)),
                         );
-                        const proximity = float(1).sub(smoothstep(near2, far2, d2));
+                        const proximity = float(1).sub(smoothstep(near2, far2, tangent));
                         correction.assign(
                           max(correction, depth.mul(split).mul(peer.y).mul(proximity)),
                         );

@@ -386,8 +386,8 @@ fitter holds the stated measurements.
    Without a chest tape, a smaller replacement for the scanned chest
    can use up to 1.5% of body volume as local variation. Small changes
    then keep the same underlying torso. The volume adjustment is
-   capped at 6% and excludes changes introduced
-   by a fitted portrait. When the volume of one side alone exceeds this
+   capped at 6% and excludes local changes to the head and upper arms.
+   When the volume of one side alone exceeds this
    allowance, a fit without a stated bust or outline starts at the lower
    volume target and checks the result after settling.
    `Shape.chest` reports the measured result in cm.
@@ -423,8 +423,7 @@ fitter holds the stated measurements.
    inner lining stay fixed in this pass. Before animation, a signed area
    check on the resting skin corrects near-folds along the jaw, eyelids
    and lip corners in generated and reconstructed heads. Each eye pivot
-   follows the final displacement of its globe. Head volume changes are
-   excluded from the feedback that corrects the body's girths.
+   follows the final displacement of its globe.
 4. Tissue estimates the unloaded shape that would settle into the standing
    scan under gravity. The engine adds the breast and gluteal contours,
    adjusts the inner wall and skin to keep the tissue cells open, then
@@ -1003,12 +1002,27 @@ frame before subdivision.
   so that neighbouring contact cannot pull that skin onto the tangent.
   This is a reduced model. [MRI measurements of compression](https://pubmed.ncbi.nlm.nih.gov/21452705/)
   show substantial variation in deformation between individuals.
-- **Upper-arm pressure.** Standing and moving contact use the same
-  skin patches. The upper arm bone sets the direction of compression.
-  The solver measures separation along that direction, with a 5 mm
-  contact envelope. Contact pressure uses the geometric mean of the
-  participating areas of the two patches and their distance across
-  the surface. During motion both sides can slide, indent and rebound
+- **Upper-arm shape and pressure.** The standing pose samples the fitted
+  ribs and inner arm at the depth of the humerus. The forearm angles
+  out as needed to clear the hip. The model caps that contribution at
+  about 13 degrees, an estimate informed by [measurements of elbow
+  carrying angle](https://pubmed.ncbi.nlm.nih.gov/16338730/). The fitted
+  arm tape and muscle tone set the outer contour between shoulder and
+  elbow. The muscle wall follows the same adjustment as the skin.
+  Contact acts on the free surfaces. The lateral ribs support the
+  weight of the flank, and the crease opens as the shoulder lifts.
+  Standing and moving contact use the same skin patches on the chest,
+  lateral ribs and inner arm. The humerus sets the direction of compression.
+  The solver measures separation along that direction. Flank contacts
+  share the 1.2 mm subdivision clearance even after sliding or lifting
+  the arm. The breast uses a 5 mm envelope. A light spring carries the
+  relaxed fold from first touch. A stiffer spring engages as compression
+  exceeds the fitted resting depth. Both keep acting when motion stops
+  and set the friction limit as the arm slides. The tissue layers
+  provide damping. The inner capsule leaves the outer tenth of the
+  fitted radius for two-way contact before it supports the flank.
+  Pressure depends on the geometric mean of the two patch areas and
+  their distance across the surface. Both sides can indent and rebound
   without changing the arm pose. The armpit fold scales with stature
   and arm girth. In the armpit the shoulder takes a smooth share of
   arm rotation before twist is distributed along the bone. The upper
@@ -1340,8 +1354,9 @@ most of the work is in not shading what nobody sees:
   image. Depth checks reject newly exposed areas and nearby colours limit
   ghosting. When a lock moves, neighbouring hairs can cover the same pixel
   and share its lighting history. Tracing retains more samples where motion
-  permits. Camera cuts, resizes and changes to the subject or materials
-  clear the history.
+  permits, including a second coverage cycle for hair when the pose stays
+  still. Camera cuts, resizes and changes to the subject or materials clear
+  the history.
 - **Nothing for nothing.** Buffers that only shaders write are made by the
   graphics chip itself (`render/blank.ts`), and not filled with zeros from the
   page.

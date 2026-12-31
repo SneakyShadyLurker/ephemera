@@ -2,7 +2,7 @@ import { CONTACT_EPSILON } from "../body/anatomy.ts";
 import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
 import type { EvaluatedPose } from "../body/pose.ts";
 import type { ColoredCage } from "./dynamic.ts";
-import { AXILLARY_TETHER, breastRootDepth, midlineAttachment } from "./material.ts";
+import { breastRootDepth, midlineAttachment } from "./material.ts";
 import type { Tissue } from "./tissue.ts";
 
 type SkinTemplate = Pick<BodyModel, "template" | "skinCount">;
@@ -12,13 +12,6 @@ export const REFERENCE_ARM_RADIUS = 0.045;
 
 /** Maximum transverse travel as a fraction of the fitted upper-arm radius. */
 export const AXILLARY_TRAVEL = 0.35;
-
-// The arm and trunk share skin at the fold. Leave its transverse travel
-// inside the bone proxy so that the capsule cannot wedge the fold open.
-// The paired surface contacts and the free breast keep their full extent.
-export function armCapsuleScale(tether: number): number {
-  return 1 - (AXILLARY_TRAVEL * tether) / AXILLARY_TETHER;
-}
 
 // Keep the fold supported through the last chest contact site. Fading
 // both constraints at once can turn the skin inside out on a bent torso.
@@ -69,7 +62,7 @@ function supportAxilla(
     const ax = Math.abs(x);
     const w =
       0.85 *
-      smooth(AXILLARY_INNER, 0.177, ax) *
+      smooth(0.15, 0.177, ax) *
       smooth(0.27, 0.216, ax) *
       smooth(1.2, 1.26, y) *
       smooth(1.41, CHEST_CONTACT_TOP, y) *
@@ -87,13 +80,15 @@ function supportAxilla(
     const rz = rest[i + 2]! - rest[c + 2]!;
     const ux = (x - T[c]!) * scale;
     const uz = (z - T[c + 2]!) * scale;
+    // Keep the fold open front to back. Restoring the scan's full
+    // lateral span below the crease would carve into the hanging arm.
     bindings[p] = ux - rx;
     bindings[p + 1] = center;
     bindings[p + 2] = uz - rz;
     bindings[p + 3] = w;
     // The center's own correction is zero. Limit the vector as a whole
     // with a smooth transition so it cannot make a ridge in the skin.
-    const dx = (rx + bindings[p]! - (skin[i]! - skin[c]!)) * w;
+    const dx = (rx + bindings[p]! - (skin[i]! - skin[c]!)) * w * smooth(1.26, 1.31, y);
     const dz = (rz + bindings[p + 2]! - (skin[i + 2]! - skin[c + 2]!)) * w;
     const ratio = (dx * dx + dz * dz) / (limit * limit);
     const gain = 1 / Math.sqrt(Math.sqrt(1 + ratio * ratio));
@@ -162,7 +157,7 @@ export function settleSkin(
   const left = breastRootDepth(loadScale[0]);
   const right = breastRootDepth(loadScale[1]);
   const skin = rest.slice();
-  const bindings = new Float32Array((female ? 8 : 4) * skinCount);
+  const bindings = new Float32Array(8 * skinCount);
   for (let v = 0; v < skinCount; v++) {
     const i = 3 * v;
     const p = 4 * v;
@@ -217,7 +212,7 @@ export function settleSkin(
     bindings[p + 1] = smooth(0.7, 0.8, y);
     bindings[p + 3] = -hip;
   }
-  if (female) supportAxilla(model, rest, skin, height, statureCm, armRadius, bindings);
+  supportAxilla(model, rest, skin, height, statureCm, armRadius, bindings);
   return { skin, bindings };
 }
 
@@ -225,10 +220,11 @@ export function settleSkin(
 // sampled, especially on the arm. Recover its contact surface after the
 // displacement transfer, without feeding display smoothing into momentum.
 export const SKIN_CONTACT = {
-  thickness: 0.005,
+  // Only subdivision clearance remains on the rendered surface.
+  thickness: 0.0012,
   minRadius: 0.038,
-  near2: 0.1 ** 2,
-  far2: 0.13 ** 2,
+  near2: 0.025 ** 2,
+  far2: 0.055 ** 2,
   // Exclude the continuous band of skin joining the arm to the torso.
   connected: 0.02,
   separate: 0.039,
@@ -243,6 +239,11 @@ export const SKIN_CONTACT = {
 export function patchCurvature(armRadius: number): number {
   return 1 / (8 * Math.max(SKIN_CONTACT.minRadius, armRadius));
 }
+
+// The open template's humerus runs from (0.176, 1.371) to (0.356, 1.187).
+// Fade out across that line. A radial contact on the far side of the
+// bone would pull the outer deltoid in towards the shaft.
+const innerArm = (x: number, y: number) => smooth(1.56, 1.48, x + y);
 
 /**
  * Each site is [vertex, support, |template x|, group]. The four groups are
@@ -260,7 +261,8 @@ export function armSites({ skinCount, template: T }: SkinTemplate): Float32Array
     if (x <= 0.08 || x >= 0.4 || y <= 0.965 || y >= 1.38) continue;
     const arm = x > 0.196;
     const weight = arm
-      ? smooth(0.196, 0.205, x) *
+      ? innerArm(x, y) *
+        smooth(0.196, 0.205, x) *
         smooth(0.4, 0.36, x) *
         smooth(0.98, 1.055, y) *
         smooth(1.38, 1.32, y) *
@@ -352,13 +354,13 @@ export function resolveArmSkin(
           dy = samples[p + 1]! - samples[q + 1]!,
           dz = samples[p + 2]! - samples[q + 2]!;
         const distance2 = dx * dx + dy * dy + dz * dz;
-        if (distance2 >= SKIN_CONTACT.far2) continue;
         const tangent = distance2 - dr * dr;
+        if (tangent >= SKIN_CONTACT.far2) continue;
         const depth = thickness - dr - curvature * tangent;
         if (depth <= correction) continue;
         const other = 16 + q;
         const split = smooth(connected, separate, direction * (sites[other + 2]! - sites[s + 2]!));
-        const proximity = smooth(SKIN_CONTACT.far2, SKIN_CONTACT.near2, distance2);
+        const proximity = smooth(SKIN_CONTACT.far2, SKIN_CONTACT.near2, tangent);
         correction = Math.max(correction, depth * split * sites[other + 1]! * proximity);
       }
       const share = direction > 0 ? chestShare : 1 - chestShare;
@@ -539,6 +541,14 @@ export function trunkContact(
 
 // The separation kernel integrates to πr²/3 on a flat patch.
 export const ARM_PATCH = 0.026;
+const ARM_ENVELOPE = 0.005;
+// Two deformable pads share the load at the ribs. Use one clearance
+// for every pair, even when sliding brings new neighbours into contact.
+export const FLANK_GAP = Math.fround(SKIN_CONTACT.thickness);
+// Estimated pressure per metre. The first spring supports the relaxed
+// fold. Further compression recruits the tissue under it (100 kPa/m).
+const FLANK_MODULUS = 2_500;
+export const FLANK_STIFFENING = 100_000 / FLANK_MODULUS;
 const ARM_AREA = (Math.PI * ARM_PATCH ** 2) / 3;
 const BREAST = 1,
   GLUTE = 2,
@@ -581,17 +591,18 @@ function opposingColumns(
     if (overhang[i]) region[i] = BREAST;
     else if (female && !armsOnly && ax < 0.18 && z < -0.035 && y < 0.97 && y > 0.6) {
       region[i] = y > 0.755 ? GLUTE : THIGH;
-    } else if (female && ax > 0.225 && ax < 0.39 && y > 1.02 && y < 1.355 && z > -0.07) {
+    } else if (ax > 0.225 && ax < 0.39 && y > 1.02 && y < 1.355 && z > -0.07) {
       region[i] = ARM;
-      coverage[i] = smooth(0.225, 0.225 + 2 * SKIN_CONTACT.thickness, ax);
-    } else if (female && ax > 0.1 && ax < 0.185 && y > 1.115 && y < 1.334 && z > 0.042) {
-      // Include the lateral insertion, even when its relief is below 5 mm.
+      coverage[i] = innerArm(ax, y) * smooth(0.225, 0.225 + 2 * ARM_ENVELOPE, ax);
+    } else if (ax > 0.1 && ax < 0.185 && y > 1.04 && y < 1.334 && z > -0.075) {
+      // Continue around the lateral ribs behind the chest insertion.
       region[i] = FLANK;
       // The flank joins the same continuous fold as the arm. Release
       // contact over two skin clearances on both sides of that join.
-      coverage[i] = smooth(0, 2 * SKIN_CONTACT.thickness, Math.min(z - 0.042, 0.185 - ax));
+      const side = smooth(1.3, 1.24, y) * smooth(-0.075, -0.045, z);
+      coverage[i] = smooth(0.185, 0.175, ax) * Math.max(side, smooth(0.042, 0.052, z));
     }
-    if (region[i]) candidates.push(i);
+    if (region[i] && coverage[i]) candidates.push(i);
   }
   const adjacent = new Set<number>();
   for (let e = 0; e < fibres.length; e += 2) {
@@ -626,21 +637,28 @@ function opposingColumns(
       // Both the spring area and the integration weight use the
       // geometric mean of the two participating footprints. Applying
       // coverage only after solving makes a partial patch too stiff.
-      const patch = Math.sqrt(area[i]! * coverage[i]! * area[j]! * coverage[j]!);
+      // Neighbouring footprints in the continuous armpit share skin.
+      // Only disjoint patches in the open scan can oppose one another.
+      const span = Math.abs(T[ti]! - T[tj]!);
+      const split = arm ? smooth(2 * ARM_PATCH, 3 * ARM_PATCH, span) : 1;
+      if (!split) continue;
+      const patch = split * Math.sqrt(area[i]! * coverage[i]! * area[j]! * coverage[j]!);
       const width = Math.sqrt(patch);
       // For oriented contact, separation means a physical skin clearance
       // along the radius. A staggered pair's 3D distance includes a tangent
       // component and cannot establish either its gap or its preload.
+      const flank = arm && (ri === FLANK || rj === FLANK);
       const gap = arm
-        ? SKIN_CONTACT.thickness
+        ? flank
+          ? FLANK_GAP
+          : ARM_ENVELOPE
         : Math.min(d * 0.96, clamp(0.8 * width, 0.005, 0.022));
-      // The arm and trunk meet in one continuous fold. Ramp contact in
-      // over two skin clearances beyond the end of the fascial tether.
       // Each pair integrates A_i A_j / kernel area, so sampling either
       // surface more densely preserves the load on its neighbour.
       const weight = arm ? Math.min(1, patch / ARM_AREA) : 1;
       const limb = arm ? (ri === ARM ? -1 : 1) * (T[ti]! > 0 ? 1 : 2) : 0;
-      emit(i, j, gap, CONTACT_MODULUS * Math.max(patch, 1e-6), weight, limb);
+      const modulus = flank ? FLANK_MODULUS : CONTACT_MODULUS;
+      emit(i, j, gap, modulus * Math.max(patch, 1e-6), weight, limb);
     }
   }
 }
@@ -664,7 +682,7 @@ export function armNormal(
   arms: Float32Array,
   limb: number,
   normal: Float64Array,
-): void {
+): number {
   const o = 6 * (Math.abs(limb) - 1);
   const ux = arms[o + 3]! - arms[o]!,
     uy = arms[o + 4]! - arms[o + 1]!,
@@ -680,10 +698,12 @@ export function armNormal(
   const ax = rx - t * ux,
     ay = ry - t * uy,
     az = rz - t * uz;
-  const inv = Math.sign(limb) / Math.max(1e-8, long(ax, ay, az));
+  const distance = long(ax, ay, az);
+  const inv = Math.sign(limb) / Math.max(1e-8, distance);
   normal[0] = ax * inv;
   normal[1] = ay * inv;
   normal[2] = az * inv;
+  return distance;
 }
 
 /**
@@ -692,19 +712,23 @@ export function armNormal(
  * Limb is 1 (left) or 2 (right), negated at the arm end. Before armBegin
  * are swept contacts, then contacts with the surface around the humerus.
  * Each entry stores the other column, separation, weighted inverse mass
- * share and compliance divided by the combined inverse mass.
+ * share and compliance divided by the combined inverse mass. After each
+ * row, pack one resting depth per arm pair, four depths per vec4.
  */
 export function contactPatches(
   model: BodyModel,
   tissue: Tissue,
   inverseMass: Float32Array,
   female: boolean,
+  axes: Float32Array,
 ): Float32Array<ArrayBuffer> {
   const n = model.cage.nodes.length;
   const skin = inverseMass.length - n;
   const limbs = new Int8Array(n);
   const rows: number[][] = Array.from({ length: n }, () => []);
   const arms: number[][] = Array.from({ length: n }, () => []);
+  const depths: number[][] = Array.from({ length: n }, () => []);
+  const normal = new Float64Array(3);
   let total = n;
   opposingColumns(model, tissue, female, false, (i, j, gap, stiffness, weight, limb) => {
     const wi = inverseMass[skin + i]!,
@@ -713,12 +737,31 @@ export function contactPatches(
     if (limb) {
       limbs[i] = limb;
       limbs[j] = -limb;
+      let depth = 0;
+      if (gap === FLANK_GAP) {
+        const { x } = tissue;
+        const a = 3 * (skin + i),
+          b = 3 * (skin + j);
+        armNormal(x, limb > 0 ? a : b, axes, limb, normal);
+        const dx = x[a]! - x[b]!,
+          dy = x[a + 1]! - x[b + 1]!,
+          dz = x[a + 2]! - x[b + 2]!;
+        const signed = dx * normal[0]! + dy * normal[1]! + dz * normal[2]!;
+        // The fitted fold is already compressed. Extend that depth
+        // smoothly beyond the standing footprint so sliding onto the
+        // next neighbour doesn't switch the spring on abruptly.
+        const tangent2 = dx * dx + dy * dy + dz * dz - signed * signed;
+        depth = Math.max(0, gap - signed) * smooth(4 * ARM_PATCH ** 2, ARM_PATCH ** 2, tangent2);
+      }
+      depths[i]!.push(depth);
+      depths[j]!.push(depth);
     }
     const list = limb ? arms : rows;
     list[i]!.push(j, gap, (weight * wi) / (wi + wj), compliance);
     list[j]!.push(i, gap, (weight * wj) / (wi + wj), compliance);
     total += 2;
   });
+  for (const row of depths) total += Math.ceil(row.length / 4);
   const table = new Float32Array(4 * total);
   let at = n;
   for (let i = 0; i < n; i++) {
@@ -733,6 +776,8 @@ export function contactPatches(
       at += arms[i]!.length / 4;
     }
     table[4 * i + 1] = at;
+    table.set(depths[i]!, 4 * at);
+    at += Math.ceil(depths[i]!.length / 4);
   }
   return table;
 }
@@ -785,8 +830,16 @@ export function resolvePatches(
         const signed = dx * nx + dy * ny + dz * nz;
         const support = 1 - (d2 - signed * signed) / (ARM_PATCH * ARM_PATCH);
         if (signed >= gap || support <= 0) continue;
-        pressure =
-          (support * support * Math.min(gap - signed, MAX_CONTACT_STEP)) / (1 + compliance);
+        const depth = gap - signed;
+        pressure = Math.min(depth, MAX_CONTACT_STEP) / (1 + compliance);
+        if (gap === FLANK_GAP) {
+          // Both springs keep carrying load during a hold or slow slide.
+          // The tissue itself supplies damping. Neither spring can pull.
+          const rest = table[end + (k - armStart) / 4]!;
+          pressure +=
+            clamp(depth - rest, 0, MAX_CONTACT_STEP) / (1 + compliance / FLANK_STIFFENING);
+        }
+        pressure *= support * support;
       } else {
         const align = dx * ox + dy * oy + dz * oz;
         if (d2 >= gap2 && align >= gap2) continue;

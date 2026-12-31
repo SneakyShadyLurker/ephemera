@@ -618,21 +618,52 @@ export class Poser {
     return [J[i]!, J[i + 1]!, J[i + 2]!];
   }
 
-  /** How far the arms come down, in radians, so that the hands clear the hips. */
-  lowering(P: Float32Array, J: ArrayLike<number>): number {
+  /** Fit the hanging upper arm against the flank, then let the forearm clear the hip. */
+  private restingArm(P: Float32Array, J: ArrayLike<number>) {
     const { template: T, skinCount } = this.model;
     const shoulder = this.at(J, "left_arm");
     const elbow = this.at(J, "left_elbow");
     const hand = this.at(J, "left_hand");
-    let hip = 0;
+    const upper = sub(elbow, shoulder);
+    const length = Math.hypot(upper[0], upper[1]);
+    const forearm = long(...sub(hand, elbow));
+    const ax = upper[0] / length,
+      ay = upper[1] / length;
+    // Sample just below mid-humerus, clear of the shared axillary fold.
+    // A rounded probe discounts points away from the contact line, in
+    // particular the chest in front of the arm. Work in the open scan.
+    const along = 0.58 * length;
+    const depth = shoulder[2] + 0.58 * upper[2];
+    let hip = 0,
+      ribs = 0,
+      medial = 0;
     for (let v = 0; v < skinCount; v++) {
-      const y = T[3 * v + 1]!;
-      if (y > 0.68 && y < 1 && Math.abs(T[3 * v]!) < 0.24) hip = Math.max(hip, P[3 * v]!);
+      const k = 3 * v,
+        x = Math.abs(T[k]!),
+        y = T[k + 1]!;
+      const side = Math.abs(P[k]!);
+      if (y > 0.68 && y < 1 && x < 0.24) hip = Math.max(hip, side);
+      if (y < 1.05 || y > 1.4 || x > 0.38) continue;
+      const dx = side - shoulder[0],
+        dy = P[k + 1]! - shoulder[1],
+        dz = P[k + 2]! - depth;
+      const distance = x < 0.18 ? dy + along : dx * ax + dy * ay - along;
+      const drop = (distance * distance + dz * dz) / (0.32 * length);
+      if (x < 0.18) ribs = Math.max(ribs, side - drop);
+      if (x > 0.2) medial = Math.max(medial, dx * ay - dy * ax - drop);
     }
-    const reach = Math.hypot(...sub(elbow, shoulder)) + Math.hypot(...sub(hand, elbow));
-    const now = Math.atan2(elbow[0] - shoulder[0], shoulder[1] - elbow[1]);
-    const clear = Math.asin(Math.min(0.75, (hip + 0.055 - shoulder[0]) / reach));
-    return now - Math.min(now, Math.max(0.17, clear));
+    // Skin and muscle can yield. Only the inner part of the arm sets
+    // the skeletal angle. The cage solves pressure over the remaining pad.
+    const hang = clamp(Math.atan2(ribs + 0.69 * medial - shoulder[0], along), 0.018, 0.375);
+    const reach = hip + 0.2 * forearm - shoulder[0];
+    const carry = 0.23;
+    const clear = (reach - forearm * Math.sin(carry)) / (length + forearm);
+    const angle = Math.max(hang, Math.asin(clamp(clear, 0, 0.75)));
+    const wrist = (reach - length * Math.sin(angle)) / forearm;
+    return {
+      lower: Math.atan2(ax, -ay) - angle,
+      carry: clamp(Math.asin(clamp(wrist, 0, 1)) - angle, 0, carry),
+    };
   }
 
   /** Base standing-at-ease local joint quaternions for a body's proportions. */
@@ -642,7 +673,7 @@ export class Poser {
       const idx = this.jointMap.get(name);
       if (idx !== undefined) quats[idx] = q;
     };
-    const arms = this.lowering(P, J);
+    const { lower: arms, carry } = this.restingArm(P, J);
     const stance = 0.028;
     for (const [side, s] of [
       ["left", -1],
@@ -654,7 +685,8 @@ export class Poser {
       const lower = quatAxisAngle([0, 0, 1], s * arms * 0.86);
       set(`${side}_arm`, quatMul(lower, quatAxisAngle(upper, -s * 0.12)));
       const bent = quatAxisAngle([1, 0, 0], side === "left" ? -0.2 : -0.27);
-      set(`${side}_elbow`, quatMul(bent, quatAxisAngle(fore, -s * 0.5)));
+      const outward = quatAxisAngle([0, 0, 1], -s * carry);
+      set(`${side}_elbow`, quatMul(outward, quatMul(bent, quatAxisAngle(fore, -s * 0.5))));
       set(`${side}_hand`, quatAxisAngle(fore, -s * 0.5));
       set(`${side}_leg`, quatAxisAngle([0, 0, 1], s * stance));
       set(`${side}_foot`, quatAxisAngle([0, 0, 1], -s * stance));

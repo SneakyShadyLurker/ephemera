@@ -5,6 +5,7 @@ import { ENSEMBLE_SECONDS } from "../body/ensemble.ts";
 import { forwardLoad, IDLE_SECONDS, idleStyle, sampleMotion } from "../body/motion.ts";
 import { type PoseFrame, Poser } from "../body/pose.ts";
 import { CURVY, MAN, shippedModel, specOf, wardrobe } from "../testing.ts";
+import { armNormal, resolvePatches } from "./contact.ts";
 import { type ColorBatch, coloredCageOf, DynamicTissueCpu } from "./dynamic.ts";
 import { Engine, type Shape } from "./engine.ts";
 import { PelvicTissue } from "./pelvic.ts";
@@ -43,6 +44,17 @@ const poseOf = ({ rig }: Shape, frame: PoseFrame | null) =>
     rig.ground,
   );
 const joint = (name: string) => engine.model.jointNames.indexOf(name);
+
+function standingArmAxes(shape: Shape) {
+  const pose = poseOf(shape, null);
+  const axes = new Float32Array(12);
+  for (const [i, name] of ["left_arm", "left_elbow", "right_arm", "right_elbow"].entries()) {
+    const k = 3 * joint(name);
+    axes.set(pose.worldJoints.subarray(k, k + 3), 3 * i);
+  }
+  return axes;
+}
+
 /** A cage node's place on the template. */
 const placeOf = (i: number) => {
   const v = 3 * engine.model.cage.nodes[i]!;
@@ -297,6 +309,110 @@ describe("moving soft tissue", () => {
     expect(struck).toBeGreaterThan(0.003);
     expect(struck).toBeLessThan(0.02);
     expect(other).toBeLessThan(0.0002);
+  });
+
+  it("keeps the same contact distance on return and releases the raised arm", () => {
+    const { rig } = body(dancer);
+    const { patches, settledCage, overhang } = rig;
+    const n = engine.model.cage.nodes.length;
+    const skin = LAYERS * n;
+    const axes = standingArmAxes(body(dancer));
+    // Pairs away from the standing fold can meet again after sliding.
+    const chest = new Set<number>();
+    const flank = new Set<number>();
+    for (let i = 0; i < n; i++) {
+      for (let k = 4 * patches[4 * i + 2]!; k < 4 * patches[4 * i + 1]!; k += 4) {
+        const j = patches[k]!;
+        (overhang[i] || overhang[j] ? chest : flank).add(patches[k + 1]!);
+      }
+    }
+    expect(flank).toEqual(new Set([Math.fround(0.0012)]));
+    expect(chest).toEqual(new Set([Math.fround(0.005)]));
+    // Swing both arm surfaces clear of the trunk. No pressure or
+    // residual drag should remain, including in the other resting folds.
+    const away = settledCage.slice();
+    for (let i = 0; i < n; i++) {
+      const limb = patches[4 * i + 3]!;
+      if (limb < 0) away[3 * (skin + i)]! += limb === -1 ? 0.2 : -0.2;
+    }
+    for (const i of [0, 3, 6, 9]) axes[i]! += i < 6 ? 0.2 : -0.2;
+    const current = away.slice();
+    resolvePatches(patches, current, settledCage, new Float32Array(3 * n), 240 ** 2, axes);
+    expect(current).toEqual(away);
+  });
+
+  it("indents both upper flanks and drags the ribs with a sliding arm on a flat chest", () => {
+    const { rig } = body(MAN);
+    const { model } = engine;
+    const { nodes } = model.cage;
+    const n = nodes.length;
+    const outer = (i: number) => 3 * (LAYERS * n + i);
+    const axes = standingArmAxes(body(MAN));
+    const normal = new Float64Array(3);
+    // Compare the same press with and without paired surface forces.
+    // The muscle, fascia, deep capsules and gravity act on both runs.
+    const patches = rig.patches.slice();
+    for (let i = 0; i < n; i++) patches[4 * i + 1] = patches[4 * i + 2]!;
+    const live = new DynamicTissueCpu(model, rig);
+    const control = new DynamicTissueCpu(model, { ...rig, patches });
+    const advance = (s: number, slip = 0) => {
+      const press = 0.08 * Math.min(1, s / 6);
+      const frame: PoseFrame = {
+        ...neutral,
+        rotations: new Map([
+          ["left_arm", [0, 0, -press] as const],
+          ["right_arm", [0, 0, press] as const],
+        ]),
+      };
+      if (slip) {
+        for (let i = 0; i < n; i++) {
+          if (rig.patches[4 * i + 3]! >= 0) continue;
+          for (const body of [live, control]) body.v[outer(i) + 1]! += slip;
+        }
+      }
+      live.step(frame, 1 / 240);
+      control.step(frame, 1 / 240);
+    };
+    const measure = (side: number, before?: Float32Array) => {
+      let skin = 0,
+        deep = 0,
+        drag = 0,
+        arm = 0,
+        compressed = 0;
+      for (let i = 0; i < n; i++) {
+        const v = 3 * nodes[i]!;
+        if (side * model.template[v]! <= 0) continue;
+        const k = outer(i);
+        const inward = (j: number) => side * (control.x[j]! - live.x[j]!);
+        const limb = rig.patches[4 * i + 3]!;
+        if (limb < 0) arm = Math.max(arm, -inward(k));
+        if (limb <= 0 || model.template[v + 1]! <= 1.2 || model.template[v + 2]! >= 0.042) continue;
+        const radius = armNormal(rig.settledCage, k, axes, limb, normal);
+        if (radius < rig.radii.arm) {
+          // At a loaded site, the rigid backstop must leave a soft pad.
+          expect(rig.radii.arm * rig.armScale[i]!).toBeLessThan(radius - 0.001);
+          compressed = Math.max(compressed, inward(k));
+        }
+        skin = Math.max(skin, inward(k));
+        deep = Math.max(deep, inward(k - 3 * n));
+        drag = Math.max(drag, live.x[k + 1]! - control.x[k + 1]! - (before?.[k + 1] ?? 0));
+      }
+      expect(compressed).toBeGreaterThan(0.0002);
+      expect(skin).toBeGreaterThan(0.001);
+      expect(arm).toBeGreaterThan(0.001);
+      expect(deep).toBeGreaterThan(0.0002);
+      return drag;
+    };
+    // Check an abrupt press and upward slip, then hold the same pose
+    // for 200 ms. Both layers must still be loaded after impact dies out.
+    for (let s = 1; s <= 8; s++) advance(s, s === 7 ? 0.002 * 240 : 0);
+    for (const side of [-1, 1]) expect(measure(side)).toBeGreaterThan(0.00015);
+    for (let s = 9; s <= 56; s++) advance(s);
+    for (const side of [-1, 1]) measure(side);
+    // Compare with the held pose to isolate drag during slow sliding.
+    const held = live.x.map((p, k) => p - control.x[k]!);
+    for (let s = 57; s <= 62; s++) advance(s, 0.08);
+    for (const side of [-1, 1]) expect(measure(side, held)).toBeGreaterThan(0.00015);
   });
 
   it("keeps each side of the chest and the seat off the midline", () => {

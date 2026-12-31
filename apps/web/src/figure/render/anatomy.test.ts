@@ -187,7 +187,8 @@ describe("the refined skin", () => {
     const found = crossings(refined(topology, shape.skin, 4), topology.fineIndex, (v) => {
       const x = Math.abs(place[3 * v]!);
       const [y, z] = [place[3 * v + 1]!, place[3 * v + 2]!];
-      const armpit = x > 0.145 && x < 0.235 && y > 1.235 && y < 1.38 && z > 0 && z < 0.09;
+      // Include both lips of the fold and the medial arm behind the insertion.
+      const armpit = x >= 0.1 && x <= 0.36 && y >= 1.04 && y <= 1.4 && z >= -0.11 && z <= 0.12;
       const underChest = x < 0.16 && y > 1.05 && y < 1.15 && z > 0.04;
       const cleft = x < 0.04 && y > 0.68 && y < 0.795 && z < -0.02;
       return armpit || underChest || cleft;
