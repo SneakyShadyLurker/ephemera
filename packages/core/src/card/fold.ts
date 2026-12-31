@@ -12,7 +12,7 @@ export const LEGACY_BLOCKS = [
 export type LegacyBlock = (typeof LEGACY_BLOCKS)[number];
 
 /** The five removed card fields. */
-export interface LegacyFields {
+interface LegacyFields {
   personality: string;
   scenario: string;
   exampleDialogue: string;

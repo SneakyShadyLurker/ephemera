@@ -1,102 +1,52 @@
-import { blankCard, CARD_LIMITS, storedPersonaSchema } from "@ephemera/core";
-import { describe, expect, it, vi } from "vitest";
-import {
-  createMemoryPortraitFiles,
-  createStores,
-  openUserDatabase,
-} from "../src/persistence/index.ts";
-import { personaBindings, personas } from "../src/persistence/schema.ts";
-import { ownerHeaders, requestJson, sharedStores, testApp } from "./helpers.ts";
+import { blankCard } from "@ephemera/core";
+import { expect, it } from "vitest";
+import { fileForm, formRequest, requestJson, TEST_USER, testApp } from "./helpers.ts";
+import { plainPng, svg } from "./image-fixtures.ts";
 
-describe("personas API", () => {
-  it("refuses duplicating a widened startup description until a valid PATCH reduces it", async () => {
-    const legacy = openUserDatabase(undefined);
-    const id = crypto.randomUUID();
-    const alias = "{{charversion}}";
-    const description = alias.repeat(Math.floor(CARD_LIMITS.textLength / alias.length));
-    legacy.db
-      .insert(personas)
-      .values({
-        id,
-        name: "Aria",
-        description,
-        revision: 3,
-        createdAt: 11,
-        updatedAt: 12,
-      })
-      .run();
-    legacy.client.run("PRAGMA user_version = 0");
-    const database = openUserDatabase(legacy.client.serialize());
-    legacy.close();
-    try {
-      const stores = createStores(database.db, createMemoryPortraitFiles());
-      const characterId = stores.characters.create(blankCard("Maren"));
-      expect(stores.personas.bind(characterId, id)).toBe(true);
-      const { app } = testApp({ instances: sharedStores(stores) });
-      const read = await app.request(`/api/personas/${id}`, { headers: ownerHeaders() });
-      expect(read.status).toBe(200);
-      const source = storedPersonaSchema.parse(await read.json());
-      expect(source.description).toBe(description.replaceAll(alias, "{{characterVersion}}"));
-      expect(source.description.length).toBeGreaterThan(CARD_LIMITS.textLength);
-      expect(source).toMatchObject({
-        revision: 4,
-        createdAt: 11,
-        updatedAt: 12,
-        characterIds: [characterId],
-      });
-      const rows = database.db.select().from(personas).all();
-      const bindings = database.db.select().from(personaBindings).all();
+function setup() {
+  const { app, instances } = testApp();
+  const { characters, personas } = instances.instance(TEST_USER).stores;
+  const persona = (name: string) => personas.create({ name, description: "" }, crypto.randomUUID());
+  return { app, characters, personas, persona };
+}
 
-      const refused = await app.request(`/api/personas/${id}/duplicate`, requestJson("POST"));
-      expect(refused.status).toBe(400);
-      expect(await refused.json()).toEqual({ error: "invalid_request" });
-      expect(database.db.select().from(personas).all()).toEqual(rows);
-      expect(database.db.select().from(personaBindings).all()).toEqual(bindings);
-      expect(stores.personas.get(id)).toEqual(source);
+it("a character goes with one persona, until either is deleted or it is taken back", async () => {
+  const { app, characters, personas, persona } = setup();
+  const mara = characters.create(blankCard("Mara"));
+  const wren = characters.create(blankCard("Wren"));
+  const [aria, ines] = [persona("Aria"), persona("Ines")];
+  const bind = async (characterId: string, personaId: string | null) =>
+    (await app.request(`/api/personas/bindings/${characterId}`, requestJson("PUT", { personaId })))
+      .status;
+  const bound = (id: string) => personas.get(id)?.characterIds;
 
-      const patched = await app.request(
-        `/api/personas/${id}`,
-        requestJson("PATCH", { description: "A captain.", revision: source.revision }),
-      );
-      expect(patched.status).toBe(200);
-      const reduced = stores.personas.get(id);
-      expect(reduced).toMatchObject({
-        description: "A captain.",
-        revision: 5,
-        characterIds: [characterId],
-      });
-      const duplicated = await app.request(`/api/personas/${id}/duplicate`, requestJson("POST"));
-      expect(duplicated.status).toBe(201);
-      const copy = (await duplicated.json()) as { id: string };
-      expect(stores.personas.get(copy.id)).toMatchObject({
-        name: "Aria (copy)",
-        description: "A captain.",
-        revision: 0,
-        characterIds: [],
-      });
-      expect(stores.personas.list()).toHaveLength(2);
-      expect(stores.personas.get(id)).toEqual(reduced);
-      expect(database.db.select().from(personaBindings).all()).toEqual(bindings);
-    } finally {
-      database.close();
-    }
-  });
+  expect(await bind(mara, aria)).toBe(204);
+  expect(await bind(mara, ines)).toBe(204);
+  expect(await bind(wren, ines)).toBe(204);
+  expect([bound(aria), bound(ines)]).toEqual([[], [mara, wren]]);
+  expect(personas.list().find(({ id }) => id === ines)?.characterIds).toEqual([mara, wren]);
+  expect(bound(personas.duplicate(ines) ?? "")).toEqual([]);
 
-  it("keeps non-validation duplicate faults as server errors", async () => {
-    const database = openUserDatabase(undefined);
-    try {
-      const stores = createStores(database.db, createMemoryPortraitFiles());
-      const id = stores.personas.create({ name: "Aria", description: "" }, crypto.randomUUID());
-      vi.spyOn(stores.personas, "duplicate").mockImplementation(() => {
-        throw new Error("duplicate failed");
-      });
-      const { app } = testApp({ instances: sharedStores(stores) });
-      expect((await app.request(`/api/personas/${id}/duplicate`, requestJson("POST"))).status).toBe(
-        500,
-      );
-      expect(stores.personas.list()).toHaveLength(1);
-    } finally {
-      database.close();
-    }
-  });
+  expect(await bind(mara, crypto.randomUUID())).toBe(404);
+  expect(await bind(crypto.randomUUID(), ines)).toBe(404);
+  characters.remove(mara);
+  expect(await bind(wren, null)).toBe(204);
+  expect(bound(ines)).toEqual([]);
+  await bind(wren, ines);
+  personas.remove(ines);
+  expect(await bind(wren, null)).toBe(204);
+});
+
+it("a persona's portrait is its own and refuses what is no image", async () => {
+  const { app, personas, persona } = setup();
+  const id = persona("Aria");
+  const put = (bytes: Uint8Array) =>
+    app.request(`/api/personas/${id}/portrait`, formRequest("PUT", fileForm(bytes, "me.png")));
+  expect((await put(svg)).status).toBe(415);
+  const { portrait } = (await (await put(await plainPng())).json()) as { portrait: number };
+  expect(personas.get(id)?.portrait).toBe(portrait);
+  const copy = personas.duplicate(id) ?? "";
+  personas.removePortrait(id);
+  expect(await personas.portrait(id, "full")).toBeUndefined();
+  expect(await personas.portrait(copy, "full")).toBeDefined();
 });

@@ -41,14 +41,9 @@ export * from "./figure/index.ts";
 export {
   fitsNativeFile,
   isNativeFileAttempt,
-  NATIVE_VERSIONS,
 } from "./file-format.ts";
-export { normalizeExampleDialogue, normalizeMacroAliases } from "./imports/aliases.ts";
-export {
-  emptyImportReport,
-  type ImportReport,
-  importReportSchema,
-} from "./imports/report.ts";
+export { normalizeMacroAliases } from "./imports/aliases.ts";
+export type { ImportReport } from "./imports/report.ts";
 export { own, parseJson, withoutUndefined } from "./json.ts";
 export * from "./lines.ts";
 export * from "./lorebook/index.ts";
@@ -130,8 +125,6 @@ export {
   type Library,
   libraryResponseSchema,
   modelsResponseSchema,
-  PRESET_KINDS,
-  type PresetKind,
   paletteResponseSchema,
   palettesResponseSchema,
   personasResponseSchema,
@@ -149,7 +142,7 @@ export {
   workflowSavedResponseSchema,
   workflowsResponseSchema,
 } from "./responses.ts";
-export { conflictSchema, revisionSchema } from "./revision.ts";
+export { conflictSchema } from "./revision.ts";
 export * from "./scene/index.ts";
 export {
   type ComfyuiWorkflowOption,

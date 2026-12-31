@@ -17,7 +17,7 @@ import { textLength } from "./limits.ts";
  */
 
 /** Where a piece of the description starts and ends, in UTF-16 units. */
-export interface TextRange {
+interface TextRange {
   start: number;
   end: number;
 }
