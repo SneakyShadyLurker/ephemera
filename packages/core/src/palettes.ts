@@ -196,7 +196,7 @@ const washed = (...roles: PaletteRole[]): ContrastGround[] =>
 
 /**
  * Each role's least contrast against the grounds it is read on. Every
- * built-in palette meets them in both schemes (e2e/design.spec.ts); the
+ * built-in palette meets them in both schemes (apps/web palettes/derive.test.ts); the
  * palette editor warns when a custom one does not, and never refuses it.
  */
 export const CONTRAST_FLOORS: readonly {

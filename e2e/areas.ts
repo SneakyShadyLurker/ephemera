@@ -165,7 +165,7 @@ export const AREAS = {
       ...web("signin/", "app/chunk-error.ts", "app/preload.ts", "app/router-package.ts"),
       ...server("boundary.ts", "identity.ts", "shell.ts", "user.ts"),
     ],
-    specs: ["csp.spec.ts", "per-user.spec.ts", "signin.spec.ts"],
+    specs: ["csp.spec.ts", "signin.spec.ts"],
   },
   design: {
     source: [...web("app/", "assets/", "components/", "lib/", "styles.css")],

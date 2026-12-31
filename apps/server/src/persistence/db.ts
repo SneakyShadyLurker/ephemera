@@ -30,7 +30,7 @@ export function configureTemporaryStorage(client: Database) {
  * the server's user does not own cannot be changed: the server refuses to
  * start rather than keep entities where other accounts can read them.
  */
-export function ownerOnly(path: string, mode: number) {
+function ownerOnly(path: string, mode: number) {
   if ((statSync(path).mode & 0o777) === mode) return;
   try {
     chmodSync(path, mode);

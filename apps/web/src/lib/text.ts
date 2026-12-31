@@ -36,7 +36,7 @@ const isLowSurrogate = (unit: number) => unit >= 0xdc00 && unit <= 0xdfff;
  * edit itself put in is cut, never text around it. A text already past its
  * limit may shrink or keep its length, and never grows.
  */
-export function fitChange(
+function fitChange(
   limit: number,
   previous: string,
   next: string,

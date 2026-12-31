@@ -40,11 +40,8 @@ function emptyUserTemplate(): Uint8Array {
  * touches the disk: no journal, no WAL, no temp file. A snapshot SQLite cannot
  * read is `EncryptedFileError("corrupt")`.
  */
-export function openUserDatabase(
-  snapshot: Uint8Array | undefined,
-  migrationsFolder = MIGRATIONS,
-): UserDatabase {
-  if (snapshot === undefined && migrationsFolder === MIGRATIONS) {
+export function openUserDatabase(snapshot: Uint8Array | undefined): UserDatabase {
+  if (snapshot === undefined) {
     const client = Database.deserialize(emptyUserTemplate(), { strict: true });
     try {
       configureTemporaryStorage(client);
@@ -63,26 +60,20 @@ export function openUserDatabase(
     }
   }
   let client: Database;
-  if (snapshot === undefined) {
-    client = new Database(":memory:", { strict: true });
-  } else {
-    try {
-      client = Database.deserialize(snapshot, { strict: true });
-    } catch {
-      throw new EncryptedFileError("corrupt");
-    }
+  try {
+    client = Database.deserialize(snapshot, { strict: true });
+  } catch {
+    throw new EncryptedFileError("corrupt");
   }
   try {
     configureTemporaryStorage(client);
-    if (snapshot !== undefined) {
-      try {
-        // Deserializing accepts any bytes; the first read finds out whether they are a database.
-        client.query("SELECT count(*) FROM sqlite_master").get();
-      } catch {
-        throw new EncryptedFileError("corrupt");
-      }
+    try {
+      // Deserializing accepts any bytes; the first read finds out whether they are a database.
+      client.query("SELECT count(*) FROM sqlite_master").get();
+    } catch {
+      throw new EncryptedFileError("corrupt");
     }
-    const db = migrateDatabase(client, migrationsFolder);
+    const db = migrateDatabase(client, MIGRATIONS);
     const upgraded = upgradeNativeData(client);
     const total = client.query<{ changes: number }, []>("SELECT total_changes() AS changes");
     return {

@@ -3,7 +3,6 @@ import type { Username } from "../identity.ts";
 import { errorClass, type Logger } from "../log.ts";
 import type { StarterCharacter } from "../starter.ts";
 import { createStores } from "./create-stores.ts";
-import { MIGRATIONS } from "./db.ts";
 import {
   decryptSnapshot,
   encryptSnapshot,
@@ -30,7 +29,6 @@ export interface InstanceRegistryOptions {
   idleMs?: number;
   sweepMs?: number;
   now?: () => number;
-  migrationsFolder?: string;
   /** Replaces the atomic encrypted writer; for tests that make writes fail or wait. */
   write?: (path: string, bytes: Uint8Array) => Promise<void>;
   /** The workflow a new user's settings start on: the workflow registry's default. */
@@ -65,7 +63,6 @@ export function createInstanceRegistry(options: InstanceRegistryOptions): Instan
   const idleMs = options.idleMs ?? IDLE_MS;
   const sweepMs = options.sweepMs ?? SWEEP_MS;
   const now = options.now ?? Date.now;
-  const migrationsFolder = options.migrationsFolder ?? MIGRATIONS;
   const write = options.write ?? writeEncryptedFile;
   const map = new Map<Username, Entry>();
   let closed = false;
@@ -90,7 +87,7 @@ export function createInstanceRegistry(options: InstanceRegistryOptions): Instan
       });
       if (existsSync(file)) snapshot = decryptSnapshot(readFileSync(file), { key, username });
     }
-    const database = openUserDatabase(snapshot, migrationsFolder);
+    const database = openUserDatabase(snapshot);
     let stores: Stores;
     try {
       if (file !== undefined) {

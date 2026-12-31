@@ -7,7 +7,7 @@ import { cn } from "@/lib/cn";
  * whole first step (first run, an empty character gallery, not found), a
  * spot for a quieter collection (personas, the library, memories).
  */
-export const ART_WIDTH = {
+const ART_WIDTH = {
   hero: "w-[min(45vw,11.25rem)] tablet:w-[clamp(18.75rem,26vw,22.5rem)]",
   spot: "w-[min(36vw,8.75rem)] tablet:w-[clamp(10rem,14vw,12.5rem)]",
 } as const;
