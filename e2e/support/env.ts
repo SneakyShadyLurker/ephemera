@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { PROXY_KEY_HEADER } from "../../apps/server/src/boundary.ts";
 import { DEFAULT_HOST } from "../../apps/server/src/config.ts";
 import { BOUND_USER_HEADER, USER_HEADER } from "../../apps/server/src/identity.ts";
-import { ALWAYS_SPECS, SPEC_AREAS } from "../areas.ts";
+import { SPECS } from "../areas.ts";
 
 /** Everything the server writes during e2e runs goes under this ignored directory. */
 export const E2E_DIR = new URL("../../.e2e/", import.meta.url).pathname;
@@ -37,11 +37,9 @@ export const RUN_STARTED = `${E2E_DIR}started-at`;
  * `EPHEMERA_E2E_SPECS` to their names); undefined for the whole suite, which
  * an empty value also means.
  */
-const knownSpecs = new Set([...Object.keys(SPEC_AREAS), ...ALWAYS_SPECS]);
-
 export function parseFocusedSpecs(value: string | undefined): string[] | undefined {
   const focused = value?.split(",").filter((name) => name !== "") ?? [];
-  const unknown = focused.filter((name) => !knownSpecs.has(name));
+  const unknown = focused.filter((name) => !SPECS.includes(name));
   if (unknown.length > 0) {
     throw new Error(
       `Unknown EPHEMERA_E2E_SPECS filenames: ${unknown.join(", ")}. Use spec filenames listed in e2e/areas.ts.`,

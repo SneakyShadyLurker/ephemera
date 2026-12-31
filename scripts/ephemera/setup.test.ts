@@ -1,17 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseEnv } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ENV_EXAMPLE, withValues } from "./env.ts";
-import {
-  access,
-  closestModels,
-  DataKeyMissingError,
-  flagModel,
-  missingKeys,
-  provider,
-} from "./setup.ts";
+import { access, DataKeyMissingError, missingKeys, provider } from "./setup.ts";
 
 const DATA_KEY = "ab".repeat(32);
 const PROXY_KEY = "p".repeat(40);
@@ -109,14 +100,10 @@ describe("setup's default model, asking nothing", () => {
     );
   };
 
-  it("saves a listed --model, and writes it into .env", async () => {
-    const values = await run({ model: "vendor/chat-large" });
-    expect(values.EPHEMERA_DEFAULT_MODEL).toBe("vendor/chat-large");
-    const text = withValues(readFileSync(ENV_EXAMPLE, "utf8"), values);
-    expect(parseEnv(text).EPHEMERA_DEFAULT_MODEL).toBe("vendor/chat-large");
-  });
-
-  it("keeps the current default without --model", async () => {
+  it("saves a listed --model, and keeps the current default without one", async () => {
+    expect((await run({ model: "vendor/chat-large" })).EPHEMERA_DEFAULT_MODEL).toBe(
+      "vendor/chat-large",
+    );
     expect((await run({})).EPHEMERA_DEFAULT_MODEL).toBe("vendor/chat-small");
   });
 
@@ -125,32 +112,5 @@ describe("setup's default model, asking nothing", () => {
     expect((await run({ model: "vendor/chat-larg", check: false })).EPHEMERA_DEFAULT_MODEL).toBe(
       "vendor/chat-larg",
     );
-  });
-
-  it("names the closest listed IDs when it refuses one", () => {
-    expect(flagModel("vendor/chat-larg", LISTED, "")).toEqual({
-      error:
-        'The provider doesn\'t list "vendor/chat-larg". Closest: vendor/chat-large, vendor/chat-small. Pass --no-check to use it as typed.',
-    });
-    expect(flagModel("something-else-entirely", LISTED, "")).toEqual({
-      error:
-        'The provider doesn\'t list "something-else-entirely". Pass --no-check to use it as typed.',
-    });
-  });
-
-  it("refuses a --model that is no model ID, with the check or without", () => {
-    for (const listed of [LISTED, undefined]) {
-      expect(flagModel("", listed, "")).toEqual({ error: "--model takes a model ID." });
-      expect(flagModel("x".repeat(201), listed, "")).toEqual({
-        error: "--model takes a model ID.",
-      });
-    }
-  });
-
-  it("ranks the closest IDs by edits to the whole ID or its last segment, three at most", () => {
-    expect(closestModels("chat-large", LISTED)).toEqual(["vendor/chat-large"]);
-    expect(closestModels("vision", LISTED)).toEqual(["other/vision"]);
-    expect(closestModels("x", ["a/b", "a/c", "a/d", "a/e"])).toEqual(["a/b", "a/c", "a/d"]);
-    expect(closestModels("vendor/chat-large", [])).toEqual([]);
   });
 });

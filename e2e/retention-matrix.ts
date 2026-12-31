@@ -1,3 +1,5 @@
+import type { SpecName } from "./areas.ts";
+
 export const SERVER_HOPS = ["S-data", "S-tmp", "S-log", "S-home", "S-repo"] as const;
 export type ServerHop = (typeof SERVER_HOPS)[number];
 
@@ -99,7 +101,7 @@ export const MATRIX_ROWS = {
   wf: { row: "imported workflow: the prompt place's text", owner: "workflows-retention.spec.ts" },
 } as const satisfies Record<
   string,
-  { row: string; owner: string; serverHops?: readonly ServerHop[] }
+  { row: string; owner: SpecName; serverHops?: readonly ServerHop[] }
 >;
 
 export type RowLabel = keyof typeof MATRIX_ROWS;

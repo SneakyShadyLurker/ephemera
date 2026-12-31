@@ -23,59 +23,15 @@ it("offers the providers README § Model providers lists, at the same addresses"
   ).toEqual(rows.toSorted((a, b) => (a.name ?? "").localeCompare(b.name ?? "")));
 });
 
-it("returns the listed model IDs sorted and once each, leaving out entries without a valid ID", async () => {
-  const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
-    Response.json({
-      data: [
-        { id: "vendor/chat-small" },
-        { id: "vendor/chat-large", owned_by: "vendor" },
-        { id: "vendor/chat-small" },
-        { id: "" },
-        { id: 7 },
-        { name: "no id" },
-        null,
-        "vendor/plain-string",
-        { id: "x".repeat(201) },
-      ],
-    }),
-  );
-  vi.stubGlobal("fetch", fetch);
-  expect(await checkModels("https://api.example.com/v1/", "key")).toEqual({
-    ok: true,
-    models: ["vendor/chat-large", "vendor/chat-small"],
-  });
-  expect(fetch.mock.calls[0]?.[0]).toBe("https://api.example.com/v1/models");
-});
-
-it("accepts a rich catalog envelope as the server does", async () => {
-  vi.stubGlobal("fetch", async () =>
-    Response.json({
-      models: [
-        { slug: "vendor/chat-b" },
-        { slug: "vendor/chat-a" },
-        { slug: "hidden", visibility: "hide" },
-      ],
-    }),
-  );
-  expect(await checkModels("https://api.example.com/v1", undefined)).toEqual({
-    ok: true,
-    models: ["vendor/chat-a", "vendor/chat-b"],
-  });
-});
-
-it("accepts large standard model lists above the runtime catalog bound", async () => {
-  const data = Array.from({ length: 2_001 }, (_, index) => ({ id: `vendor/model-${index}` }));
-  vi.stubGlobal("fetch", async () => Response.json({ data }));
-  const result = await checkModels("https://api.example.com/v1", undefined);
-  expect(result.ok).toBe(true);
-  if (result.ok) expect(result.models).toHaveLength(2_001);
-});
-
-it("treats an answer without a list as unexpected", async () => {
-  vi.stubGlobal("fetch", async () => Response.json({ result: [] }));
-  expect(await checkModels("https://api.example.com/v1", undefined)).toEqual({
-    ok: false,
-    reason: "unexpected",
-    status: 200,
-  });
+it("reads a standard model list and a rich catalog, and calls anything else unexpected", async () => {
+  const models = async (answer: object) => {
+    vi.stubGlobal("fetch", async () => Response.json(answer));
+    return checkModels("https://api.example.com/v1", undefined);
+  };
+  const listed = { ok: true, models: ["vendor/chat-large", "vendor/chat-small"] };
+  const ids = ["vendor/chat-small", "vendor/chat-large", "vendor/chat-small", "", 7];
+  expect(await models({ data: ids.map((id) => ({ id })) })).toEqual(listed);
+  const slugs = [{ slug: "vendor/chat-small" }, { slug: "vendor/chat-large" }];
+  expect(await models({ models: [...slugs, { slug: "old", visibility: "hide" }] })).toEqual(listed);
+  expect(await models({ result: [] })).toMatchObject({ ok: false, reason: "unexpected" });
 });

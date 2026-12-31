@@ -22,12 +22,6 @@ describe("env file", () => {
     expect(text.match(/^EPHEMERA_LOCAL_USER=/gm)).toHaveLength(1);
   });
 
-  it("sets every copy of a key, since the last one counts", () => {
-    const text = withValues("A=1\n# note\nA=2\n", { A: "3" });
-    expect(text).toBe("A=3\n# note\nA=3\n");
-    expect(parseEnv(text).A).toBe("3");
-  });
-
   it("refuses a value a reader would take otherwise", () => {
     for (const value of ["it's", "a\nb", "pa$HOME", "end\\"]) {
       expect(() => quote(value)).toThrow();

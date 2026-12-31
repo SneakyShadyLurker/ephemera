@@ -217,7 +217,7 @@ function editDistance(a: string, b: string): number {
  * Up to three listed IDs near `id`, nearest first: few edits from the whole
  * ID or from its last segment (`chat-large` for `vendor/chat-large`).
  */
-export function closestModels(id: string, listed: readonly string[]): string[] {
+function closestModels(id: string, listed: readonly string[]): string[] {
   const typed = id.toLowerCase();
   const near = Math.max(2, Math.floor(typed.length / 3));
   return listed
@@ -239,7 +239,7 @@ export function closestModels(id: string, listed: readonly string[]): string[] {
  * The default model `--yes` saves: the `--model` ID, which must be one the
  * provider lists when it was checked (`listed`), or else the current one.
  */
-export function flagModel(
+function flagModel(
   id: string | undefined,
   listed: readonly string[] | undefined,
   current: string,
