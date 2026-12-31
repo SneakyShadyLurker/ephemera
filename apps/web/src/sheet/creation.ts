@@ -10,7 +10,7 @@
  */
 
 /** What one creation sends, every attempt alike. */
-export interface Creation<Payload> {
+interface Creation<Payload> {
   readonly id: string;
   readonly payload: Payload;
 }

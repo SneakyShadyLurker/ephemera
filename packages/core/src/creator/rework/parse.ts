@@ -32,11 +32,6 @@ interface ChangeRead {
   changes: RawChange[];
   /** Where the next read starts: after the last closed block, never before `from`. */
   next: number;
-  /**
-   * Closed blocks skipped because they lack a field, a replace or (but for a
-   * new greeting or entry) a find, nest another change or leave a tag open.
-   */
-  malformed: number;
 }
 
 interface ReworkAnswer {
@@ -44,7 +39,6 @@ interface ReworkAnswer {
   /** The summary, trimmed; null when absent or empty. */
   summary: string | null;
   problems: ReworkProblem[];
-  malformed: number;
 }
 
 const TOP_OPEN = "<(change|summary)\\s*>";
@@ -63,7 +57,11 @@ function topLevel(answer: string, from: number): Tagged[] {
   }));
 }
 
-/** The four inner tags of a closed block; undefined when the block is malformed. */
+/**
+ * The four inner tags of a closed block; undefined for a malformed one, which
+ * is skipped: it lacks a field, a replace or (but for a new greeting or entry)
+ * a find, nests another change or leaves a tag open.
+ */
 function readBlock(body: string): Omit<RawChange, "at"> | undefined {
   const inner = scan(body, INNER_OPEN);
   if (inner.some((tagged) => tagged.state === "incomplete")) return undefined;
@@ -99,21 +97,19 @@ function readBlock(body: string): Omit<RawChange, "at"> | undefined {
 export function readChanges(answer: string, from: number, seen = 0): ChangeRead {
   const changes: RawChange[] = [];
   let next = from;
-  let malformed = 0;
   for (const tagged of topLevel(answer, from)) {
     if (tagged.state === "incomplete") break;
     next = tagged.end;
     if (tagged.name !== "change") continue;
     const block = readBlock(tagged.body);
-    if (block === undefined) malformed += 1;
-    else changes.push({ ...block, at: seen + changes.length });
+    if (block !== undefined) changes.push({ ...block, at: seen + changes.length });
   }
-  return { changes, next, malformed };
+  return { changes, next };
 }
 
 /** Reads a finished answer: every change, the summary and what is wrong with it as a whole. */
 export function parseReworkAnswer(answer: string): ReworkAnswer {
-  const { changes, malformed } = readChanges(answer, 0);
+  const { changes } = readChanges(answer, 0);
   const blocks = topLevel(answer, 0);
   const summary =
     blocks
@@ -124,5 +120,5 @@ export function parseReworkAnswer(answer: string): ReworkAnswer {
     problems.push("incomplete");
   }
   if (summary === null) problems.push("no_summary");
-  return { changes, summary, problems, malformed };
+  return { changes, summary, problems };
 }

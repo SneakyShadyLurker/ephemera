@@ -15,9 +15,9 @@ import {
  * and the summary, then the field bullet naming every field key. Product
  * content, as the prompts are.
  */
-export const CHANGE_BLOCKS =
+const CHANGE_BLOCKS =
   "Answer only with change blocks followed by one summary, nothing outside them. Write each change block as <change>…</change> with each of its parts wrapped in a tag of the same name, and the summary as <summary>…</summary>. Each change block holds, in order:";
-export const FIELD_KEYS =
+const FIELD_KEYS =
   "- field: which field the change is in, one of name, description, firstMessage, alternate_greeting_1 (and so on, as numbered in the card), alternate_greeting_new, creatorNotes, characterNote, tags, and for the lorebook entry_1 (an entry's content, numbered as in the card), entry_1_name, entry_1_keys, and entry_new_1, entry_new_1_name, entry_new_1_keys for an entry you add (number further new entries 2, 3 and so on).";
 
 /*
