@@ -1,6 +1,5 @@
-import { createWriteStream } from "node:fs";
-import { mkdir, readFile, rm } from "node:fs/promises";
-import type { Page } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
+import { toPortrait } from "../apps/server/src/images.ts";
 import { expectUpstreamAborted, upstreamRecords } from "./support/chat.ts";
 import {
   ART_TIMEOUT,
@@ -8,10 +7,9 @@ import {
   brainstorm,
   COPY,
   type ComfyScope,
-  comfyScope,
-  createCard,
   expectBatch,
   ideaRows,
+  listCharacters,
   portraits,
   recordArt,
   showcaseAction,
@@ -20,423 +18,376 @@ import {
   brainstormIdea,
   brainstormRequest,
   cardName,
+  keptBase,
   mark,
+  noisyPortraitPng,
   ownerDescription,
 } from "./support/creator-fixtures.ts";
-import { patchSettings } from "./support/entities.ts";
-import { CANARY_MARKER, CREATOR_RESTART, canary } from "./support/env.ts";
-import { stopServer } from "./support/own-server.ts";
+import { choose, patchSettings } from "./support/entities.ts";
+import { CANARY_MARKER, canary, integrationHeaders } from "./support/env.ts";
 import {
-  expectBackForwardRestoresNothing,
-  expectClipboardUnchanged,
-  expectNoPageFaults,
-  expectProfileClean,
-  expectStorageEmpty,
-  expectUrlsClean,
-  MATRIX_ROWS,
-  matrixRow,
-  openProfile,
-  type RowLabel,
+  expectFieldsClean,
+  expectOnServers,
+  expectPageWithout,
+  journey,
   recordClass,
-  writeClipboardSentinel,
+  type ServerContent,
 } from "./support/retention.ts";
-import { dataDirContaining, filesContaining, holds } from "./support/scan.ts";
-import { expect, test } from "./support/test.ts";
-
-/*
- * Retention matrix, creation drafts (docs/ARCHITECTURE.md § Retention
- * matrix): the owner's description, the card before Keep, the image prompt,
- * the candidate portraits and a brainstorm's request, feedback and ideas,
- * along each path a creation can take. Every
- * mark of a row derives from one canary of its label
- * (e2e/support/creator-fixtures.ts), so the server cells in
- * e2e/server-writes.check.ts find any of them, the portraits' base64 forms
- * included. A row proves each draft existed (in the tab, at the mock upstream
- * or at the mock ComfyUI), then runs the browser cells; ComfyUI must hold
- * nothing of the run afterwards.
- */
-
-/** A page of the app shows nothing a creation held: no text in any field, no card. */
-async function expectCreatorEmpty(page: Page) {
-  await expect(page.locator("main")).toBeVisible();
-  const values = await page
-    .locator("textarea, input")
-    .evaluateAll((fields) => fields.map((field) => (field as HTMLInputElement).value));
-  expect(values.filter((value) => value.includes(CANARY_MARKER))).toEqual([]);
-  if (new URL(page.url()).pathname === "/characters/create") {
-    // A new document starts at an empty description with the default Subject kind.
-    await expect(page.getByRole("textbox", { name: COPY.subject.field })).toHaveValue("");
-    await expect(page.getByRole("button", { name: "Change from Subject" })).toBeVisible();
-    await expect(portraits(page)).toHaveCount(0);
-  }
-}
-
-/** Where every row starts, what B-bf finds once back, and the time a row may take. */
-const CREATOR = { start: "/characters", expectEmpty: expectCreatorEmpty, timeout: 60_000 };
+import { FRAGMENT_OFFSETS, holds, imageFragments } from "./support/scan.ts";
+import {
+  asStoredPortrait,
+  createArtCharacter,
+  newArt,
+  openStudio,
+  storedPortrait,
+  studio,
+  useAsPortrait,
+} from "./support/sheet-art.ts";
+import { appOrigin, expect, test } from "./support/test.ts";
+import type { MockModel } from "./support/upstream.ts";
+import { letPass } from "./support/waits.ts";
 
 /**
- * Writes a Subject card from a canary of `label` and waits for its four
- * portraits: the description reached the upstream, the card the tab, the
- * image prompt ComfyUI and the portraits the tab, each proven.
+ * Creation's rows of the retention matrix (e2e/retention-matrix.ts). Every
+ * mark of a draft derives from one canary: the description, the card, the
+ * image prompt, the portraits, a direction, a brainstorm's request and ideas
+ * (e2e/support/creator-fixtures.ts). ComfyUI must hold nothing of a run
+ * afterwards.
  */
-async function showcase(
+
+/** Writes a Subject card from a canary of `label`. */
+async function writeCard(
   page: Page,
-  scope: ComfyScope,
-  label: RowLabel,
-): Promise<{ base: string; art: Awaited<ReturnType<typeof recordArt>> }> {
+  label: string,
+  model: MockModel = "mock-fast",
+  script?: "retry",
+) {
   const base = canary(label);
-  const art = await recordArt(page);
-  await createCard(page, {
-    kind: "subject",
-    description: ownerDescription(base),
-    model: "mock-fast",
-  });
-  await expect(page.locator("main")).toContainText(mark(base, "card"));
-  expect(await upstreamRecords(mark(base, "desc"))).toHaveLength(1);
-  await art.expectPortraits(base);
-  await expectBatch(page);
-  expect((await scope.state(mark(base, "prompt"))).containing).toBe(4);
-  return { base, art };
+  if (new URL(page.url()).pathname !== "/characters/create") await page.goto("/characters/create");
+  await page
+    .getByRole("textbox", { name: COPY.subject.field })
+    .fill(ownerDescription(base, script));
+  await choose(page, "Model", model);
+  await page.getByRole("button", { name: COPY.subject.create }).click();
+  return base;
 }
 
-matrixRow(
-  "crok",
-  async ({ comfy, page }) => {
-    const scope = await comfy({ mode: "plain" });
-    const { base, art } = await showcase(page, scope, "crok");
-    // A direction for new art reaches the model, and a second batch follows from it.
-    const direction = page.getByRole("textbox", { name: "Direction for the next art" });
-    await direction.fill(`At dusk ${mark(base, "steer")}`);
-    await direction.press("Enter");
-    await art.expectPortraits(base, 2);
-    expect(await upstreamRecords(mark(base, "steer"))).toHaveLength(1);
-    await portraits(page).getByRole("radio").nth(3).click();
-    await expect(portraits(page).getByRole("radio").nth(3)).toHaveAttribute("aria-checked", "true");
-    await scope.expectClean();
-  },
-  CREATOR,
-);
+/** No field holds a draft; a new document starts at an empty description. */
+async function expectCreatorEmpty(page: Page) {
+  await expectFieldsClean(page);
+  await expect(portraits(page)).toHaveCount(0);
+  if (new URL(page.url()).pathname === "/characters/create")
+    await expect(page.getByRole("textbox", { name: COPY.subject.field })).toHaveValue("");
+}
 
-matrixRow(
-  "crdiscard",
-  async ({ comfy, page }) => {
-    const scope = await comfy({ mode: "private" });
-    const { base } = await showcase(page, scope, "crdiscard");
-    await showcaseAction(page, "Discard");
-    // Back at the description, which is kept; the card and its portraits are gone.
-    await expect(page.getByRole("textbox", { name: "Who do you want to meet?" })).toHaveValue(
-      ownerDescription(base),
-    );
-    await expect(portraits(page)).toHaveCount(0);
-    await expect(page.locator("main")).not.toContainText(mark(base, "card"));
-    await scope.expectClean();
-  },
-  CREATOR,
-);
-
-matrixRow(
-  "crrewrite",
-  async ({ comfy, page }) => {
-    const scope = await comfy({ mode: "plain" });
-    const { base, art } = await showcase(page, scope, "crrewrite");
-    await showcaseAction(page, "Rewrite");
-    // The model writes the card again from the same description, and new portraits follow.
-    await art.expectPortraits(base, 2);
-    await expectBatch(page);
-    expect(await upstreamRecords(mark(base, "desc"))).toHaveLength(2);
-    await scope.expectClean();
-    expect((await scope.state(mark(base, "prompt"))).containing).toBe(8);
-  },
-  CREATOR,
-);
-
-matrixRow(
-  "crretry",
-  async ({ page }) => {
-    // The first draft has no opening, so the server sends it back and the model writes the card again.
-    const base = canary("crretry");
-    await createCard(page, {
-      kind: "subject",
-      description: ownerDescription(base, "retry"),
-      model: "mock-fast",
-    });
-    await expect(
-      page.getByText("The first draft was missing parts, so the card is being written again."),
-    ).toBeVisible();
-    await expect(page.getByRole("heading", { name: cardName("subject", base) })).toBeVisible();
-    await expect(page.locator("main")).toContainText(mark(base, "card"));
-    // The draft existed: it went back to the model as the retry's assistant turn.
-    const calls = await upstreamRecords(mark(base, "desc"));
-    expect(calls).toHaveLength(2);
-    expect(calls[1]?.messages.find((message) => message.role === "assistant")?.content).toContain(
-      mark(base, "draft"),
-    );
-    expect(await page.content()).not.toContain(mark(base, "draft"));
-  },
-  CREATOR,
-);
-
-matrixRow(
-  "crstop",
-  async ({ page }) => {
-    const base = canary("crstop");
-    await createCard(page, {
-      kind: "subject",
-      description: ownerDescription(base),
-      model: "mock-slow",
-    });
-    await expect(page.locator("main")).toContainText(mark(base, "card"));
-    await page.getByRole("button", { name: "Stop" }).click();
-    await expect(
-      page.getByText("Stopped. What was written is kept, but the card is incomplete."),
-    ).toBeVisible();
-    await expectUpstreamAborted(mark(base, "desc"));
-  },
-  CREATOR,
-);
-
-matrixRow(
-  "crerr",
-  async ({ page }) => {
-    // The mock's error body echoes the description; the app must not pass it on anywhere.
-    const base = canary("crerr");
-    await createCard(page, {
-      kind: "subject",
-      description: ownerDescription(base),
-      model: "mock-error",
-    });
-    await expect(
-      page.getByText("The model stopped before the card was complete. Rewrite to try again."),
-    ).toBeVisible();
-    expect(await upstreamRecords(mark(base, "desc"))).toHaveLength(1);
-    expect(await page.content()).not.toContain(mark(base, "desc"));
-  },
-  CREATOR,
-);
-
-matrixRow(
-  "crcomfy",
-  async ({ comfy, page }) => {
-    const scope = await comfy({ mode: "private", fail: true });
-    const base = canary("crcomfy");
-    await createCard(page, {
-      kind: "subject",
-      description: ownerDescription(base),
-      model: "mock-fast",
-    });
-    await expect(page.locator("main")).toContainText(mark(base, "card"));
-    await expect(
-      page.getByText("Portraits unavailable. Try the art again or keep the card without it."),
-    ).toBeVisible({ timeout: ART_TIMEOUT });
-    expect((await scope.state(mark(base, "prompt"))).containing).toBe(1);
-    await scope.expectClean();
-    expect((await scope.state()).released).toBe(1);
-  },
-  CREATOR,
-);
-
-matrixRow(
-  "crnav",
-  async ({ comfy, page }) => {
-    const scope = await comfy({ mode: "plain", stall: true });
-    const base = canary("crnav");
-    await createCard(page, {
-      kind: "subject",
-      description: ownerDescription(base),
-      model: "mock-fast",
-    });
-    await expect(page.locator("main")).toContainText(mark(base, "card"));
-    // The portraits are being painted when the owner leaves.
-    await expect
-      .poll(async () => {
-        const state = await scope.state(mark(base, "prompt"));
-        return state.containing === 1 && state.running;
-      })
-      .toBe(true);
-    await page.getByRole("main").getByRole("link", { name: "Characters", exact: true }).click();
-    const leave = page.getByRole("alertdialog", { name: "Leave and lose it?" });
-    await leave.getByRole("button", { name: "Leave" }).click();
-    await expect(page).toHaveURL(/\/characters$/);
-    // Leaving aborted the art request: ComfyUI interrupted the run and holds nothing of it.
-    await scope.expectClean();
-    expect((await scope.state()).interrupted).toBe(1);
-  },
-  CREATOR,
-);
-
-matrixRow(
-  "crbrain",
-  async ({ page }) => {
-    const base = canary("crbrain");
-    const request = brainstormRequest(base, { kind: "scenario" });
-    const rows = ideaRows(page);
-    const feedback = page.getByRole("textbox", { name: BRAINSTORM_COPY.feedback });
-    const complete = page.getByRole("status").filter({ hasText: BRAINSTORM_COPY.complete });
-    await brainstorm(page, { request, model: "mock-fast" });
-    await expect(rows).toHaveCount(10);
-    await expect(rows.first()).toContainText(mark(base, "idea"));
-    // The classifier and the list each got the request.
-    expect(await upstreamRecords(mark(base, "ask"))).toHaveLength(2);
-    await feedback.fill(`Make them darker. ${mark(base, "tune")}`);
-    await page.getByRole("button", { name: "Send adjustment", exact: true }).first().click();
-    await expect(rows.first()).toContainText(brainstormIdea("scenario", base, 2, 1).pitch);
-    await expect(complete).toBeVisible();
-    // A brainstorm call is recorded by its request; the feedback follows in its messages.
-    const tuned = await upstreamRecords(mark(base, "ask"));
-    expect(tuned).toHaveLength(3);
-    expect(JSON.stringify(tuned.at(-1)?.messages)).toContain(mark(base, "tune"));
-
-    // Leaving the screen with feedback still unsent drops the session; it cannot reappear on return.
-    await feedback.fill(`Keep 2. ${mark(base, "tune")}`);
-    await page.getByRole("main").getByRole("link", { name: "Characters", exact: true }).click();
-    await expect(page).toHaveURL(/\/characters$/);
-    await page.getByRole("button", { name: "Create with AI" }).first().click();
-    await expectCreatorEmpty(page);
-    await page.locator('[data-stage="brainstorm"]').click();
-    await expect(page.getByRole("textbox", { name: BRAINSTORM_COPY.field })).toHaveValue("");
-    await expect(page.getByRole("list", { name: BRAINSTORM_COPY.list })).toHaveCount(0);
-    expect(await page.content()).not.toContain(base);
-
-    // A session alive in the tab, an unsent draft included, for the browser cells.
-    await brainstorm(page, { request, model: "mock-fast" });
-    await expect(rows.first()).toContainText(mark(base, "idea"));
-    await expect(complete).toBeVisible();
-    await feedback.fill(`Keep 2. ${mark(base, "tune")}`);
-  },
-  CREATOR,
-);
-
-matrixRow(
-  "crreload",
-  async ({ comfy, page }) => {
-    const scope = await comfy({ mode: "plain" });
-    const { base } = await showcase(page, scope, "crreload");
-    await scope.expectClean();
-    // The leave guard asks through beforeunload; the profile accepts.
-    await page.reload();
-    await expectCreatorEmpty(page);
-    expect(await page.content()).not.toContain(mark(base, "card"));
-    await expect(portraits(page)).toHaveCount(0);
-  },
-  { ...CREATOR, skip: { bf: true } },
-);
-
-test(`retention matrix: ${MATRIX_ROWS.crrst.row}`, async ({
-  browserName,
-  ownServer,
-  playwright,
-  user,
-}) => {
-  // A slow card, two stalled batches, three restarts and a profile scan; generous for a loaded machine.
-  test.setTimeout(240_000);
-  const server = CREATOR_RESTART;
-  await rm(server.dir, { recursive: true, force: true });
-  await mkdir(server.tmp, { recursive: true });
-  await mkdir(server.home, { recursive: true });
-  const log = createWriteStream(server.log, { flags: "a" });
-  const startServer = () => ownServer(server, log);
-  let child = await startServer();
-  const scope = await comfyScope({ mode: "plain", stall: true });
-  const profile = await openProfile(playwright[browserName], server.origin, user);
-  const { context, page } = profile;
-  try {
-    await patchSettings(context.request, { comfyuiBaseUrl: scope.address }, server.origin);
-    await page.goto("/characters");
-    const sentinel = await writeClipboardSentinel(page);
-
-    await test.step("crrst: SIGKILL while the card is written, then a restart", async () => {
-      const base = canary("crrst");
-      await createCard(page, {
-        kind: "subject",
-        description: ownerDescription(base),
-        model: "mock-slow",
-      });
-      await expect(page.locator("main")).toContainText(mark(base, "card"));
+journey(
+  "a card with its portraits",
+  async ({ comfy, leave, page, row }) => {
+    const art = await recordArt(page);
+    let batches = 0;
+    const main = page.locator("main");
+    /** The description reached the model, the card and four portraits the tab, the prompt ComfyUI. */
+    const showcase = async (scope: ComfyScope, label: string) => {
+      const base = await writeCard(page, label);
+      await expect(main).toContainText(mark(base, "card"));
       expect(await upstreamRecords(mark(base, "desc"))).toHaveLength(1);
-      await stopServer(child, "SIGKILL");
-      await expect(
-        page.getByText("The model stopped before the card was complete. Rewrite to try again."),
-      ).toBeVisible({ timeout: 15_000 });
-      child = await startServer();
-    });
-
-    /** A new card from the gallery, stopped by `signal` while its portraits are painted. */
-    const stopWhilePainting = async (signal: "SIGTERM" | "SIGKILL") => {
-      const base = canary("crrst");
-      // The leave guard asks through beforeunload and the profile accepts.
-      await createCard(page, {
-        kind: "subject",
-        description: ownerDescription(base),
-        model: "mock-fast",
-      });
-      await expect(page.getByRole("heading", { name: cardName("subject", base) })).toBeVisible();
-      await expect
-        .poll(async () => {
-          const state = await scope.state(mark(base, "prompt"));
-          return state.containing === 1 && state.running;
-        })
-        .toBe(true);
-      await stopServer(child, signal);
-      await expect(
-        page.getByText("Portraits unavailable. Try the art again or keep the card without it."),
-      ).toBeVisible({ timeout: 15_000 });
+      await art.expectPortraits(base, ++batches);
+      await expectBatch(page);
+      expect((await scope.state(mark(base, "prompt"))).containing).toBe(4);
+      await scope.expectClean();
+      return base;
     };
 
-    await test.step("crrst: SIGTERM while the portraits are painted, then a restart", async () => {
-      await stopWhilePainting("SIGTERM");
-      // An orderly stop ends the run and waits for its cleanup: ComfyUI holds nothing of it.
+    const plain = await comfy({ mode: "plain" });
+    await row("crok", async () => {
+      const base = await showcase(plain, "crok");
+      // A direction for new art reaches the model, and a second batch follows from it.
+      const direction = page.getByRole("textbox", { name: "Direction for the next art" });
+      await direction.fill(`At dusk ${mark(base, "steer")}`);
+      await direction.press("Enter");
+      await art.expectPortraits(base, ++batches);
+      expect(await upstreamRecords(mark(base, "steer"))).toHaveLength(1);
+      await plain.expectClean();
+    });
+    await leave();
+    await row("crreload", async () => {
+      await showcase(plain, "crreload");
+      await page.reload();
+      await expectCreatorEmpty(page);
+      await expectPageWithout(page);
+    });
+
+    const worker = await comfy({ mode: "private" });
+    await row("crdiscard", async () => {
+      const base = await showcase(worker, "crdiscard");
+      // The recording reads each stream to its end, which would hide a departure from the server.
+      await page.unroute("**/api/creator/art");
+      await showcaseAction(page, "Rewrite");
+      await expect.poll(async () => (await upstreamRecords(mark(base, "desc"))).length).toBe(2);
+      await expect(main).toContainText(mark(base, "card"));
+      await showcaseAction(page, "Discard");
+      // Back at the description, which is kept; the card and its portraits are gone.
+      await expect(page.getByRole("textbox", { name: COPY.subject.field })).toHaveValue(
+        ownerDescription(base),
+      );
+      await expect(portraits(page)).toHaveCount(0);
+      await expect(main).not.toContainText(mark(base, "card"));
+      await worker.expectClean();
+    });
+    await leave();
+
+    const failing = await comfy({ mode: "private", fail: true });
+    await row("crcomfy", async () => {
+      const base = await writeCard(page, "crcomfy");
+      await expect(main).toContainText(mark(base, "card"));
+      await expect(main).toContainText("Portraits unavailable.", { timeout: ART_TIMEOUT });
+      expect((await failing.state(mark(base, "prompt"))).containing).toBe(1);
+      await failing.expectClean();
+    });
+    await leave();
+
+    const stalling = await comfy({ mode: "plain", stall: true });
+    await row("crnav", async () => {
+      const base = await writeCard(page, "crnav");
+      await expect(main).toContainText(mark(base, "card"));
+      await expect
+        .poll(() => stalling.state(mark(base, "prompt")), { timeout: ART_TIMEOUT })
+        .toMatchObject({ containing: 1, running: true });
+      await main.getByRole("link", { name: "Characters", exact: true }).click();
+      const leaving = page.getByRole("alertdialog", { name: "Leave and lose it?" });
+      await leaving.getByRole("button", { name: "Leave" }).click();
+      await expect(page).toHaveURL(/\/characters$/);
+      // Leaving aborted the art request: ComfyUI interrupted the run and holds nothing of it.
+      await stalling.expectClean();
+      expect((await stalling.state()).interrupted).toBe(1);
+    });
+  },
+  expectCreatorEmpty,
+);
+
+journey(
+  "a card's text and a brainstorm",
+  async ({ leave, page, row }) => {
+    const main = page.locator("main");
+    await row("crretry", async () => {
+      // The first draft has no opening, so it goes back to the model, which writes the card again.
+      const base = await writeCard(page, "crretry", "mock-fast", "retry");
+      await expect(main).toContainText(mark(base, "card"));
+      const calls = await upstreamRecords(mark(base, "desc"));
+      expect(calls).toHaveLength(2);
+      expect(JSON.stringify(calls[1]?.messages)).toContain(mark(base, "draft"));
+      await expectPageWithout(page, mark(base, "draft"));
+    });
+    await leave();
+    await row("crstop", async () => {
+      const base = await writeCard(page, "crstop", "mock-slow");
+      await expect(main).toContainText(mark(base, "card"));
+      await page.getByRole("button", { name: "Stop" }).click();
+      await expect(main).toContainText("Stopped. What was written is kept");
+      await expectUpstreamAborted(mark(base, "desc"));
+    });
+    await leave();
+    await row("crerr", async () => {
+      // The mock's error body echoes the description; the app must not pass it on anywhere.
+      const base = await writeCard(page, "crerr", "mock-error");
+      await expect(main).toContainText("The model stopped before the card was complete.");
+      expect(await upstreamRecords(mark(base, "desc"))).toHaveLength(1);
+      await expectPageWithout(page, mark(base, "desc"));
+    });
+    await leave();
+    await row("crbrain", async () => {
+      const base = canary("crbrain");
+      const ask = brainstormRequest(base, { kind: "scenario" });
+      const ideas = ideaRows(page);
+      const feedback = page.getByRole("textbox", { name: BRAINSTORM_COPY.feedback });
+      await brainstorm(page, { request: ask, model: "mock-fast" });
+      await expect(ideas).toHaveCount(10);
+      await feedback.fill(`Make them darker. ${mark(base, "tune")}`);
+      await page.getByRole("button", { name: "Send adjustment", exact: true }).first().click();
+      await expect(ideas.first()).toContainText(brainstormIdea("scenario", base, 2, 1).pitch);
+      // The classifier and both lists got the request, the second list the feedback too.
+      const calls = await upstreamRecords(mark(base, "ask"));
+      expect(calls).toHaveLength(3);
+      expect(JSON.stringify(calls.at(-1)?.messages)).toContain(mark(base, "tune"));
+
+      await feedback.fill(`Keep 2. ${mark(base, "tune")}`);
+    });
+    // Leaving the screen with feedback unsent drops the session; it cannot reappear on return.
+    await main.getByRole("link", { name: "Characters", exact: true }).click();
+    await expect(page).toHaveURL(/\/characters$/);
+    await page.getByRole("button", { name: "Create with AI" }).first().click();
+    await page.locator('[data-stage="brainstorm"]').click();
+    await expect(page.getByRole("textbox", { name: BRAINSTORM_COPY.field })).toHaveValue("");
+    await expectPageWithout(page);
+  },
+  expectCreatorEmpty,
+);
+
+journey(
+  "new art for a saved character",
+  async ({ comfy, leave, nowhere, offBrowser, page, request, row, stored }) => {
+    await patchSettings(request, { model: "mock-fast" });
+    const scope = await comfy({ mode: "plain", distinct: true });
+    const art = await recordArt(page);
+    const id = await createArtCharacter(request, keptBase(), { portrait: "noisy" });
+    let batches = 0;
+    /** The direction reached the model, the image prompt ComfyUI and the four the tab. */
+    const paint = async (label: string) => {
+      const base = canary(label);
+      await openStudio(page, id);
+      const direction = studio(page).getByRole("textbox", { name: "Direction for the next art" });
+      await direction.fill(`At dusk ${mark(base, "steer")}`);
+      await newArt(page).click();
+      await art.expectPortraits(base, ++batches);
+      await expectBatch(page);
+      expect((await scope.state(mark(base, "prompt"))).containing).toBe(4);
       await scope.expectClean();
-      expect((await scope.state()).interrupted).toBe(1);
-      child = await startServer();
-    });
+      const [sent, ...more] = await upstreamRecords(mark(base, "steer"));
+      expect(more).toEqual([]);
+      return { sent, candidates: art.images() };
+    };
 
-    await test.step("crrst: SIGKILL while the portraits are painted, then a restart", async () => {
-      await stopWhilePainting("SIGKILL");
-      // PRINCIPLES.md 1, ComfyUI: a plain instance keeps the prompt of a run whose client
-      // was killed until it restarts. The stated residual risk, shown rather than hidden.
-      expect(await scope.state()).toMatchObject({ clean: false, running: true });
-      child = await startServer();
+    await row("saok", async () => {
+      await paint("saok");
     });
+    await leave();
+    await row("sause", async () => {
+      const { sent, candidates } = await paint("sause");
+      await portraits(page).getByRole("radio").nth(3).click();
+      await useAsPortrait(page);
+      await expectPageWithout(page);
+      // The chosen one is character data now, byte for byte the server's rebuild of it.
+      const [chosen = Buffer.alloc(0)] = candidates.splice(3);
+      const portrait = await asStoredPortrait(chosen);
+      expect((await storedPortrait(request, id)).png.equals(portrait)).toBe(true);
+      stored.portrait = await imageFragments(portrait, FRAGMENT_OFFSETS.png);
+      // The others are nowhere, nor is the JPEG copy of the old portrait the model was sent.
+      nowhere.unchosen = (
+        await Promise.all(candidates.map((png) => imageFragments(png, FRAGMENT_OFFSETS.png)))
+      ).flat();
+      nowhere.reference = await sentImage(sent?.imageData);
+      offBrowser.push(...nowhere.unchosen, ...nowhere.reference);
+    });
+  },
+  async (page) => {
+    await expect(page.getByRole("textbox", { name: "Description", exact: true })).toBeVisible();
+    await expect(studio(page)).toHaveCount(0);
+    await expectFieldsClean(page);
+  },
+);
 
-    await test.step("B-store", () => expectStorageEmpty(page));
-    await test.step("B-url", () => expectUrlsClean(page));
-    await test.step("B-bf", () => expectBackForwardRestoresNothing(page, expectCreatorEmpty));
-    await test.step("B-clip", () => expectClipboardUnchanged(page, sentinel));
-    await context.close();
-    expectNoPageFaults(profile);
-    await test.step("B-disk", () => expectProfileClean(profile.dir));
-    await stopServer(child, "SIGTERM");
-    await new Promise<void>((resolve) => log.end(resolve));
+/** Fragments of the JPEG the server sent the model, from its data URL. */
+async function sentImage(url: string | null | undefined): Promise<Buffer[]> {
+  expect(url).toMatch(/^data:image\/jpeg;base64,/);
+  return imageFragments(Buffer.from(url?.split(",")[1] ?? "", "base64"), FRAGMENT_OFFSETS.jpeg, {
+    "sent.json": JSON.stringify({ image_url: { url } }),
+  });
+}
 
-    await test.step("S-data", async () => {
-      const scan = await dataDirContaining(server.data, CANARY_MARKER);
-      expect(scan.decrypted).toBeGreaterThan(0);
-      expect(scan).toMatchObject({ hits: [], unreadable: [] });
+/**
+ * An image card request as Atelier's server makes it: an image whose text
+ * chunk, notes and direction carry canaries of `label`. No tab is part of
+ * it, so only the servers' hops are scanned.
+ */
+function imageCard(label: string, user: string, keep?: string) {
+  const base = canary(label);
+  const id = crypto.randomUUID();
+  const png = noisyPortraitPng(`${base}-src`);
+  const form = new FormData();
+  form.set("file", new Blob([new Uint8Array(png)], { type: "image/png" }), "image.png");
+  form.set("id", id);
+  form.set("notes", `An archivist. ${mark(base, "desc")} ${keep ? mark(keep, "keep") : ""}`);
+  form.set("direction", `A retired sea captain. ${mark(base, "steer")}`);
+  const post = (signal: AbortSignal | null = null) =>
+    fetch(`${appOrigin()}/api/creator/card/from-image`, {
+      method: "POST",
+      headers: { ...integrationHeaders(user), Origin: appOrigin(), Accept: "application/x-ndjson" },
+      body: form,
+      signal,
     });
-    await test.step("S-tmp", async () => {
-      expect(await filesContaining(server.tmp, CANARY_MARKER)).toMatchObject({
-        hits: [],
-        unreadable: [],
-      });
+  return { base, id, png, post };
+}
+
+test("retention: image cards", async ({ request, user }) => {
+  test.setTimeout(120_000);
+  const content: ServerContent = { stored: {}, nowhere: {} };
+  /** The notes, direction and image reached the model; neither draft of the image may persist. */
+  const sent = async (label: string, { base, png }: ReturnType<typeof imageCard>, calls = 1) => {
+    expect(await upstreamRecords(mark(base, "steer"))).toHaveLength(calls);
+    const records = await upstreamRecords(mark(base, "desc"));
+    content.nowhere[`${label} sent`] = await sentImage(records[0]?.imageData);
+    const rebuilt = Buffer.from((await toPortrait(new Uint8Array(png))).png);
+    return { records, rebuilt, fragments: await imageFragments(rebuilt, FRAGMENT_OFFSETS.png) };
+  };
+  const events = async (response: Response) => {
+    const text = await response.text();
+    expect(text).not.toContain(CANARY_MARKER);
+    return text
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as { type: string; code?: string });
+  };
+  const expectNoCharacter = async (api: APIRequestContext, id: string) =>
+    expect((await api.get(`/api/characters/${id}`)).status()).toBe(404);
+
+  await test.step("icok", async () => {
+    await patchSettings(request, { model: "mock-fast" });
+    const keep = `imagecard-${crypto.randomUUID().slice(0, 8)}`;
+    const card = imageCard("icok", user, keep);
+    const name = cardName("subject", keep);
+    expect((await events(await card.post())).at(-1)).toEqual({ type: "result", id: card.id, name });
+    const { rebuilt, fragments } = await sent("icok", card);
+    const listed = (await listCharacters(request)).find(({ id }) => id === card.id);
+    expect(listed).toMatchObject({ name, portrait: expect.any(Number) });
+    // The rebuild here is byte for byte the server's portrait, which the other rows rely on.
+    const { png } = await storedPortrait(request, card.id);
+    expect(png.equals(rebuilt)).toBe(true);
+    expect(holds(png, `${card.base}-src`)).toBe(false);
+    content.stored.portrait = fragments;
+    content.stored.card = [mark(keep, "card")];
+    content.nowhere.notes = [mark(keep, "keep")];
+    await recordClass("icok");
+  });
+  for (const [label, model, code, calls] of [
+    // The mock's error body echoes the notes and the direction.
+    ["icerr", "mock-error", "upstream", 1],
+    // Both answers lack the creator notes: the validator accepts them, the strict bar does not.
+    ["icinvalid", "mock-badcard", "invalid_card", 2],
+  ] as const) {
+    await test.step(label, async () => {
+      await patchSettings(request, { model });
+      const card = imageCard(label, user);
+      expect((await events(await card.post())).at(-1)).toEqual({ type: "error", code });
+      const { records, fragments } = await sent(label, card, calls);
+      if (label === "icinvalid")
+        for (const { answer } of records) expect(answer).toContain(mark(card.base, "card"));
+      content.nowhere[`${label} portrait`] = fragments;
+      await expectNoCharacter(request, card.id);
+      await recordClass(label);
     });
-    await test.step("S-log", async () => {
-      const output = await readFile(server.log);
-      // Four starts, all captured.
-      expect(output.toString("utf8").split('"event":"listening"')).toHaveLength(5);
-      expect(holds(output, CANARY_MARKER)).toBe(false);
-    });
-    await test.step("S-home", async () => {
-      expect(await filesContaining(server.home, CANARY_MARKER)).toMatchObject({
-        hits: [],
-        unreadable: [],
-      });
-    });
-    await recordClass("crrst");
-  } finally {
-    await context.close();
-    await stopServer(child, "SIGTERM");
-    log.end();
-    await rm(profile.dir, { recursive: true, force: true });
-    await scope.remove();
   }
+  await test.step("icstop", async () => {
+    // mock-stall answers up to its first `-card` chunk, then holds the stream open.
+    await patchSettings(request, { model: "mock-stall" });
+    const card = imageCard("icstop", user);
+    const caller = new AbortController();
+    const reading = card
+      .post(caller.signal)
+      .then((response) => response.text())
+      .catch(() => undefined);
+    await expect
+      .poll(async () => (await upstreamRecords(mark(card.base, "desc")))[0]?.answer)
+      .toContain(mark(card.base, "card"));
+    // On loopback a flushed frame reaches the server at once; this lets it read it into the draft.
+    await letPass(300);
+    caller.abort();
+    await reading;
+    await expectUpstreamAborted(mark(card.base, "desc"));
+    const { records, fragments } = await sent("icstop", card);
+    expect(records[0]?.completed).toBe(false);
+    content.nowhere["icstop portrait"] = fragments;
+    await expectNoCharacter(request, card.id);
+    await recordClass("icstop");
+  });
+  await expectOnServers(content);
 });
