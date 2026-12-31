@@ -13,7 +13,7 @@
 
 | Task | Start here |
 |---|---|
-| Deploy with Docker, verify retention, or run tests | [Architecture](ARCHITECTURE.md) · [Deployment](ARCHITECTURE.md#deployment) · [Affected tests](ARCHITECTURE.md#affected-tests) |
+| Deploy with Docker, verify retention, or run tests | [Architecture](ARCHITECTURE.md) · [Deployment](ARCHITECTURE.md#deployment) · [Tests](ARCHITECTURE.md#tests) |
 | Understand encryption, storage, sign-in renewal, and settings sync | [Users and storage](STORAGE.md) · [Retention matrix](ARCHITECTURE.md#retention-matrix) |
 | Trace prompt assembly, streaming, retries, and usage accounting | [Generation flow](GENERATION.md) · [Usage accounting](ARCHITECTURE.md#usage-accounting) |
 | Understand how memory and the cast register work | [Memory](MEMORY.md) · [Cast register](CAST.md) |

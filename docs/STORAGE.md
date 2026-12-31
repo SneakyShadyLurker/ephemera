@@ -250,5 +250,5 @@ On HTML responses, `HTMLRewriter` injects non-default `data-theme` and
 `data-palette` attributes and links `/api/palettes.css?v=<latest save>` when
 custom palettes exist, preventing a flash of the wrong theme without inline
 styles or browser storage. Because saved settings are shared across a user's
-tabs, [browser tests](ARCHITECTURE.md#affected-tests) use a fresh username per
+tabs, [browser tests](ARCHITECTURE.md#tests) use a fresh username per
 test.

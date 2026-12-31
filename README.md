@@ -345,13 +345,13 @@ Keep any shared production proxy config separate.
 Tests and checks:
 
 ```sh
-bun run check          # typecheck, lint, unit tests, and persistence audit
+bun run test:affected  # checks, unit tests and browser specs your changes call for
 bun run e2e:browsers   # install Chromium once and after Playwright upgrades
+bun run check          # typecheck, lint, all unit tests, and persistence audit
 bun run test:e2e       # full Playwright browser and retention suite
-bun run test:affected  # check + only browser specs affected by your changes
 ```
 
-See [Affected tests](docs/ARCHITECTURE.md#affected-tests) for focused runs.
+See [Tests](docs/ARCHITECTURE.md#tests) for focused runs and what earns a test.
 
 ## Documentation
 

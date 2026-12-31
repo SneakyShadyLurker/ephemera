@@ -4,7 +4,7 @@
 - Web: [Presentation](WEB.md#presentation) · [Editors and navigation](WEB.md#editor-arrival-and-navigation) · [Chat layout](WEB.md#chat-layout) · [Browser baseline](#browser-baseline)
 - Models: [Generation](GENERATION.md) · [Memory](MEMORY.md) · [Cast](CAST.md) · [Usage](#usage-accounting) · [Creation](CREATION.md#ai-card-creation-and-rework) · [Images](CREATION.md#image-workflows) · [Rework](CREATION.md#ai-rework)
 - Data: [Users and storage](STORAGE.md#users-and-storage) · [Sign-in expiry](STORAGE.md#sign-in-expiry) · [Native files](#native-files) · [Retention matrix](#retention-matrix)
-- Operations: [Development](#development) · [Tests](#affected-tests) · [Deployment checks](#deployment-checks) · [Deployment](#deployment) · [Deploy checklist](#deploy-checklist) · [Local gateway](#local-gateway)
+- Operations: [Development](#development) · [Tests](#tests) · [Deployment checks](#deployment-checks) · [Deployment](#deployment) · [Deploy checklist](#deploy-checklist) · [Local gateway](#local-gateway)
 
 ## Topology
 
@@ -190,35 +190,47 @@ the chat leave guard.
   differences. Both harnesses print numeric diagnostics only and write no
   artifacts.
 
-### Affected tests
+### Tests
 
-| Command | Scope |
+A test earns its place when its failure would matter to a user, a plausible
+edit could cause it unnoticed, and nothing cheaper proves it already. Each
+behavior is proven once, at the lowest level that can:
+
+| Level | Proves |
 |---|---|
-| `bun run check` | Merge gate: 4 parallel typechecks, Biome lint/format, Vitest unit tests, and `audit:persistence` (audits source, direct dependencies, and `apps/web/dist` when built). |
-| `bun run test:e2e` | Builds and audits the SPA, then runs the full Playwright browser and retention suite against mock upstream and mock ComfyUI servers. |
-| `bun run test:affected` | Runs `check`, then only the Playwright specs impacted by committed, staged, unstaged, or untracked changes since `origin/main` (or `--base <ref>`). Use `--dry-run` to print the plan. |
+| Types, Zod schemas, lint | Shapes, exhaustive cases, forbidden APIs. No test repeats them. |
+| `packages/core/src/**/*.test.ts` | The rules: imports, prompt assembly, lorebooks, memory, cast, figures. |
+| `apps/web/src/**/*.test.ts(x)` | Store and helper logic without a browser. |
+| `apps/server/test/*.test.ts` | Routes in process: storage, encryption, isolation between users, the boundary, failures of the services behind them. |
+| `e2e/*.spec.ts` | A few journeys for each feature, what only a real browser does (scroll following, keyboards, focus, policy, axe at phone and desktop width) and the [retention matrix](#retention-matrix). |
 
-Each Playwright test uses a fresh username on checkout-derived ports to avoid
-worktree collisions. `prompt-behavior`, `vast-lorebook`, and `art-transport`
-run in a single-worker serial project to isolate scripted queues and large
-payloads. Playwright retries a failed test once in isolation at the end; a
-test that passes only on retry is marked flaky and **fails the suite**.
-First-failure traces keep DOM snapshots and HAR data without screenshots.
-`figure-studio` draws a [3D figure](FIGURE.md) in full Chromium and needs a
-GPU.
+Copy, class names, pixel values, animation timings, prompt wording and
+combinations that take one path have no tests. A new case extends a table or a
+journey before it becomes a test of its own, and a change removes the tests it
+makes redundant.
 
-Playwright defaults to 75% of logical CPUs; override with
-`bun run test:affected --workers 2`. Run specific specs via
-`EPHEMERA_E2E_SPECS=characters.spec.ts bun run test:e2e` (unknown names fail
-before startup; both test execution and retention teardown use this filter).
-`e2e/areas.ts` maps source prefixes and specs (`SOURCE_AREAS`, `SPEC_AREAS`),
-and `scripts/affected/graph.ts` traces transitive runtime imports (excluding
-type-only imports). Shared or unplaced changes, deleted specs, and dependency
-or config edits select the full suite.
+| Command | Runs |
+|---|---|
+| `bun run test <files>` | The named unit test files. `--project` takes `core`, `server`, `web`, `figure`, `scripts` or `infra`. |
+| `bun run test:affected` | What a change calls for: typecheck, lint, unit tests, `audit:persistence` and the browser specs of the areas that own the changed files. The change is every committed, uncommitted and untracked file against `origin/main` (`--base <ref>`). `--dry-run` prints the plan, `--no-e2e` leaves the browser out, `--workers` sets Playwright's. |
+| `bun run check` | Typecheck, lint, all unit tests and `audit:persistence`. |
+| `bun run test:e2e` | Builds and audits the SPA, then runs every browser spec, or those named in `EPHEMERA_E2E_SPECS=chat.spec.ts,events.spec.ts`. |
 
-Unit tests wait on no production timers (`core` uses `isolate: false`;
-`server` and `web` keep per-file isolation). Lint forbids arbitrary sleeps
-and `networkidle` waits in Playwright specs.
+`e2e/areas.ts` is the one table of product areas: the source each is made of
+and the specs that prove it. A change runs the specs of the areas that own its
+files, not of everything that imports them, since types and unit tests answer
+for the users of a module. Source without an area, dependencies and compiler
+configuration take every spec. The `figure` project builds and settles bodies
+and takes most of the unit suite's time, so it runs only for figure and
+dependency changes.
+
+Each browser test signs in as a user of its own and runs beside the others, on
+ports derived from the checkout. The mock model and ComfyUI servers live in
+`e2e/support`. A failed test runs once more alone at the end. One that passes
+then counts as flaky and still fails the run, with a trace of the first
+failure. `figure-studio` and `figure-portrait` draw a [3D figure](FIGURE.md)
+in full Chromium and need a GPU. Unit tests wait on no production timer, and
+lint forbids sleeps and `networkidle` in specs outside `e2e/support/waits.ts`.
 
 ## Native files
 
@@ -530,8 +542,9 @@ Run from `infra/docker` in a clean checkout of the target commit:
    ```
    Check health probes with
    `docker container inspect --format '{{json .State.Health}}' ephemera`
-   (the container keeps no stdout logs by design), then test sign-in in a
-   browser. Keep `ephemera:previous` until verification passes.
+   (the container keeps no stdout logs by design). A healthy container that
+   passes the contract is a finished deploy. After the first one, also sign in
+   once through your proxy.
 7. Roll back if needed. Stop the container. If upgrades may have modified
    databases, move live `users/` aside for inspection and restore the
    snapshot's `users/` directory as an exact copy (not an overlay). Retag the
@@ -600,7 +613,7 @@ shortcuts, and runs `setup` (or `update` on reruns).
 Ephemera targets current Chromium-based browsers on desktop and Android, and
 Safari on iPhone from iOS 27, in the browser and as a Home Screen app.
 Playwright tests run against bundled desktop Chromium, where
-`touch-keyboard` plays the order in which Safari lays out, scrolls and
+`story-scroll` plays the order in which Safari lays out, scrolls and
 observes; what only Safari paints (its bars, its share sheet) is checked by
 hand on an iPhone or its simulator. The simulator offers no WebGPU, so
 [3D figures](FIGURE.md) need a real one.
