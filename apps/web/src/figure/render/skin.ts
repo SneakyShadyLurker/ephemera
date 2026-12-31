@@ -39,6 +39,7 @@ import { VULVA_UV_SCALE } from "./vulva.ts";
 const {
   abs,
   atan,
+  cameraWorldMatrix,
   cos,
   cross,
   dot,
@@ -53,7 +54,9 @@ const {
   min,
   mix,
   mx_noise_float,
+  normalWorld,
   normalize,
+  positionWorld,
   property,
   sin,
   smoothstep,
@@ -104,17 +107,18 @@ export interface Look extends Relief {
 }
 
 export interface Scans {
-  detail: THREE.Texture;
+  /** 4-layer 2048x2048 body micro-relief DataArrayTexture: supple, sebaceous back, follicular limb, pleated joint. */
+  detail: THREE.DataArrayTexture;
   pores: THREE.Texture;
-  /** Variations in melanin, perfusion and fine body hair coverage. */
-  tint: THREE.Texture;
+  /** 2-layer 2048x2048 DataArrayTexture: L0 (melanin, capillaries, body hair), L1 (striae, keratosis, roughness breakup). */
+  tint: THREE.DataArrayTexture;
   cloth: THREE.Texture;
   socks: THREE.Texture;
-  /** Relative melanin, vascular warmth and sebum on the GNM head chart. */
+  /** Relative melanin, vascular warmth and sebum on the GNM head chart (2K). */
   face: THREE.Texture;
   faceAge: THREE.Texture;
-  /** Clustered freckles, sun spots and small vascular marks. */
-  body: THREE.Texture;
+  /** 2-layer 2048x2048 DataArrayTexture: L0 (freckles, lentigines, vascular), L1 (moles, blemishes, micro-scars). */
+  body: THREE.DataArrayTexture;
   /** 2-panel 4K atlas: left [0..0.5] areola normal+cavity, right [0.5..1] melanin/vascular/pucker. */
   areola: THREE.Texture;
   intimate: THREE.Texture;
@@ -207,30 +211,75 @@ interface Wrap {
   mipmaps?: boolean;
   /** Anisotropy override (defaults to 8 when mipmapped; low-frequency skin maps opt lower). */
   anisotropy?: number;
+  /** When set, unpack a cols x rows sheet of periodic tiles into a WebGPU DataArrayTexture. */
+  grid?: readonly [cols: number, rows: number];
 }
 const tiled: Wrap = { s: THREE.RepeatWrapping };
 const single: Wrap = { s: THREE.ClampToEdgeWrapping };
 // In the GNM chart the first encoded row is V=0, including in the 4K replacement.
 const head: Wrap = { ...single, flipY: false, anisotropy: 4 };
 const SCANS: Record<keyof Scans, readonly [url: string, wrap: Wrap]> = {
-  detail: [detailUrl, { s: THREE.RepeatWrapping, anisotropy: 4 }],
+  detail: [detailUrl, { s: THREE.RepeatWrapping, anisotropy: 4, grid: [2, 2] }],
   pores: [poresUrl, head],
-  tint: [tintUrl, { s: THREE.RepeatWrapping, anisotropy: 2 }],
+  tint: [tintUrl, { s: THREE.RepeatWrapping, anisotropy: 2, grid: [2, 1] }],
   cloth: [clothUrl, tiled],
   socks: [socksUrl, tiled],
   face: [faceUrl, head],
   faceAge: [faceAgeUrl, head],
-  body: [bodyUrl, { ...tiled, anisotropy: 2 }],
+  body: [bodyUrl, { s: THREE.RepeatWrapping, anisotropy: 2, grid: [2, 1] }],
   areola: [areolaUrl, { ...single, anisotropy: 8 }],
   intimate: [intimateUrl, tiled],
   vulva: [vulvaUrl, { ...single, anisotropy: 8 }],
   iris: [irisUrl, single],
 };
 
+/** Slice a periodic cols x rows sheet into a DataArrayTexture with native repeat wrap and per-layer mips. */
+function sliceArrayTexture(
+  bitmap: ImageBitmap,
+  cols: number,
+  rows: number,
+  anisotropy: number,
+): THREE.DataArrayTexture {
+  const w = Math.floor(bitmap.width / cols);
+  const h = Math.floor(bitmap.height / rows);
+  const depth = cols * rows;
+  const layerBytes = w * h * 4;
+  const data = new Uint8Array(layerBytes * depth);
+  const canvas =
+    typeof OffscreenCanvas !== "undefined"
+      ? new OffscreenCanvas(w, h)
+      : Object.assign(document.createElement("canvas"), { width: w, height: h });
+  const ctx = canvas.getContext("2d", { willReadFrequently: true }) as
+    | OffscreenCanvasRenderingContext2D
+    | CanvasRenderingContext2D
+    | null;
+  if (!ctx) throw new Error("2D canvas context unavailable for skin array texture unpacking");
+  let layer = 0;
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) {
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(bitmap, col * w, row * h, w, h, 0, 0, w, h);
+      data.set(ctx.getImageData(0, 0, w, h).data, layer * layerBytes);
+      layer++;
+    }
+  }
+  const map = new THREE.DataArrayTexture(data, w, h, depth);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.magFilter = THREE.LinearFilter;
+  map.minFilter = THREE.LinearMipmapLinearFilter;
+  map.generateMipmaps = true;
+  map.anisotropy = anisotropy;
+  map.colorSpace = THREE.NoColorSpace;
+  map.flipY = false;
+  map.needsUpdate = true;
+  return map;
+}
+
 /**
- * Loads and unpacks the scans beside the page's own work; `uploadScans` hands
- * them to the graphics chip. If one fails or nobody waits any more, the
- * unpacked pictures go at once, those still being unpacked included.
+ * Loads and unpacks the scans beside the page's own work with bounded concurrency to cap
+ * peak decode memory; `uploadScans` hands them to the graphics chip. If one fails or nobody
+ * waits any more, unpacked bitmaps are closed at once.
  */
 export async function loadScans(signal: AbortSignal): Promise<Scans> {
   const given = new AbortController();
@@ -252,36 +301,56 @@ export async function loadScans(signal: AbortSignal): Promise<Scans> {
     return image;
   };
   try {
-    const maps = await Promise.all(
-      Object.entries(SCANS).map(
-        async ([name, [url, { s, flipY = true, mipmaps = true, anisotropy }]]) => {
-          const map = new THREE.Texture(await unpack(url));
-          map.wrapS = s;
-          map.wrapT = s;
-          map.flipY = flipY;
-          map.anisotropy = mipmaps ? (anisotropy ?? 8) : 1;
-          if (!mipmaps) {
-            map.generateMipmaps = false;
-            map.minFilter = THREE.LinearFilter;
+    const entries = Object.entries(SCANS);
+    const out: Record<string, THREE.Texture> = {};
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < entries.length) {
+        const entry = entries[cursor++]!;
+        const [name, [url, { s, flipY = true, mipmaps = true, anisotropy, grid }]] = entry;
+        const bitmap = await unpack(url);
+        if (grid !== undefined) {
+          try {
+            out[name] = sliceArrayTexture(bitmap, grid[0], grid[1], anisotropy ?? 4);
+          } finally {
+            bitmap.close();
           }
-          map.colorSpace = THREE.NoColorSpace;
-          map.needsUpdate = true;
-          return [name, map] as const;
-        },
-      ),
-    );
-    return Object.fromEntries(maps) as unknown as Scans;
+          continue;
+        }
+        const map = new THREE.Texture(bitmap);
+        map.wrapS = s;
+        map.wrapT = s;
+        map.flipY = flipY;
+        map.anisotropy = mipmaps ? (anisotropy ?? 8) : 1;
+        if (!mipmaps) {
+          map.generateMipmaps = false;
+          map.minFilter = THREE.LinearFilter;
+        }
+        map.colorSpace = THREE.NoColorSpace;
+        map.needsUpdate = true;
+        out[name] = map;
+      }
+    };
+    // Cap concurrent AVIF decodes at 2 to limit simultaneous canvas/bitmap decode scratch;
+    // unpacked DataArrayTexture staging (~128 MiB across 4+2+2 2048^2 layers) is freed immediately
+    // by `uploadScans` right after `initTexture`.
+    await Promise.all([worker(), worker()]);
+    return out as unknown as Scans;
   } catch (error) {
     given.abort(error);
     throw error;
   }
 }
 
-/** Release decoded bitmaps as soon as the device has its copy. */
+/** Release decoded bitmaps and array staging bytes as soon as the device has its GPU copy. */
 export function uploadScans(renderer: THREE.WebGPURenderer, scans: Scans): void {
-  for (const map of Object.values(scans) as THREE.Texture<ImageBitmap>[]) {
+  for (const map of Object.values(scans) as THREE.Texture[]) {
     renderer.initTexture(map);
-    map.image.close();
+    if (map instanceof THREE.DataArrayTexture) {
+      (map.image as { data: Uint8Array | null }).data = null;
+    } else if (typeof ImageBitmap !== "undefined" && map.image instanceof ImageBitmap) {
+      map.image.close();
+    }
   }
 }
 
@@ -297,31 +366,6 @@ export const hash33 = (cell: N): N => {
       .add(vec3(p.y, p.x, p.x))
       .mul(vec3(p.z, p.y, p.x)),
   );
-};
-
-/** Seeded pigment ellipsoids in rest space. The widest semi-axis fits
- * inside one lattice cell, including the smooth falloff. */
-const cellSpot = (p: N, radius: number, pixel: N): N => {
-  const cell = floor(p).toVar();
-  const seed = hash33(cell).toVar();
-  const center = seed.mul(1 - 2 * radius).add(radius);
-  const d = p.sub(cell).sub(center).toVar();
-  const axis = fract(seed.mul(vec3(13.71, 17.13, 23.41))).sub(0.5);
-  const size = fract(dot(seed, vec3(7, 11, 19)))
-    .mul(0.32)
-    .add(0.68)
-    .mul(radius);
-  const strength = fract(dot(seed, vec3(17, 5, 13)))
-    .mul(0.36)
-    .add(0.76);
-  const d2 = dot(d, d).add(sq(dot(d, axis)).mul(1.35));
-  const mark = smoothstep(0.28, 1, d2.div(sq(size)))
-    .oneMinus()
-    .mul(strength);
-  // Fade subpixel contrast to the mean pigment coverage. Integrated
-  // falloff × mean cubed size × ellipsoid volume ratio × mean strength.
-  const mean = 2.196 * 0.614 * 0.87 * 0.94 * radius ** 3;
-  return mix(mark, mean, smoothstep(0.42 * radius, 2.2 * radius, pixel));
 };
 
 /**
@@ -388,7 +432,74 @@ interface Laid {
 /** Drop projections that contribute less than this share of a sample. */
 const FAINT = 0.004;
 const SKIN_FAINT = 0.03;
-const GRAIN = 1 / 0.0768; // One 76.8 mm repeat of the fine relief.
+const GRAIN = 1 / 0.1024; // Primary 102.4 mm repeat of each 2K modular micro-relief layer.
+const GRAIN_ALT = 1 / 0.2173; // Incommensurate oblique second octave (reads cleanly at torso & limb distances).
+const TINT0_PITCH = 1 / 0.213; // Melanin, reticular capillaries and body hair.
+const TINT1_PITCH = 1 / 0.257; // Perifollicular stipple and dry/sebum roughness breakup.
+const BODY0_PITCH = 1 / 0.241; // Freckles, lentigines and pinpoint angiomas.
+const BODY1_PITCH = 1 / 0.347; // Sparse moles, blemishes and healed micro-scars.
+
+/** Continuous rest-space anatomical region weights shared by body and attached meshes:
+ * - `back`: sebaceous upper/mid back, shoulders and outer glutes (Detail Layer 1)
+ * - `limb`: follicular thighs, shins, calves, forearms and outer upper arms (Detail Layer 2)
+ * - `joint`: pleated knees, elbows, wrists, ankles, knuckles and neck crease band (Detail Layer 3)
+ * - `ventral`: Voigt's/Futcher's lighter inner-limb skin (volar arms/wrists, inner thighs/calves)
+ */
+function bodyRegions(rest: N, flat: N) {
+  const r = rest.xyz;
+  const ax = abs(r.x);
+  const n = normalize(flat).toVar();
+  const trunk = smoothstep(0.55, 0.45, rest.w);
+  const arm = smoothstep(0.45, 0.55, rest.w);
+
+  // Dorsal sebaceous skin: upper/mid back, shoulder caps, and outer glutes.
+  const backTrunk = smoothstep(0.035, -0.055, r.z)
+    .mul(smoothstep(0.68, 0.82, r.y))
+    .mul(smoothstep(1.45, 1.38, r.y))
+    .mul(trunk);
+  const shoulderCap = smoothstep(1.27, 1.36, r.y)
+    .mul(smoothstep(1.46, 1.4, r.y))
+    .mul(smoothstep(0.11, 0.18, ax));
+  const back = max(backTrunk, shoulderCap).clamp(0, 1).toVar();
+
+  // Ventral-dorsal limb polarity (Voigt's/Futcher's line): inner thighs and volar inner arms.
+  const legBand = smoothstep(0.82, 0.68, r.y).mul(smoothstep(0.06, 0.13, r.y));
+  const innerThigh = legBand
+    .mul(smoothstep(0.15, -0.45, n.x.mul(r.x.sign())))
+    .mul(smoothstep(0.06, -0.03, r.z).mul(0.35).add(0.65));
+  const innerArm = arm.mul(smoothstep(0.54, 0.46, ax)).mul(
+    smoothstep(-0.15, 0.55, n.z)
+      .mul(0.75)
+      .add(smoothstep(0.25, -0.45, n.y).mul(0.25)),
+  );
+  const ventral = max(innerThigh, innerArm).clamp(0, 1).toVar();
+
+  // Outer follicular limb skin (thighs, shins, calves, forearms, outer upper arms).
+  const limb = max(legBand, arm.mul(smoothstep(0.56, 0.46, ax)))
+    .mul(ventral.mul(0.85).oneMinus())
+    .clamp(0, 1)
+    .toVar();
+
+  // Pleated joint/flexor regions (knees, elbows, wrists, ankles, dorsal hands, neck rings).
+  const kneeJ = exp(sq(r.y.sub(0.47).div(0.044)).negate()).mul(smoothstep(0.055, 0.105, ax));
+  const elbowJ = exp(
+    sq(ax.sub(0.356))
+      .add(sq(r.y.sub(1.187)))
+      .div(0.0028)
+      .negate(),
+  ).mul(arm);
+  const wristJ = exp(sq(ax.sub(0.528).div(0.036)).negate()).mul(arm);
+  const ankleJ = exp(sq(r.y.sub(0.088).div(0.036)).negate()).mul(smoothstep(0.06, 0.11, ax));
+  const handJ = smoothstep(0.535, 0.585, ax).mul(arm).mul(0.65);
+  const neckJ = exp(sq(r.y.sub(1.438).div(0.032)).negate())
+    .mul(smoothstep(0.095, 0.05, ax))
+    .mul(0.42);
+  const joint = max(max(kneeJ, elbowJ), max(max(wristJ, ankleJ), max(handJ, neckJ)))
+    .clamp(0, 1)
+    .toVar();
+
+  return { back, limb, joint, ventral };
+}
 
 const triplanarWeights = (facing: N, power: 5 | 8, cutoff: number): N =>
   Fn(() => {
@@ -411,7 +522,7 @@ const triplanarWeights = (facing: N, power: 5 | 8, cutoff: number): N =>
 function laying(
   facing: N,
   { rest, across, down }: Pick<Site, "rest" | "across" | "down">,
-  withLay = true,
+  withBodyDecals = true,
 ) {
   const sides = [(p: N) => p.zy, (p: N) => p.xz, (p: N) => p.xy] as const;
   /** The slope a scan's leaning gives, back on the axes of its side. */
@@ -420,6 +531,8 @@ function laying(
     (q: N) => vec3(q.x, 0, q.y),
     (q: N) => vec3(q.x, q.y, 0),
   ] as const;
+
+  // Standard 2D flipY=true cloth/socks projection.
   const lay = (map: THREE.Texture, scale: number, turn = 0, at: N = rest.xyz): Laid => {
     const w = triplanarWeights(facing, 5, FAINT);
     const c = Math.cos(turn);
@@ -435,8 +548,6 @@ function laying(
           .grad(spread(side(across)), spread(side(down)))
           .toVar();
         tone.addAssign(v.xyz.mul(share));
-        // Tiled maps upload with flipY=true (increasing V goes up the source image),
-        // while the skin/cloth/socks tiles encode downward dH/dy in green; negate G to match +V.
         const q = vec2(v.x.sub(0.5).mul(2), float(0.5).sub(v.y).mul(2));
         const lean = vec2(q.x.mul(c).add(q.y.mul(k)), q.y.mul(c).sub(q.x.mul(k)));
         slope.addAssign(axes[i]!(lean).mul(share));
@@ -445,66 +556,190 @@ function laying(
     return { tone, slope };
   };
 
-  // Project all layers together. Recess and the slope that made it share
-  // a footprint. The second grain runs obliquely at a different pitch,
-  // and colour and marks have independent periods.
-  const skinBase = (scans: Scans, rs: N) => {
+  type DetailWeights = { wTorso: N; wBack: N; wLimb: N; wJoint: N };
+
+  // Continuous 4-layer DataArrayTexture detail tap (flipY=false: R-0.5=+dH/dU, G-0.5=+dH/dV),
+  // using the same renormalized C^1 region weights as skinBase so strain taps never jump.
+  const layDetail = (
+    map: THREE.DataArrayTexture,
+    weights: DetailWeights,
+    scale: number,
+    at: N,
+  ): Laid => {
+    const w = triplanarWeights(facing, 8, SKIN_FAINT);
+    const tone = vec3(0).toVar();
+    const slope = vec3(0).toVar();
+    const { wTorso, wBack, wLimb, wJoint } = weights;
+    sides.forEach((side, i) => {
+      const share = [w.x, w.y, w.z][i]!;
+      If(share.greaterThan(0), () => {
+        const uv = side(at);
+        const dx = side(across);
+        const dy = side(down);
+        const v = vec3(0).toVar();
+        const sample = (layer: N, s: number, wt: N) => {
+          If(wt.greaterThan(0), () => {
+            v.addAssign(
+              texture(map, uv.mul(s)).depth(layer).grad(dx.mul(s), dy.mul(s)).xyz.mul(wt),
+            );
+          });
+        };
+        sample(int(0), scale, wTorso);
+        sample(int(1), scale, wBack);
+        sample(int(2), scale, wLimb);
+        sample(int(3), scale * 1.12, wJoint);
+        tone.addAssign(v.mul(share));
+        slope.addAssign(axes[i]!(v.xy.sub(0.5).mul(2)).mul(share));
+      });
+    });
+    return { tone, slope };
+  };
+
+  // Shared modular 4-layer detail + 2-layer tint + 2-layer decal evaluator with
+  // anti-tiling domain warp and dual golden-ratio pitches.
+  const skinBase = (scans: Scans, rs: N, warp: N, regions: ReturnType<typeof bodyRegions>) => {
     const skinWeight = triplanarWeights(facing, 8, SKIN_FAINT);
     const c = Math.cos(0.85);
     const s = Math.sin(0.85);
-    const drift = (p: N) => vec2(p.x.mul(c).sub(p.y.mul(s)), p.x.mul(s).add(p.y.mul(c))).mul(7.7);
+    const drift = (p: N) =>
+      vec2(p.x.mul(c).sub(p.y.mul(s)), p.x.mul(s).add(p.y.mul(c))).mul(GRAIN_ALT);
+    const rw = rs.add(warp).toVar();
     const bodyMicro = vec3(0).toVar();
     const bodyCavity = float(0).toVar();
     const pigment = vec3(0).toVar();
+    const extraTint = vec3(0).toVar();
     const marks = vec3(0).toVar();
+    const marksExtra = vec3(0).toVar();
+
+    // Smooth C^1 partition of unity across all 4 regional detail layers:
+    // joint > back > limb > supple torso. Smoothly taper weights <= 0.01 to exact 0 and
+    // renormalize so skipping zero-weight fetches is strictly C^1 continuous with unit sum.
+    const rawJoint = regions.joint.clamp(0, 1).toVar();
+    const remJ = rawJoint.oneMinus().toVar();
+    const rawBack = regions.back.clamp(0, 1).mul(remJ).toVar();
+    const rawLimb = regions.limb
+      .clamp(0, 1)
+      .mul(remJ)
+      .mul(regions.back.clamp(0, 1).oneMinus())
+      .toVar();
+    const rawTorso = float(1).sub(rawJoint).sub(rawBack).sub(rawLimb).max(0).toVar();
+    const tTorso = smoothstep(0.01, 0.03, rawTorso).mul(rawTorso).toVar();
+    const tBack = smoothstep(0.01, 0.03, rawBack).mul(rawBack).toVar();
+    const tLimb = smoothstep(0.01, 0.03, rawLimb).mul(rawLimb).toVar();
+    const tJoint = smoothstep(0.01, 0.03, rawJoint).mul(rawJoint).toVar();
+    const tSum = tTorso.add(tBack).add(tLimb).add(tJoint).max(1e-5).toVar();
+    const wTorso = tTorso.div(tSum).toVar();
+    const wBack = tBack.div(tSum).toVar();
+    const wLimb = tLimb.div(tSum).toVar();
+    const wJoint = tJoint.div(tSum).toVar();
+    const detailWeights: DetailWeights = { wTorso, wBack, wLimb, wJoint };
+
     const shares = [skinWeight.x, skinWeight.y, skinWeight.z] as const;
     sides.forEach((side, i) => {
       const share = shares[i]!;
       If(share.greaterThan(0), () => {
-        const p = side(rs);
+        const p = side(rw);
+        const pRaw = side(rs);
         const dx = side(across);
         const dy = side(down);
-        const tile = (map: THREE.Texture, pitch: number, filter = pitch) =>
-          texture(map, p.mul(pitch)).grad(dx.mul(filter), dy.mul(filter)).xyz;
-        const f = tile(scans.detail, GRAIN, GRAIN * 0.72)
-          .sub(0.5)
-          .toVar();
-        const b = texture(scans.detail, drift(p)).grad(drift(dx), drift(dy)).xyz.sub(0.5).toVar();
-        // Undo the tile rotation and row reversal for the gradients.
-        const first = vec2(f.x, f.y.negate());
-        const second = vec2(b.x.mul(c).sub(b.y.mul(s)), b.x.mul(-s).sub(b.y.mul(c)));
-        const g = first.mul(0.72).add(second.mul(0.39));
+        const arr = (map: THREE.DataArrayTexture, layer: N, uv: N, pitch: number, filter = pitch) =>
+          texture(map, uv.mul(pitch)).depth(layer).grad(dx.mul(filter), dy.mul(filter)).xyz;
+        const arrDrift = (layer: N) =>
+          texture(scans.detail, drift(p)).depth(layer).grad(drift(dx), drift(dy)).xyz.sub(0.5);
+
+        // Smooth 4-layer partition-of-unity primary & oblique second octaves (exact-zero skip).
+        const baseD = vec3(0).toVar();
+        const b = vec3(0).toVar();
+        If(wTorso.greaterThan(0), () => {
+          baseD.addAssign(
+            arr(scans.detail, int(0), p, GRAIN, GRAIN * 0.72)
+              .sub(0.5)
+              .mul(wTorso),
+          );
+          b.addAssign(arrDrift(int(0)).mul(wTorso));
+        });
+        If(wBack.greaterThan(0), () => {
+          baseD.addAssign(
+            arr(scans.detail, int(1), p, GRAIN, GRAIN * 0.72)
+              .sub(0.5)
+              .mul(wBack),
+          );
+          b.addAssign(arrDrift(int(1)).mul(wBack));
+        });
+        If(wLimb.greaterThan(0), () => {
+          baseD.addAssign(
+            arr(scans.detail, int(2), p, GRAIN, GRAIN * 0.72)
+              .sub(0.5)
+              .mul(wLimb),
+          );
+          b.addAssign(arrDrift(int(2)).mul(wLimb));
+        });
+        If(wJoint.greaterThan(0), () => {
+          baseD.addAssign(
+            arr(scans.detail, int(3), p, GRAIN * 1.12, GRAIN * 0.8)
+              .sub(0.5)
+              .mul(wJoint),
+          );
+          b.addAssign(arrDrift(int(3)).mul(wJoint));
+        });
+
+        // flipY=false: R-0.5=+dH/dU, G-0.5=+dH/dV. Undo drift rotation via J^T.
+        const first = baseD.xy;
+        const second = vec2(b.x.mul(c).add(b.y.mul(s)), b.x.mul(-s).add(b.y.mul(c)));
+        const g = first.mul(0.72).add(second.mul(0.46));
         bodyMicro.addAssign(axes[i]!(g).mul(share).mul(2));
-        bodyCavity.addAssign(f.z.mul(0.72).add(b.z.mul(0.39)).add(0.5).mul(share));
-        pigment.addAssign(tile(scans.tint, 6.4, 5.3).mul(share));
-        if (withLay) marks.addAssign(tile(scans.body, 4.93).mul(share));
+        bodyCavity.addAssign(baseD.z.mul(0.7).add(b.z.mul(0.44)).add(0.5).mul(share));
+
+        // Layer 0 tint (clean epidermal melanin, lacy capillaries, 2K body hair) +
+        // Layer 1 tint (keratosis stipple in G, dry-vs-sebum micro-roughness breakup in B).
+        pigment.addAssign(arr(scans.tint, int(0), p, TINT0_PITCH, TINT0_PITCH * 0.85).mul(share));
+        extraTint.addAssign(
+          arr(scans.tint, int(1), pRaw, TINT1_PITCH, TINT1_PITCH * 0.9).mul(share),
+        );
+        if (withBodyDecals) {
+          marks.addAssign(arr(scans.body, int(0), pRaw, BODY0_PITCH).mul(share));
+          marksExtra.addAssign(arr(scans.body, int(1), pRaw, BODY1_PITCH).mul(share));
+        }
       });
     });
     const reflectance = exp(
-      vec3(-0.69, -0.91, -1.05)
+      vec3(-0.88, -1.18, -1.36)
         .mul(pigment.x.sub(0.5))
-        .add(vec3(0.07, -0.68, -0.52).mul(pigment.y.sub(0.5))),
+        .add(vec3(0.1, -0.84, -0.66).mul(pigment.y.sub(0.5))),
     );
-    const micro = bodyMicro.mul(1.38).toVar();
-    return { bodyMicro, micro, bodyCavity, reflectance, marks, shafts: pigment.z };
+    const micro = bodyMicro.mul(1.88).toVar();
+    return {
+      bodyMicro,
+      micro,
+      bodyCavity,
+      reflectance,
+      marks,
+      marksExtra,
+      shafts: pigment.z,
+      keratosis: extraTint.y,
+      roughBreak: extraTint.z.sub(0.5),
+      detailWeights,
+    };
   };
 
-  return { lay, skinBase };
+  return { lay, layDetail, skinBase };
 }
 
-/** Resting folds where the skin bends. Shade the derivative and the
- * recess of the same pair of uneven grooves, in template metres. */
+/** Resting anatomical flexion lines (wrists, elbows, knees, ankles, axilla, and neck Venus rings).
+ * Shades the slope and recess of paired uneven grooves in template metres. */
 function flexionLines(site: Site, age: N, slope: N, cavity: N): void {
   const { rest, mottle, across, down } = site;
   const r = rest.xyz;
   const x = abs(r.x);
-  const arm = rest.w.greaterThan(0.5).and(x.greaterThan(0.29)).and(x.lessThan(0.58));
-  const knee = abs(r.y.sub(0.465)).lessThan(0.05);
-  const neck = abs(r.y.sub(1.447)).lessThan(0.04).and(x.lessThan(0.089));
-  If(arm.or(knee).or(neck), () => {
+  const arm = rest.w.greaterThan(0.5).and(x.greaterThan(0.28)).and(x.lessThan(0.58));
+  const knee = abs(r.y.sub(0.468)).lessThan(0.058);
+  const neck = abs(r.y.sub(1.445)).lessThan(0.048).and(x.lessThan(0.092));
+  const ankle = r.y.greaterThan(0.055).and(r.y.lessThan(0.125)).and(x.greaterThan(0.08));
+  If(arm.or(knee).or(neck).or(ankle), () => {
     const at = float(0).toVar();
     const axis = vec3(0, 1, 0).toVar();
     const strength = float(0).toVar();
+    const extraNeck = float(0).toVar();
     If(arm, () => {
       const wrist = x.greaterThan(0.45);
       const centre = wrist.select(vec3(0.531, 1.018, 0.035), vec3(0.356, 1.187, -0.027));
@@ -512,24 +747,39 @@ function flexionLines(site: Site, age: N, slope: N, cavity: N): void {
       const direction = wrist.select(vec3(0.7, -0.67, 0.24), vec3(0.7, -0.71, 0.08));
       axis.assign(direction.mul(vec3(r.x.sign(), 1, 1)));
       at.assign(dot(delta, direction).add(sq(delta.x.add(delta.y)).mul(1.25)));
-      strength.assign(wrist.select(0.56, 0.83).mul(smoothstep(-0.02, 0.026, delta.z)));
+      // Both anterior antecubital fold and subtle posterior olecranon skin pleats.
+      const frontFold = smoothstep(-0.015, 0.026, delta.z);
+      const backElbow = wrist.select(float(0), smoothstep(0.0, -0.032, delta.z).mul(0.52));
+      strength.assign(wrist.select(0.58, 0.84).mul(max(frontFold, backElbow)));
     }).Else(() => {
       If(knee, () => {
         const d = x.sub(0.135);
-        at.assign(r.y.sub(mix(0.469, 0.45, smoothstep(-0.04, 0.04, r.z))).sub(sq(d).mul(3.2)));
-        strength.assign(smoothstep(0.064, 0.027, abs(d)).mul(smoothstep(0.012, 0.046, abs(r.z))));
+        at.assign(r.y.sub(mix(0.469, 0.452, smoothstep(-0.04, 0.04, r.z))).sub(sq(d).mul(3.1)));
+        strength.assign(smoothstep(0.066, 0.026, abs(d)).mul(smoothstep(0.01, 0.046, abs(r.z))));
       }).Else(() => {
-        at.assign(r.y.sub(1.44).sub(sq(x).mul(2.6)));
-        strength.assign(smoothstep(0.024, 0.064, r.z).mul(0.46));
+        If(neck, () => {
+          // Two natural curved Venus rings wrapping around the anterior/lateral neck.
+          at.assign(r.y.sub(1.438).sub(sq(x).mul(2.5)));
+          strength.assign(smoothstep(0.005, 0.055, r.z).mul(0.52));
+          extraNeck.assign(float(1));
+        }).Else(() => {
+          const d = x.sub(0.168);
+          at.assign(r.y.sub(0.088).sub(sq(d).mul(2.4)));
+          strength.assign(
+            smoothstep(0.055, 0.022, abs(d))
+              .mul(smoothstep(-0.01, 0.032, r.z))
+              .mul(0.48),
+          );
+        });
       });
     });
     const pixel = max(dot(across, across), dot(down, down));
-    const visible = smoothstep(0.0016 ** 2, 0.00048 ** 2, pixel);
+    const visible = smoothstep(0.0018 ** 2, 0.00048 ** 2, pixel);
     const depth = strength
       .mul(visible)
       .mul(age.mul(0.55).add(0.45))
-      .mul(mottle.slow.mul(0.42).add(0.82).clamp(0.2, 1.1));
-    const line = at.add(mottle.patch.mul(0.0019)).add(mottle.flake.mul(0.00049));
+      .mul(mottle.slow.mul(0.36).add(0.84).clamp(0.22, 1.12));
+    const line = at.add(mottle.patch.mul(0.0017)).add(mottle.flake.mul(0.00046));
     const fold = (delta: N, width: number, gain: number) => {
       const d = delta.div(width).toVar();
       const pit = exp(sq(d).negate()).mul(depth).mul(gain).toVar();
@@ -537,7 +787,10 @@ function flexionLines(site: Site, age: N, slope: N, cavity: N): void {
       slope.addAssign(axis.mul(d.mul(pit).mul(4.6)));
     };
     fold(line, 0.00086, 0.155);
-    fold(line.add(mottle.slow.mul(0.0025)).sub(0.0043), 0.00055, 0.085);
+    fold(line.add(mottle.slow.mul(0.0022)).sub(0.0043), 0.00055, 0.085);
+    If(extraNeck.greaterThan(0.5), () => {
+      fold(line.sub(0.022), 0.00095, 0.11);
+    });
   });
 }
 
@@ -597,25 +850,106 @@ function insideHair(r: N): N {
   return r.y.sub(mix(low, high, fract(at))).div(sqrt(sq(high.sub(low).div(run)).add(1)));
 }
 
-const BODY_PIGMENT = 0.96;
-const skinSpecular = (look: Look) => float(0.5).sub(look.tone.mul(0.15));
+const BODY_PIGMENT = 0.84;
+const skinSpecular = (look: Look) => float(0.52).sub(look.tone.mul(0.14));
+
+/** Anatomical sun-protection mask (0 = exposed, 1 = covered) for optional tan lines:
+ * 1 = bikini, 2 = onePiece, 3 = shorts, 4 = farmer. Zero cost when code < 0.5. */
+function tanProtection(r: N, restW: N, code: N): N {
+  const out = float(0).toVar();
+  If(code.greaterThan(0.5), () => {
+    const ax = abs(r.x);
+    const trunk = smoothstep(0.55, 0.45, restW);
+    const arm = smoothstep(0.45, 0.55, restW);
+    const front = smoothstep(-0.015, 0.035, r.z);
+    // 1: Bikini (front cups + thin back band/halter + low V-hip briefs).
+    If(code.lessThan(1.5), () => {
+      const cups = smoothstep(1.135, 1.155, r.y)
+        .mul(smoothstep(1.31, 1.275, r.y))
+        .mul(smoothstep(0.175, 0.145, ax))
+        .mul(smoothstep(0.008, 0.025, ax).max(smoothstep(1.22, 1.18, r.y)))
+        .mul(front)
+        .mul(trunk);
+      const backBand = smoothstep(1.16, 1.175, r.y)
+        .mul(smoothstep(1.225, 1.21, r.y))
+        .mul(front.oneMinus())
+        .mul(trunk);
+      const strap = smoothstep(
+        0.014,
+        0.007,
+        abs(ax.sub(mix(0.072, 0.048, smoothstep(1.28, 1.4, r.y)))),
+      )
+        .mul(smoothstep(1.27, 1.29, r.y))
+        .mul(smoothstep(1.425, 1.405, r.y))
+        .mul(front)
+        .mul(trunk);
+      const topLine = float(0.865).add(smoothstep(0.05, 0.17, ax).mul(0.055));
+      const botLine = float(0.71).add(smoothstep(0.045, 0.15, ax).mul(0.11));
+      const briefs = smoothstep(botLine, botLine.add(0.018), r.y)
+        .mul(smoothstep(topLine.add(0.016), topLine, r.y))
+        .mul(trunk);
+      out.assign(max(max(cups, backBand), max(strap, briefs)));
+    }).Else(() => {
+      // 2: One-piece swimsuit (scoop-neck torso + high-leg hip curve + straps).
+      If(code.lessThan(2.5), () => {
+        const neckCut = mix(float(1.29), float(1.18), front.oneMinus()).add(
+          sq(ax.mul(3.2)).mul(0.12),
+        );
+        const legCut = float(0.705).add(smoothstep(0.045, 0.155, ax).mul(0.145));
+        const suit = smoothstep(legCut, legCut.add(0.018), r.y)
+          .mul(smoothstep(neckCut.add(0.018), neckCut, r.y))
+          .mul(trunk);
+        const strap = smoothstep(0.018, 0.01, abs(ax.sub(0.088)))
+          .mul(smoothstep(1.24, 1.26, r.y))
+          .mul(smoothstep(1.425, 1.405, r.y))
+          .mul(trunk);
+        out.assign(max(suit, strap));
+      }).Else(() => {
+        // 3: Athletic tank top + mid-thigh shorts; 4: crew t-shirt (upper sleeves) + knee shorts.
+        const isFarmer = code.greaterThan(3.5);
+        const hemY = isFarmer.select(float(0.49), float(0.61));
+        const neckY = isFarmer.select(float(1.375), float(1.32));
+        const torsoCover = smoothstep(hemY, hemY.add(0.022), r.y)
+          .mul(smoothstep(neckY.add(0.02), neckY, r.y))
+          .mul(trunk);
+        const legShorts = smoothstep(hemY, hemY.add(0.022), r.y).mul(smoothstep(0.95, 0.88, r.y));
+        const sleeve = isFarmer.select(smoothstep(0.325, 0.302, ax).mul(arm), float(0));
+        out.assign(max(max(torsoCover, legShorts), sleeve));
+      });
+    });
+  });
+  return out;
+}
 
 /** Keep the same pore contrast, indirect light and surface finish either side of a mesh join. */
-function skinFinish(look: Look, cavity: N, exposed: N, slow: N, flake: N) {
-  const relief = cavity.sub(0.5).toVar();
+function skinFinish(look: Look, cavity: N, exposed: N, slow: N, flake: N, roughBreak: N) {
+  const sheen = look.skinDetailA.z;
+  const grain = look.skinDetailA.w;
+  const relief = cavity.sub(0.5).mul(grain.mul(0.28).add(1).clamp(0.58, 1.42)).toVar();
   const recess = relief.negate().max(0).mul(exposed).toVar();
+  // Micro-cavity specular occlusion keeps pore valleys, flexion creases and joint pleats
+  // from catching flat glassy highlights, breaking up specular across skin micro-relief.
+  const specOcc = mix(float(1), smoothstep(0.08, 0.72, cavity), float(0.55));
   return {
-    melanin: recess.mul(0.34),
-    blood: recess.mul(0.32),
-    contrast: relief.mul(0.89),
+    melanin: recess.mul(0.36),
+    blood: recess.mul(0.31),
+    contrast: relief.mul(1.06),
+    specOcc,
     visibility: (sky: N, groove: N = float(0)) =>
-      mix(1, sky, 0.72).mul(groove.mul(0.32).add(recess.mul(0.21)).oneMinus()),
+      mix(1, sky, 0.72).mul(groove.mul(0.34).add(recess.mul(0.26)).oneMinus()),
     roughness: float(0.55)
       .add(look.tone.mul(0.065))
-      .sub(slow.mul(0.032))
-      .sub(flake.mul(0.024))
-      .sub(relief.mul(0.36)),
-    coat: float(0.126).sub(recess.mul(0.15)),
+      .sub(slow.mul(0.022))
+      .sub(flake.mul(0.016))
+      .add(roughBreak.mul(0.34))
+      .sub(sheen.mul(0.11))
+      .add(grain.mul(0.032))
+      .sub(relief.mul(0.52)),
+    coat: float(0.112)
+      .sub(recess.mul(0.18))
+      .sub(roughBreak.mul(0.22))
+      .add(sheen.max(0).mul(0.095))
+      .sub(sheen.negate().max(0).mul(0.055)),
   };
 }
 
@@ -660,6 +994,10 @@ function settle(
     settled.root.assign(sqrt(colour.max(0.0004)));
     return vec4(colour, 1);
   })();
+  // Bias shadow lookups along the smooth geometric surface normal instead of the micro-bumped
+  // shading normal so skin pores cannot jitter shadow coordinates at grazing angles.
+  const smoothWorld = cameraWorldMatrix.mul(vec4(facet, 0)).xyz;
+  set.receivedShadowPositionNode = positionWorld.add(smoothWorld.sub(normalWorld).mul(0.0013));
   set.aoNode = settled.ambient;
   set.normalNode = settled.normal;
   set.roughnessNode = settled.roughness;
@@ -748,7 +1086,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
 
     // Per-person spatial offset for organic non-anatomical variation (moles, freckles, mottling, veins).
     const rs = personal(r, look).toVar();
-    const { lay, skinBase } = laying(flat, { rest, across, down });
+    const { lay, layDetail, skinBase } = laying(flat, { rest, across, down });
     /** Reads a scan by a chart of the template that bends, as no scale and turn could tell. */
     const charted = (chart: (r: N) => N) => {
       const uv = chart(r).toVar();
@@ -791,12 +1129,24 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
     // Restrict head reads to the front and sides. Hands share the chart attribute.
     const headTheta = float(0).toVar();
     const faceMask = float(0).toVar();
+    const earMask = float(0).toVar();
     const vellus = float(0).toVar();
     If(r.y.greaterThan(1.375).and(rest.w.lessThan(0.5)), () => {
       headTheta.assign(atan(r.x, r.z.sub(0.03)));
       faceMask.assign(
-        smoothstep(1.375, 1.41, r.y)
+        smoothstep(1.375, 1.425, r.y)
           .mul(smoothstep(1.98, 1.72, abs(headTheta)))
+          .mul(smoothstep(0.5, 0.2, rest.w)),
+      );
+      // Dedicated thin-cartilage ear mask anchored to GNM's exact `ears` vertex group
+      // (`inRegion(model, "ears")` sets `paint.y = 0.78`; ears have `faceChart.weight = 0`).
+      earMask.assign(
+        smoothstep(0.064, 0.069, abs(r.x))
+          .mul(smoothstep(1.539, 1.546, r.y))
+          .mul(smoothstep(1.608, 1.599, r.y))
+          .mul(smoothstep(0.011, 0.017, r.z))
+          .mul(smoothstep(0.054, 0.047, r.z))
+          .mul(smoothstep(0.45, 0.72, paint.y))
           .mul(smoothstep(0.5, 0.2, rest.w)),
       );
     });
@@ -871,8 +1221,58 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         });
       },
     );
-    const localOpen = paCore.mul(0.66).oneMinus().mul(labioSulcusOcc.mul(0.24).oneMinus()).toVar();
+    // Subtle anatomical macro-cavity occlusion for sculpted body hollows outside `folds.ts`
+    // (navel bowl, suprasternal notch, spinal furrow, Venus dimples, axilla crease).
+    const landmarkOcc = float(0).toVar();
+    If(bareMask.greaterThan(0).and(trunk.greaterThan(0.05)), () => {
+      const axL = abs(r.x);
+      const navelBowl = exp(
+        sq(axL.div(0.011))
+          .add(sq(r.y.sub(1.0165).div(0.013)))
+          .negate(),
+      )
+        .mul(smoothstep(0.085, 0.122, r.z))
+        .mul(0.42);
+      const sternalNotch = exp(
+        sq(axL.div(0.022))
+          .add(sq(r.y.sub(1.376).div(0.016)))
+          .negate(),
+      )
+        .mul(smoothstep(0.04, 0.085, r.z))
+        .mul(0.16);
+      const spineFurrow = exp(sq(axL.div(0.02)).negate())
+        .mul(smoothstep(0.88, 1.0, r.y))
+        .mul(smoothstep(1.38, 1.24, r.y))
+        .mul(smoothstep(-0.02, -0.075, r.z))
+        .mul(0.14);
+      const venusDimple = exp(
+        sq(axL.sub(0.052).div(0.014))
+          .add(sq(r.y.sub(0.955).div(0.015)))
+          .negate(),
+      )
+        .mul(smoothstep(-0.03, -0.075, r.z))
+        .mul(0.1);
+      const axillaFold = exp(
+        sq(axL.sub(0.168).div(0.032))
+          .add(sq(r.y.sub(1.298).div(0.032)))
+          .negate(),
+      )
+        .mul(smoothstep(0.05, -0.015, r.z))
+        .mul(0.24);
+      landmarkOcc.assign(
+        max(max(navelBowl, sternalNotch), max(max(spineFurrow, venusDimple), axillaFold))
+          .mul(trunk)
+          .mul(bareMask),
+      );
+    });
+    const localOpen = paCore
+      .mul(0.66)
+      .oneMinus()
+      .mul(labioSulcusOcc.mul(0.24).oneMinus())
+      .mul(landmarkOcc.oneMinus())
+      .toVar();
     openness.assign(traits.w.mul(localOpen).clamp(0.02, 1));
+    const microOcc = float(1).toVar();
     If(look.scalp.greaterThan(0).and(r.y.greaterThan(1.5)), () => {
       const { x: part, y: recession, z: thinning, w: twins } = look.hairline;
       const temples = smoothstep(0, 0.048, abs(r.x)).mul(smoothstep(0.087, 0.055, abs(r.x)));
@@ -900,7 +1300,21 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
     });
 
     If(cover.lessThan(1), () => {
-      const { bodyMicro, micro, bodyCavity, reflectance, marks, shafts } = skinBase(scans, rs);
+      const { slow, patch, flake } = mottle;
+      const regions = bodyRegions(rest, flat);
+      const warp = vec3(slow, patch, flake).mul(0.0045).toVar();
+      const {
+        bodyMicro,
+        micro,
+        bodyCavity,
+        reflectance,
+        marks,
+        marksExtra,
+        shafts,
+        keratosis,
+        roughBreak,
+        detailWeights,
+      } = skinBase(scans, rs, warp, regions);
       const cavity = bodyCavity.toVar();
       const faceMel = float(0).toVar();
       const faceBlood = float(0).toVar();
@@ -908,6 +1322,17 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const frontFace = float(0).toVar();
       const lining = float(0).toVar();
       const fineTone = float(0).toVar();
+
+      const molesAmt = look.skinDetailA.x;
+      const sunAmt = look.skinDetailA.y;
+      const grainAmt = look.skinDetailA.w;
+      const vascAmt = look.skinDetailB.x;
+      const striaeAmt = look.skinDetailB.y;
+      const blemishAmt = look.skinDetailB.z;
+      const bodyHairAmt = look.skinDetailB.w;
+      const scarAmt = look.skinDetailC.y;
+      const freckleMode = look.skinDetailC.z;
+      const tanMode = look.skinDetailC.w;
 
       If(faceMask.greaterThan(0), () => {
         frontFace.assign(
@@ -1037,8 +1462,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         // Skip the 2x triplanar detail fetches on the front face (where wElong == 0).
         If(wElong.greaterThan(0), () => {
           const dTap = stretchDir.mul(skinStretch.mul(0.0014)).toVar();
-          const tapP = lay(scans.detail, GRAIN, 0, rs.add(dTap));
-          const tapM = lay(scans.detail, GRAIN, 0, rs.sub(dTap));
+          const tapP = layDetail(scans.detail, detailWeights, GRAIN, rs.add(warp).add(dTap));
+          const tapM = layDetail(scans.detail, detailWeights, GRAIN, rs.add(warp).sub(dTap));
           const elongSlope = tapP.slope.add(tapM.slope).mul(0.5);
           const elongCav = tapP.tone.z.add(tapM.tone.z).mul(0.5);
           micro.assign(mix(micro, elongSlope, wElong));
@@ -1073,9 +1498,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         exp(sq(r.x.div(float(0.021).add(spread01.mul(0.006)))).negate()).mul(vulvaMask),
       );
 
-      // The three decal fields keep their positions as age, training and
-      // freckling change. A second, slower field varies their local density.
-      const { slow, patch, flake } = mottle;
+      // Modular 2K decal fields (freckles, lentigines, capillaries, moles, blemishes, scars)
+      // plus sun-exposure tan lines, perifollicular limb stipple, and anatomical stretch marks.
       const exposed = lips
         .oneMinus()
         .mul(lining.oneMinus())
@@ -1083,11 +1507,36 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .mul(rooted.oneMinus())
         .toVar();
       const upper = rest.w.mul(smoothstep(1.03, 1.22, r.y));
-      const sun = max(paint.w, upper.mul(0.36)).mul(exposed).toVar();
-      const cluster = patch.mul(0.52).add(slow.mul(0.26)).add(0.82).clamp(0.25, 1.15);
-      const bridge = frontFace.mul(smoothstep(0.039, 0.008, abs(r.y.sub(1.578))));
-      const shoulders = smoothstep(1.31, 1.4, r.y).mul(smoothstep(1.5, 1.42, r.y));
-      const freckleZone = max(bridge, max(paint.w.mul(0.57), shoulders.mul(0.73)));
+      const tanCover = tanProtection(r, rest.w, tanMode).toVar();
+      const effSunAmt = max(sunAmt, tanMode.greaterThan(0.5).select(float(0.52), float(0))).toVar();
+      const sunRaw = max(paint.w, upper.mul(0.36)).mul(exposed).mul(tanCover.oneMinus()).toVar();
+      const sun = sunRaw.mul(effSunAmt.mul(1.15).add(0.38)).toVar();
+
+      const cluster = patch.mul(0.46).add(slow.mul(0.24)).add(0.84).clamp(0.26, 1.18);
+      const bridge = frontFace.mul(smoothstep(0.042, 0.008, abs(r.y.sub(1.576))));
+      const shoulders = smoothstep(1.24, 1.38, r.y).mul(smoothstep(1.5, 1.41, r.y));
+      const autoFreckle = max(bridge, max(paint.w.mul(0.62), shoulders.mul(0.78)));
+      const upperBody = max(smoothstep(1.05, 1.24, r.y), rest.w);
+      const shoulderFreckle = max(
+        bridge,
+        max(
+          shoulders.mul(0.92),
+          max(
+            rest.w.mul(smoothstep(0.54, 0.22, abs(r.x))).mul(0.7),
+            paint.w.mul(upperBody).mul(0.75),
+          ),
+        ),
+      );
+      const bodyFreckle = max(bridge, float(0.72).mul(regions.ventral.mul(0.38).oneMinus()));
+      const freckleZone = freckleMode
+        .lessThan(0.5)
+        .select(
+          autoFreckle,
+          freckleMode
+            .lessThan(1.5)
+            .select(bridge, freckleMode.lessThan(2.5).select(shoulderFreckle, bodyFreckle)),
+        )
+        .toVar();
       const freckly = marks.x
         .mul(freckleZone)
         .mul(cluster)
@@ -1095,26 +1544,93 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .mul(exposed);
       const sunSpots = marks.y
         .mul(sun)
-        .mul(smoothstep(0.23, 0.92, look.age).add(0.23))
-        .mul(slow.mul(0.36).add(0.67).clamp(0.15, 0.95));
-      const capillaries = marks.z.mul(exposed).mul(paint.y.mul(0.22).add(0.26));
-      // Sparse larger marks are independent of the tile and the freckle control.
-      const moles = smoothstep(0.28, 0.33, mottle.mole)
+        .mul(smoothstep(0.18, 0.92, look.age).add(0.16).mul(effSunAmt.mul(0.85).add(0.45)))
+        .mul(slow.mul(0.32).add(0.7).clamp(0.18, 0.98));
+      const capillaries = marks.z.mul(exposed).mul(paint.y.mul(0.24).add(0.22));
+
+      // Crisp 2K melanocytic moles/nevi (body L1.R), subtle body blemishes (L1.G),
+      // and healed linear micro-scars (L1.B). `molesAmt` controls spatial density & threshold so
+      // even low defaults render a tasteful handful of crisp, real beauty marks rather than ghosts.
+      const moleField = mottle.mole.mul(0.5).add(0.5);
+      const moleKeep = smoothstep(
+        float(0.94).sub(molesAmt.mul(1.12)),
+        float(1.14).sub(molesAmt.mul(0.92)),
+        moleField,
+      );
+      const mole = marksExtra.x
+        .mul(moleKeep)
+        .mul(smoothstep(0.02, 0.22, molesAmt))
         .mul(exposed)
         .mul(frontFace.oneMinus())
         .toVar();
-      const mole = where(moles, () => {
-        const pixel = sqrt(max(dot(across, across), dot(down, down)));
-        return cellSpot(rs.mul(27), 0.054, pixel.mul(27)).mul(moles);
+      // Subtle perifollicular stippling on outer limbs/glutes + sparse upper-body blemishes.
+      // Scales strictly to 0 when `skin.blemishes == 0` so explicit denials stay clear.
+      const kpZone = max(regions.limb, regions.back.mul(0.55))
+        .mul(exposed)
+        .mul(frontFace.oneMinus());
+      const kpStipple = keratosis
+        .mul(kpZone)
+        .mul(blemishAmt.mul(1.05))
+        .mul(smoothstep(0.08, 0.92, look.tone).mul(0.45).oneMinus())
+        .toVar();
+      const bodyBlemishZone = max(
+        regions.back,
+        max(regions.limb.mul(0.55), smoothstep(1.12, 1.38, r.y).mul(trunk)),
+      )
+        .mul(exposed)
+        .mul(frontFace.oneMinus());
+      const bodyBlemish = marksExtra.y.mul(blemishAmt).mul(bodyBlemishZone).toVar();
+      const bodyScar = marksExtra.z.mul(scarAmt).mul(exposed).mul(frontFace.oneMinus()).toVar();
+
+      // Organic anatomical stretch marks (striae distensae) on hips, outer thighs, glutes,
+      // lower abdomen (boosted by pregnancy) and lower/lateral breasts.
+      const striae = float(0).toVar();
+      If(striaeAmt.greaterThan(0.01).and(frontFace.lessThan(0.95)), () => {
+        const ax = abs(r.x);
+        const hipOuter = smoothstep(0.58, 0.72, r.y)
+          .mul(smoothstep(1.0, 0.86, r.y))
+          .mul(smoothstep(0.095, 0.145, ax));
+        const gluteZone = smoothstep(0.68, 0.79, r.y)
+          .mul(smoothstep(1.0, 0.87, r.y))
+          .mul(smoothstep(0.01, -0.05, r.z))
+          .mul(trunk);
+        const lowerBelly = smoothstep(0.84, 0.93, r.y)
+          .mul(smoothstep(1.09, 0.99, r.y))
+          .mul(smoothstep(0.04, 0.1, r.z))
+          .mul(smoothstep(0.16, 0.05, ax))
+          .mul(trunk)
+          .mul(look.pregnancy.mul(0.9).add(0.45));
+        const lowerBreast = smoothstep(1.08, 1.16, r.y)
+          .mul(smoothstep(1.3, 1.21, r.y))
+          .mul(smoothstep(0.025, 0.09, r.z))
+          .mul(smoothstep(0.04, 0.12, ax))
+          .mul(trunk)
+          .mul(look.bust.mul(0.75));
+        const zone = max(max(hipOuter, gluteZone), max(lowerBelly, lowerBreast))
+          .mul(exposed)
+          .toVar();
+        If(zone.greaterThan(0.01), () => {
+          const striaeUv = vec2(
+            atan(rs.x, rs.z.add(0.001)).mul(0.24).add(rs.x.mul(1.8)),
+            rs.y.mul(4.1),
+          );
+          const sDx = vec2(across.x.mul(2.1).add(across.z.mul(1.2)), across.y.mul(4.1));
+          const sDy = vec2(down.x.mul(2.1).add(down.z.mul(1.2)), down.y.mul(4.1));
+          const rawS = texture(scans.tint, striaeUv).depth(int(1)).grad(sDx, sDy).x;
+          striae.assign(rawS.mul(zone).mul(striaeAmt).clamp(0, 1));
+        });
       });
+
       const dry = patch
-        .mul(0.42)
-        .add(flake.mul(0.18))
+        .mul(0.32)
+        .add(flake.mul(0.16))
         .add(0.42)
         .clamp(0, 1)
-        .mul(paint.w.mul(0.73).add(0.27))
+        .mul(paint.w.mul(0.65).add(0.35))
         .mul(exposed)
-        .mul(mix(0.27, 1, look.age))
+        .mul(mix(0.24, 1, look.age))
+        .add(regions.joint.mul(0.22))
+        .clamp(0, 1)
         .toVar();
 
       // Fit the finish to the same signed contour that shapes the mesh.
@@ -1260,42 +1776,87 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         });
       });
 
-      // Subtle physiological chest/neck vasocongestion flush during semi/aroused states.
+      // Subtle physiological vasocongestion flush (arousal: chest, neck, cheeks, ears)
+      // and cold livedo / acral rosiness (knees, elbows, ears, nose, knuckles).
       const arousalFlush = float(0).toVar();
-      If(look.arousal.greaterThan(0).and(r.y.greaterThan(1.16)), () => {
+      If(look.arousal.greaterThan(0).and(r.y.greaterThan(1.12)), () => {
+        const decollete = smoothstep(1.12, 1.36, r.y)
+          .mul(smoothstep(1.5, 1.38, r.y))
+          .mul(smoothstep(0.02, 0.1, r.z))
+          .mul(trunk)
+          .mul(patch.mul(0.18).add(0.92).clamp(0.65, 1.15));
         arousalFlush.assign(
-          look.arousal
-            .mul(
-              max(
-                smoothstep(1.16, 1.38, r.y)
-                  .mul(smoothstep(1.5, 1.38, r.y))
-                  .mul(smoothstep(0.04, 0.11, r.z))
-                  .mul(trunk),
-                faceMask.mul(0.55),
-              ),
-            )
-            .mul(0.14),
+          look.arousal.mul(max(max(decollete, faceMask.mul(0.55)), earMask.mul(0.7))).mul(0.17),
         );
       });
 
-      // Anatomical joint & crease pigmentation (knees, elbows), tightly guarded by Y/Z bands.
+      // Full-body anatomical joint, flexor, crease & landmark pigmentation calibrated across Fitzpatrick I-VI:
+      // knees (patella + popliteal), elbows (olecranon + antecubital), axilla, inner thighs,
+      // ankle/heel, posterior neck, knuckles, navel bowl, and subtle linea alba / linea nigra.
       const jointPigment = float(0).toVar();
-      If(r.y.greaterThan(0.33).and(r.y.lessThan(0.62)).and(r.z.greaterThan(0)), () => {
-        jointPigment.assign(
-          exp(sq(r.y.sub(0.475).div(0.036)).negate())
-            .mul(smoothstep(0.0, 0.05, r.z))
-            .mul(smoothstep(0.06, 0.11, abs(r.x))),
-        );
+      const axR = abs(r.x);
+      If(r.y.greaterThan(0.32).and(r.y.lessThan(0.62)), () => {
+        const patella = exp(sq(r.y.sub(0.475).div(0.036)).negate())
+          .mul(smoothstep(0.0, 0.05, r.z))
+          .mul(smoothstep(0.06, 0.11, axR));
+        const popliteal = exp(sq(r.y.sub(0.462).div(0.026)).negate())
+          .mul(smoothstep(0.0, -0.042, r.z))
+          .mul(smoothstep(0.06, 0.11, axR))
+          .mul(0.58);
+        jointPigment.assign(max(patella, popliteal));
       }).Else(() => {
-        If(r.y.greaterThan(1.05).and(r.y.lessThan(1.32)).and(r.z.lessThan(0.02)), () => {
-          jointPigment.assign(
-            exp(
-              sq(abs(r.x).sub(0.356))
-                .add(sq(r.y.sub(1.187)))
-                .div(0.0014)
+        If(r.y.greaterThan(1.04).and(r.y.lessThan(1.38)), () => {
+          const elbow = exp(
+            sq(axR.sub(0.356))
+              .add(sq(r.y.sub(1.187)))
+              .div(0.0015)
+              .negate(),
+          ).mul(smoothstep(0.03, -0.02, r.z).mul(0.7).add(0.3));
+          const axilla = exp(
+            sq(axR.sub(0.168).div(0.038))
+              .add(sq(r.y.sub(1.298).div(0.036)))
+              .negate(),
+          )
+            .mul(smoothstep(0.04, -0.015, r.z))
+            .mul(0.62);
+          jointPigment.assign(max(elbow, axilla));
+        }).Else(() => {
+          If(r.y.greaterThan(0.64).and(r.y.lessThan(1.08)).and(trunk.greaterThan(0.1)), () => {
+            const innerThigh = smoothstep(0.84, 0.72, r.y)
+              .mul(smoothstep(0.64, 0.71, r.y))
+              .mul(smoothstep(0.09, 0.03, axR))
+              .mul(0.48);
+            const navelRim = exp(
+              sq(axR.div(0.016))
+                .add(sq(r.y.sub(1.0165).div(0.018)))
                 .negate(),
-            ).mul(smoothstep(0.02, -0.02, r.z)),
-          );
+            )
+              .mul(smoothstep(0.08, 0.125, r.z))
+              .mul(0.68);
+            const linea = exp(sq(axR.div(0.0042)).negate())
+              .mul(smoothstep(0.85, 0.9, r.y))
+              .mul(smoothstep(1.06, 1.01, r.y))
+              .mul(smoothstep(0.08, 0.125, r.z))
+              .mul(float(0.14).add(look.pregnancy.mul(0.75)));
+            jointPigment.assign(max(max(innerThigh, navelRim), linea).mul(trunk));
+          }).Else(() => {
+            If(r.y.lessThan(0.14), () => {
+              jointPigment.assign(
+                exp(sq(r.y.sub(0.082).div(0.028)).negate())
+                  .mul(smoothstep(0.06, 0.11, axR))
+                  .mul(0.55),
+              );
+            }).Else(() => {
+              If(r.y.greaterThan(1.37).and(r.y.lessThan(1.5)).and(r.z.lessThan(0.01)), () => {
+                jointPigment.assign(
+                  exp(sq(r.y.sub(1.43).div(0.035)).negate())
+                    .mul(smoothstep(0.01, -0.045, r.z))
+                    .mul(smoothstep(0.085, 0.035, axR))
+                    .mul(0.42),
+                );
+              });
+            });
+          });
         });
       });
 
@@ -1318,21 +1879,45 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .max(0);
       const pelvicMel = max(labiaShade, paZone.mul(0.92)).mul(pelvicMelBase(look));
 
-      const finish = skinFinish(look, cavity, exposed, slow, flake);
-      settled.ambient.assign(mix(finish.visibility(traits.w, groove), 1, cover));
+      // Sun-exposure bronzing: dorsal warming & melanin lift, cleanly stepped across optional tan lines.
+      const sunTanFactor = sunRaw.mul(effSunAmt).mul(mix(float(0.24), float(0.13), look.tone));
+      const tanLineStep = tanMode.greaterThan(0.5).select(
+        tanCover
+          .oneMinus()
+          .mul(effSunAmt)
+          .mul(mix(float(0.42), float(0.22), look.tone)),
+        float(0),
+      );
+      // Voigt's/Futcher's ventral-dorsal limb lightening (vital natural realism on olive/brown/deep skin).
+      const ventralLighten = regions.ventral
+        .mul(exposed)
+        .mul(mix(float(0.06), float(0.27), smoothstep(0.12, 0.92, look.tone)));
+      // Mature striae alba & healed linear micro-scars are gently hypopigmented.
+      const hypoDrop = max(
+        striae.mul(mix(float(0.12), float(0.34), look.tone)),
+        bodyScar.mul(mix(float(0.14), float(0.38), look.tone)),
+      );
+
+      const finish = skinFinish(look, cavity, exposed, slow, flake, roughBreak);
+      microOcc.assign(finish.specOcc);
+      settled.ambient.assign(mix(finish.visibility(openness, groove), 1, cover));
       const melanin = baseMelanin(look.tone)
-        .mul(slow.mul(0.06).add(patch.mul(0.035)).add(paint.w.mul(0.1)).add(1))
+        .mul(slow.mul(0.034).add(patch.mul(0.018)).add(sunTanFactor).add(tanLineStep).add(1))
         .add(faceMel.mul(mix(1.35, 2.2, look.tone)))
         .add(areolaMel)
         .add(pelvicMel)
         .add(inframammary.mul(mix(0.14, 0.28, look.tone)))
-        .add(jointPigment.mul(mix(0.09, 0.22, look.tone)))
+        .add(jointPigment.mul(mix(0.13, 0.34, look.tone)))
         .add(freckly.mul(look.tone.mul(0.42).add(1.05)))
         .add(sunSpots)
-        .add(mole.mul(1.05))
+        .add(mole.mul(1.48))
+        .add(bodyBlemish.mul(mix(float(0.18), float(0.32), look.tone)))
+        .add(kpStipple.mul(mix(float(0.04), float(0.1), look.tone)))
         .add(finish.melanin)
-        .add(look.age.mul(smoothstep(0.45, 0.78, patch)).mul(0.09))
+        .add(look.age.mul(smoothstep(0.45, 0.78, patch)).mul(0.075))
         .add(lipMelShift)
+        .mul(ventralLighten.oneMinus())
+        .mul(hypoDrop.oneMinus())
         .mul(paint.z.mul(mix(0.42, 0.62, look.tone)).oneMinus())
         .max(0.03)
         .toVar();
@@ -1345,38 +1930,66 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .sub(look.cold.mul(mix(float(0.09), float(0.04), look.tone)))
         .max(0.04);
 
-      const blood = float(0.39)
-        .add(slow.mul(0.09))
-        .add(patch.mul(0.07))
-        .add(flake.mul(0.05))
-        .add(paint.y.mul(mix(0.34, 0.14, faceMask)))
-        .add(patch.mul(0.08).add(flake.mul(0.06)).mul(paint.y).mul(exposed))
+      const coldAcralFlush = look.cold
+        .mul(max(earMask.mul(0.9), max(regions.joint.mul(0.45), frontFace.mul(0.22))))
+        .mul(mix(float(0.16), float(0.07), look.tone));
+      const blood = float(0.38)
+        .add(slow.mul(0.044))
+        .add(patch.mul(0.028))
+        .add(flake.mul(0.024))
+        .add(paint.y.mul(mix(0.28, 0.14, faceMask)))
+        .add(patch.mul(0.04).add(flake.mul(0.035)).mul(paint.y).mul(exposed))
+        .add(earMask.mul(mix(float(0.16), float(0.08), look.tone)))
+        .add(regions.ventral.mul(0.032).mul(exposed))
         .add(faceBlood.mul(mix(1.35, 0.85, look.tone)))
         .add(capillaries)
+        .add(kpStipple.mul(mix(float(0.12), float(0.04), look.tone)))
+        .add(bodyBlemish.mul(mix(float(0.22), float(0.09), look.tone)))
+        .add(bodyScar.mul(0.04))
         .add(finish.blood)
         .add(skinCompress.mul(0.13))
         .add(lips.mul(mix(0.6, 0.3, look.tone).add(look.finish.w.mul(0.152))))
         .add(areolaVasc.mul(areolaBloodGain))
         .add(arousalFlush)
+        .add(coldAcralFlush)
         .add(labiaShade.mul(mix(0.16, 0.07, look.tone)))
         .add(paZone.mul(mix(0.16, 0.07, look.tone)))
         .add(paint.z.mul(0.14))
         // Physiological capillary blanching / slight paling when skin is pulled taut under tension.
         .mul(skinStretch.mul(0.24).add(crest.mul(0.18)).oneMinus())
+        .mul(striae.mul(0.22).oneMinus())
         .max(0.04)
         .toVar();
 
-      // Subtle dermal veins show faintly on thin skin and fair breast tissue.
+      // Anatomically routed dermal veins (volar forearms/wrists, dorsal hands, upper chest/breasts,
+      // anterior shins/ankles, lean biceps, temples/lateral neck), scaled by `skin.vascularity`.
       const breastSkin = smoothstep(0.008, 0.032, traits.z).mul(
-        look.tone.mul(1.4).oneMinus().max(0),
+        look.tone.mul(1.35).oneMinus().max(0),
       );
       const thin = max(smoothstep(16, 4, traits.x), breastSkin.mul(0.65)).toVar();
       const limbs = max(arms, legs).mul(exposed).toVar();
-      const distal = max(arms.mul(smoothstep(0.29, 0.38, abs(r.x))), legs.mul(0.46));
-      const veins = smoothstep(0.054, 0, abs(mottle.vein))
-        .mul(mix(smoothstep(-0.18, 0.33, mottle.shallow), 1, distal.mul(0.35)))
-        .mul(thin.mul(mix(0.21, 0.35, look.age)).add(defined.mul(distal.mul(0.58).add(0.53))))
-        .clamp();
+      const volarArm = arms
+        .mul(smoothstep(0.26, 0.38, abs(r.x)))
+        .mul(regions.ventral.mul(0.65).add(0.45));
+      const dorsalHand = rest.w.mul(smoothstep(0.5, 0.56, abs(r.x)));
+      const shinAnkle = legs.mul(smoothstep(0.46, 0.16, r.y)).mul(0.65);
+      const templeNeck = smoothstep(1.39, 1.46, r.y)
+        .mul(smoothstep(1.64, 1.56, r.y))
+        .mul(smoothstep(0.03, 0.068, abs(r.x)))
+        .mul(0.42);
+      const distal = max(max(volarArm, dorsalHand), max(shinAnkle, templeNeck));
+      const veinGain = vascAmt.mul(1.65).add(0.22);
+      const veins = smoothstep(0.056, 0, abs(mottle.vein))
+        .mul(mix(smoothstep(-0.2, 0.32, mottle.shallow), 1, distal.mul(0.42)))
+        .mul(
+          thin
+            .mul(mix(0.18, 0.34, look.age))
+            .add(defined.mul(distal.mul(0.58).add(0.42)))
+            .add(distal.mul(0.22)),
+        )
+        .mul(veinGain)
+        .mul(mix(float(1), float(0.42), look.tone))
+        .clamp(0, 0.78);
 
       // Skin under brows, scalp, stubble and pubic hair: discrete single-cell follicles, region-guarded.
       const side = abs(r.x);
@@ -1464,16 +2077,33 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .mul(0.92)
         .add(edge.mul(follicle).mul(0.65))
         .mul(mix(0.45, 1, smoothstep(0.32, 0.06, hairLuma)));
-      // Fine shafts and their roots share a mask. They pick up the person's
-      // hair colour and a soft grazing highlight, strongest on forearms and shins.
-      const forearm = arms.mul(smoothstep(0.32, 0.4, abs(r.x)));
-      const shin = legs.mul(smoothstep(0.56, 0.44, r.y));
-      const downy = shafts
-        .mul(limbs)
-        .mul(max(forearm, shin).mul(0.48).add(0.28))
-        .mul(mix(1, 0.47, look.female))
+      // Crisp 2K body hair shafts driven by `skin.bodyHair`: forearms, outer arms, shins, calves,
+      // thighs, plus chest/sternum/abdomen/lower-back on fuller bodyHair values.
+      const forearm = arms.mul(smoothstep(0.3, 0.4, abs(r.x)));
+      const shin = legs.mul(smoothstep(0.56, 0.42, r.y));
+      const chestTrail = trunk
+        .mul(smoothstep(0.04, 0.1, r.z))
+        .mul(smoothstep(0.16, 0.02, abs(r.x)))
+        .mul(smoothstep(0.84, 0.94, r.y))
+        .mul(smoothstep(1.36, 1.24, r.y))
+        .mul(smoothstep(0.32, 0.78, bodyHairAmt));
+      const hairRegion = max(
+        limbs.mul(max(forearm, shin).mul(0.55).add(0.32)),
+        chestTrail.mul(0.85),
+      );
+      const hairShaft = max(shafts, smoothstep(0.035, 0.24, shafts).mul(0.42));
+      const downy = hairShaft
+        .mul(hairRegion)
+        .mul(bodyHairAmt.mul(2.8))
+        .mul(exposed)
+        .mul(areola.oneMinus())
+        .clamp(0, 0.92)
         .toVar();
-      vellus.addAssign(downy.mul(1.6));
+      // Subtle vellus peach-fuzz sheen across sunlit shoulders, outer arms, thighs and back.
+      const bodyVellus = max(regions.limb.mul(0.42), regions.back.mul(0.32))
+        .mul(exposed)
+        .mul(float(0.32).add(bodyHairAmt.mul(0.68)));
+      vellus.addAssign(downy.mul(1.35).add(bodyVellus));
       const covered = max(max(brow.mul(0.38), pubRoot), max(max(stubbleDots, scalp), downy));
 
       const human = skinColour(melanin, blood, look.undertone);
@@ -1531,16 +2161,21 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .greaterThan(1.46)
         .or(abs(r.x).greaterThan(0.49))
         .select(openness, localOpen);
+      const coldLivedo = look.cold
+        .mul(limbs)
+        .mul(smoothstep(0.08, 0.55, patch))
+        .mul(mix(float(0.14), float(0.05), look.tone));
       const bare = mix(human, nonHuman, look.tinted)
         .mul(mix(vec3(0.025, 0.007, 0.006), vec3(1), smoothstep(0.02, 0.36, tintOpen)))
         .mul(mix(vec3(1), vec3(0.81, 0.39, 0.37), wetRim))
-        .mul(mix(vec3(1), reflectance, mix(BODY_PIGMENT, 0.82, frontFace)))
-        .mul(mix(vec3(1), vec3(0.72, 0.9, 0.97), veins))
+        .mul(mix(vec3(1), reflectance, mix(BODY_PIGMENT, 0.78, frontFace)))
+        .mul(mix(vec3(1), mix(vec3(0.7, 0.88, 0.96), vec3(0.74, 0.84, 0.78), look.tone), veins))
         .mul(
           finish.contrast
             .add(arCav.mul(0.68))
             .add(fineTone.mul(0.86))
             .add(paTex.z.sub(0.5).mul(paZone).mul(0.55))
+            .sub(striae.mul(0.085))
             .sub(lashTightline.mul(0.52))
             .sub(lipSeam.mul(0.58))
             .add(1)
@@ -1550,7 +2185,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           mix(
             vec3(1),
             vec3(0.95, 0.96, 1.03),
-            areola.mul(look.cold).mul(mix(float(0.35), float(0.16), look.tone)),
+            max(areola.mul(look.cold).mul(mix(float(0.35), float(0.16), look.tone)), coldLivedo),
           ),
         )
         .mul(mix(vec3(1), vec3(0.78, 0.8, 0.84), subDermalShadow))
@@ -1664,8 +2299,12 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       skinBump.assign(
         site
           .poseSlope(stretchedMicro)
-          .mul(defined.mul(0.26).oneMinus())
+          .mul(grainAmt.mul(0.32).add(1).clamp(0.58, 1.42))
+          .mul(defined.mul(0.24).oneMinus())
           .mul(mix(1, 0.76, lips))
+          .mul(earMask.mul(0.24).oneMinus())
+          .mul(striae.mul(0.38).oneMinus())
+          .mul(bodyScar.mul(0.45).oneMinus())
           .mul(insideArBox.mul(0.45).oneMinus())
           .mul(look.age.mul(0.22).add(0.95))
           .add(areolaBump)
@@ -1679,20 +2318,33 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       // Apply subtle fold cavity darkening from dynamic compression & tiny taut brightening from tension.
       colour.mulAssign(float(1).add(strainFoldCav).add(skinStretch.mul(0.03)));
 
+      // Regional anatomical sebum/satin crests (clavicles, sternum, deltoids, upper back, shins, ears)
+      // contrasted against slightly drier forearms, knees, elbows, and ankles.
+      const satinCrest = max(
+        smoothstep(1.26, 1.38, r.y)
+          .mul(smoothstep(1.44, 1.37, r.y))
+          .mul(smoothstep(0.02, 0.1, r.z))
+          .mul(trunk),
+        max(regions.back.mul(0.48), earMask.mul(0.65)),
+      );
       const oily = paint.w
-        .mul(0.028)
+        .mul(0.022)
+        .add(satinCrest.mul(0.042))
         .add(faceSebum.mul(0.235))
-        .add(defined.mul(0.079))
-        .sub(groove.mul(0.05));
+        .add(defined.mul(0.068))
+        .add(regions.ventral.mul(0.022))
+        .add(striae.mul(0.068))
+        .add(bodyScar.mul(0.075))
+        .sub(groove.mul(0.048));
       const rough = finish.roughness
         .sub(oily)
-        .add(dry.mul(0.094))
+        .add(dry.mul(0.088))
         .sub(lips.mul(mix(0.055, 0.095, look.female)))
         .add(areola.mul(float(0.036).add(arPucker.abs().mul(0.02))))
         .sub(areola.mul(look.arousal).mul(0.048))
         .sub(montCrown.mul(0.018))
         .add(montMoat.mul(0.014))
-        .add(jointPigment.mul(0.06))
+        .add(jointPigment.mul(0.052))
         .sub(skinStretch.mul(0.048))
         .add(skinCompress.mul(0.055))
         .toVar();
@@ -1705,19 +2357,23 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .add(areola.mul(look.arousal).mul(0.085))
         .add(areola.mul(look.cold).mul(0.03));
       const toneCoatAtten = mix(
-        look.tone.mul(0.35).oneMinus(),
+        look.tone.mul(0.44).oneMinus(),
         float(0.92),
         areola.mul(0.58).add(montCrown.mul(0.3)).clamp(0, 1),
       );
       skinCoat.assign(
         finish.coat
           .add(faceSebum.max(0).mul(0.24))
+          .add(satinCrest.mul(0.035))
           .add(defined.mul(0.024))
+          .add(striae.mul(0.038))
+          .add(bodyScar.mul(0.042))
           .add(areolaCoat)
           .add(lipCoat)
           .add(lidWetMargin.mul(0.38))
           .add(wetRim.mul(0.56))
           .add(skinStretch.mul(0.032))
+          .add(arousalFlush.mul(0.18))
           .max(0)
           .mul(dry.mul(0.46).oneMinus())
           .mul(toneCoatAtten),
@@ -1804,7 +2460,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       smoothstep(0.05, 0.5, openness)
         .mul(
           mix(
-            skinSpecular(look).mul(muscleLight).add(faceMask.mul(0.17)),
+            skinSpecular(look).mul(muscleLight).mul(microOcc).add(faceMask.mul(0.17)),
             mix(0.24, 0.14, wornSocks),
             cover,
           ),
@@ -1813,7 +2469,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
     );
     settled.coat.assign(
       smoothstep(0.1, 0.5, openness)
-        .mul(mix(mix(skinCoat, float(0.55), nail), 0, cover))
+        .mul(mix(mix(skinCoat.mul(microOcc), float(0.55), nail), 0, cover))
         .mul(rooted.oneMinus()),
     );
     settled.coatRoughness.assign(mix(filmRough, float(0.14), nail));
@@ -1826,17 +2482,20 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
     settled.sheenRoughness.assign(mix(float(0.64), mix(0.7, 0.82, wornSocks), cover));
     settled.spread.assign(
       mix(
-        faceMask
-          .mul(smoothstep(1.46, 1.51, r.y))
-          .mul(0.57)
-          .oneMinus()
+        max(
+          faceMask
+            .mul(smoothstep(1.46, 1.51, r.y))
+            .mul(0.57)
+            .oneMinus(),
+          earMask.mul(0.92),
+        )
           .mul(nail.mul(0.75).oneMinus())
           .mul(rooted.mul(0.7).oneMinus()),
         0.08,
         cover,
       ),
     );
-    settled.cavity.assign(openness.mul(sqrt(openness)));
+    settled.cavity.assign(openness.mul(sqrt(openness)).mul(mix(microOcc, float(1), cover)));
     return colour;
   });
   return material;
@@ -1872,19 +2531,26 @@ export function attachedSkinMaterial(
     const isFemaleVulva = isPelvis && look.vulvaBed !== undefined;
     const isNipple = kind === "nipple";
 
-    const r = rest.xyz;
-    const rs = personal(r, look).toVar();
-    const { skinBase } = laying(site.flat, { rest, across, down }, isFemaleVulva);
-    const { micro, bodyCavity, reflectance, marks } = skinBase(scans, rs);
-    const cavity = bodyCavity.clamp(0.12, 0.92).toVar();
-    // Preserve the lining's depth attenuation below the albedo ramp.
-    const floor = kind === "pelvis" ? mix(0.05, 0.005, look.femalePelvis) : 0.05;
-    const openness = anat.w.clamp(floor, 1).toVar();
-
     // Matches `skinMaterial`: slow, patch and flake precomputed once per vertex (zero per-pixel 3D Perlin).
     const slow = attachMottle.x;
     const patch = attachMottle.y;
     const flake = attachMottle.z;
+
+    const r = rest.xyz;
+    const rs = personal(r, look).toVar();
+    const regions = bodyRegions(rest, site.flat);
+    const warp = vec3(slow, patch, flake).mul(0.0045).toVar();
+    const { skinBase } = laying(site.flat, { rest, across, down }, isFemaleVulva);
+    const { micro, bodyCavity, reflectance, marks, roughBreak } = skinBase(
+      scans,
+      rs,
+      warp,
+      regions,
+    );
+    const cavity = bodyCavity.clamp(0.12, 0.92).toVar();
+    // Preserve the lining's depth attenuation below the albedo ramp.
+    const floor = kind === "pelvis" ? mix(0.05, 0.005, look.femalePelvis) : 0.05;
+    const openness = anat.w.clamp(floor, 1).toVar();
 
     // Branch-specific anatomical signals (compiled statically per material kind).
     let melanin: N;
@@ -1939,7 +2605,7 @@ export function attachedSkinMaterial(
       // Subtle organic papilla crown pigmentation depth (0 at papF = 0 -> zero root step).
       const papExtra = papF.mul(mix(float(0.07), float(0.24), look.tone));
       melanin = baseMelanin(look.tone)
-        .mul(slow.mul(0.06).add(patch.mul(0.035)).add(1))
+        .mul(slow.mul(0.034).add(patch.mul(0.018)).add(1))
         .add(melMask.mul(areolaMelBase))
         .add(papExtra)
         .max(0.03)
@@ -1955,10 +2621,10 @@ export function attachedSkinMaterial(
         .mul(float(0.12).add(look.arousal.mul(0.32)))
         .mul(mix(float(1), float(0.62), look.tone));
       const vascMask = mix(arTint.y, max(arTint.y, float(0.94)), papF);
-      blood = float(0.39)
-        .add(slow.mul(0.09))
-        .add(patch.mul(0.07))
-        .add(flake.mul(0.05))
+      blood = float(0.38)
+        .add(slow.mul(0.044))
+        .add(patch.mul(0.028))
+        .add(flake.mul(0.024))
         .add(vascMask.mul(areolaBloodGain))
         .add(papEngorge)
         .max(0.04)
@@ -2054,12 +2720,12 @@ export function attachedSkinMaterial(
 
       // Match body skin `dry` term at `join = 1` (fading out smoothly inside hydrated mucosa).
       vulvaDry = patch
-        .mul(0.42)
-        .add(flake.mul(0.18))
+        .mul(0.32)
+        .add(flake.mul(0.16))
         .add(0.42)
         .clamp(0, 1)
-        .mul(0.27)
-        .mul(mix(0.27, 1, look.age))
+        .mul(0.35)
+        .mul(mix(0.24, 1, look.age))
         .mul(mucosal.oneMinus())
         .toVar();
 
@@ -2106,7 +2772,7 @@ export function attachedSkinMaterial(
       ).toVar();
 
       // Multi-skin-tone biologically calibrated keratinized vs non-keratinized melanin model.
-      const baseMel = baseMelanin(look.tone).mul(slow.mul(0.06).add(patch.mul(0.035)).add(1));
+      const baseMel = baseMelanin(look.tone).mul(slow.mul(0.034).add(patch.mul(0.018)).add(1));
       const regionalGain = pelvicMelBase(look);
       const labialGain = mix(float(0.3), float(0.74), look.tone)
         .add(look.pelvisPigment.mul(mix(float(0.24), float(0.4), look.tone)))
@@ -2134,8 +2800,8 @@ export function attachedSkinMaterial(
       effUndertone = look.undertone.mul(mucosal.mul(0.5).oneMinus());
 
       // Rich microvascular haemoglobin + fine dermal capillaries + live physiological state response.
-      // Matches body `marks.z * 0.26` capillaries at `join = 1` for a 100% invisible mons seam.
-      const bodyCaps = marks.z.mul(0.26).mul(mucosal.oneMinus());
+      // Matches body `marks.z * 0.22` capillaries at `join = 1` for a 100% invisible mons seam.
+      const bodyCaps = marks.z.mul(0.22).mul(mucosal.oneMinus());
       const vascMap = vPhys.y.mul(local);
       const outerMajoraBlood = marginPig.mul(mix(float(0.16), float(0.07), look.tone));
       const labialBlood = crepeZone
@@ -2151,10 +2817,10 @@ export function attachedSkinMaterial(
         .mul(mucosal.mul(0.38).add(glansZone.mul(0.24)).add(crepeZone.mul(0.2)))
         .mul(mix(float(1), float(0.68), look.tone));
       const coldVasoconstrict = look.cold.mul(local).mul(mix(float(0.09), float(0.05), look.tone));
-      blood = float(0.39)
-        .add(slow.mul(0.09))
-        .add(patch.mul(0.07))
-        .add(flake.mul(0.05))
+      blood = float(0.38)
+        .add(slow.mul(0.044))
+        .add(patch.mul(0.028))
+        .add(flake.mul(0.024))
         .add(bodyCaps)
         .add(outerMajoraBlood)
         .add(labialBlood)
@@ -2217,17 +2883,17 @@ export function attachedSkinMaterial(
         .pow(1.35)
         .mul(2.75)
         .add(0.11)
-        .mul(slow.mul(0.06).add(patch.mul(0.035)).add(1))
+        .mul(slow.mul(0.034).add(patch.mul(0.018)).add(1))
         .add(pig.mul(pigGain))
         .add(glansLike.mul(mix(float(-0.14), float(0.12), look.tone)))
         .add(scarLine.mul(mix(float(-0.08), float(0.14), look.tone)))
         .max(0.03)
         .toVar();
 
-      blood = float(0.39)
-        .add(slow.mul(0.09))
-        .add(patch.mul(0.07))
-        .add(flake.mul(0.05))
+      blood = float(0.38)
+        .add(slow.mul(0.044))
+        .add(patch.mul(0.028))
+        .add(flake.mul(0.024))
         .add(0.08)
         .add(glansLike.mul(mix(float(0.58), float(0.24), look.tone)))
         .add(
@@ -2244,21 +2910,21 @@ export function attachedSkinMaterial(
       // High-poly bare 5-toe feet & toenails.
       const sole = smoothstep(-0.2, -0.75, n0.y);
       melanin = baseMelanin(look.tone)
-        .mul(slow.mul(0.06).add(patch.mul(0.035)).add(1))
+        .mul(slow.mul(0.034).add(patch.mul(0.018)).add(1))
         .mul(sole.mul(mix(0.42, 0.62, look.tone)).oneMinus())
         .max(0.03)
         .toVar();
-      blood = float(0.39)
-        .add(slow.mul(0.09))
-        .add(patch.mul(0.07))
-        .add(flake.mul(0.05))
+      blood = float(0.38)
+        .add(slow.mul(0.044))
+        .add(patch.mul(0.028))
+        .add(flake.mul(0.024))
         .add(0.15)
         .add(sole.mul(0.14))
         .max(0.04)
         .toVar();
     }
 
-    const finish = skinFinish(look, cavity, float(1), slow, flake);
+    const finish = skinFinish(look, cavity, float(1), slow, flake, roughBreak);
     settled.ambient.assign(finish.visibility(openness));
     const human = skinColour(melanin.add(finish.melanin), blood.add(finish.blood), effUndertone);
     const grey = human.dot(vec3(0.3, 0.55, 0.15));
@@ -2314,6 +2980,7 @@ export function attachedSkinMaterial(
 
     const bump = site
       .poseSlope(micro)
+      .mul(look.skinDetailA.w.mul(0.32).add(1).clamp(0.58, 1.42))
       .mul(isFemaleVulva ? bodyMicroScale : mix(float(1), float(0.35), max(glansLike, mucosa)))
       .mul(isNipple ? mix(float(0.55), float(0.38), nipPapF) : float(1))
       .mul(look.age.mul(0.22).add(0.95))
@@ -2325,7 +2992,7 @@ export function attachedSkinMaterial(
     const skinRough = (
       isFemaleVulva
         ? finish.roughness
-            .add(vulvaDry.mul(0.094))
+            .add(vulvaDry.mul(0.088))
             .add(rugaeAmt.mul(0.055))
             .add(matteCrepe.mul(0.11))
             .sub(moistFilm.mul(0.14))
@@ -2343,13 +3010,15 @@ export function attachedSkinMaterial(
     settled.normal.assign(normal);
     settled.roughness.assign(roughness);
     settled.specular.assign(
-      smoothstep(0.05, 0.5, openness).mul(
-        isFemaleVulva
-          ? skinSpecular(look)
-              .mul(matteCrepe.mul(0.28).oneMinus())
-              .add(moistFilm.mul(arousalFlush).mul(0.06))
-          : skinSpecular(look).add(mucosa.mul(arousalFlush).mul(0.14)),
-      ),
+      smoothstep(0.05, 0.5, openness)
+        .mul(finish.specOcc)
+        .mul(
+          isFemaleVulva
+            ? skinSpecular(look)
+                .mul(matteCrepe.mul(0.28).oneMinus())
+                .add(moistFilm.mul(arousalFlush).mul(0.06))
+            : skinSpecular(look).add(mucosa.mul(arousalFlush).mul(0.14)),
+        ),
     );
     // Natural satin gloss on glans, hydrated mucosa & aroused papillae (soft velvety matte on outer labia minora).
     const wetness = isFemaleVulva
@@ -2378,7 +3047,9 @@ export function attachedSkinMaterial(
       .max(0)
       .mul(isFemaleVulva ? vulvaDry.mul(0.46).oneMinus() : float(1))
       .mul(coatToneAtten);
-    settled.coat.assign(smoothstep(0.1, 0.5, openness).mul(mix(skinCoat, float(0.55), nail)));
+    settled.coat.assign(
+      smoothstep(0.1, 0.5, openness).mul(mix(skinCoat.mul(finish.specOcc), float(0.55), nail)),
+    );
     settled.coatRoughness.assign(
       mix(
         isFemaleVulva
@@ -2425,7 +3096,7 @@ export function attachedSkinMaterial(
           .add(anat2.w)
       : float(1);
     settled.spread.assign(isFemaleVulva ? vulvaSpread.clamp(0.18, 1) : nail.mul(0.75).oneMinus());
-    settled.cavity.assign(openness.mul(sqrt(openness)));
+    settled.cavity.assign(openness.mul(sqrt(openness)).mul(finish.specOcc));
     return colour;
   });
   return material;

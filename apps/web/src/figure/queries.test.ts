@@ -77,4 +77,15 @@ describe("the anatomy editor's unsaved edits", () => {
     expect(diffToOverrides(stated, stated)).toBeNull();
     expect(diffToOverrides(stated, { ...stated, breast: 0 })).toEqual({ breast: 0 });
   });
+
+  it("keeps body texture (bodyGrain) separate from facial pore contrast (face.skinGrain)", () => {
+    const locked = draftFromSpec(specOf({}), { face: { skinGrain: 1.2 } });
+    expect(locked.skinGrain).toBe(1.2);
+    expect(diffToOverrides(locked, { ...locked, bodyGrain: 0.5 })).toEqual({
+      skin: { grain: 0.5 },
+    });
+    expect(diffToOverrides(locked, { ...locked, skinGrain: null })).toEqual({
+      face: { skinGrain: null },
+    });
+  });
 });

@@ -10,6 +10,8 @@ import {
   type FigurePubic,
   type FigureSpec,
   type FigureUserOverrides,
+  FRECKLE_ZONES,
+  type FreckleZones,
   faceValues,
   HAIR_CONDITIONS,
   HAIR_STYLES,
@@ -18,6 +20,9 @@ import {
   isFaceShift,
   NIPPLE_SHAPES,
   type NippleShape,
+  skinDetails,
+  TAN_LINES,
+  type TanLines,
   VULVA_SHAPES,
   type VulvaShape,
 } from "@ephemera/core";
@@ -58,6 +63,18 @@ interface Draft
   skinTone: number;
   undertone: number;
   freckles: number;
+  freckleZones: FreckleZones;
+  moles: number;
+  sunExposure: number;
+  tanLines: TanLines;
+  skinSheen: number;
+  bodyGrain: number;
+  vascularity: number;
+  stretchMarks: number;
+  skinBlemishes: number;
+  bodyHair: number;
+  cellulite: number;
+  bodyScars: number;
   pubic: FigurePubic;
   hairstyle: HairStyle | "From card";
   hairCondition: HairCondition | "From card";
@@ -123,10 +140,26 @@ const PUBIC_LABELS: Record<FigurePubic, string> = {
   none: "Bare",
 };
 
+const FRECKLE_ZONE_LABELS: Record<FreckleZones, string> = {
+  auto: "Natural",
+  face: "Face only",
+  shoulders: "Shoulders & arms",
+  body: "Full body",
+};
+
+const TAN_LINE_LABELS: Record<TanLines, string> = {
+  none: "None",
+  bikini: "Bikini",
+  onePiece: "One-piece",
+  shorts: "Shorts & tank",
+  farmer: "T-shirt & shorts",
+};
+
 export function draftFromSpec(spec: FigureSpec, overrides?: FigureUserOverrides): Draft {
   const face = Object.fromEntries(
     FACE_TRAITS.map((key) => [key, overrides?.face?.[key] ?? null]),
   ) as Record<FaceTrait, number | null>;
+  const sd = skinDetails(spec);
   return {
     ...face,
     age: Math.round(spec.age),
@@ -148,6 +181,18 @@ export function draftFromSpec(spec: FigureSpec, overrides?: FigureUserOverrides)
     skinTone: Number(spec.skin.tone.toFixed(2)),
     undertone: Number(spec.skin.undertone.toFixed(2)),
     freckles: Number(spec.skin.freckles.toFixed(2)),
+    freckleZones: sd.freckleZones,
+    moles: Number(sd.moles.toFixed(2)),
+    sunExposure: Number(sd.sunExposure.toFixed(2)),
+    tanLines: sd.tanLines,
+    skinSheen: Number(sd.sheen.toFixed(2)),
+    bodyGrain: Number(sd.grain.toFixed(2)),
+    vascularity: Number(sd.vascularity.toFixed(2)),
+    stretchMarks: Number(sd.stretchMarks.toFixed(2)),
+    skinBlemishes: Number(sd.blemishes.toFixed(2)),
+    bodyHair: Number(sd.bodyHair.toFixed(2)),
+    cellulite: Number(sd.cellulite.toFixed(2)),
+    bodyScars: Number(sd.scars.toFixed(2)),
     pubic: spec.pubic,
     hairstyle: overrides?.hairstyle ?? "From card",
     hairCondition: overrides?.hairCondition ?? "From card",
@@ -203,16 +248,34 @@ export function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides |
 
   const skinPatch: NonNullable<FigureUserOverrides["skin"]> = {};
   let hasSkin = false;
-  if (differs(next.skinTone, base.skinTone)) {
-    skinPatch.tone = next.skinTone;
+  const setSkinNum = <K extends keyof NonNullable<FigureUserOverrides["skin"]>>(
+    draftKey: keyof Draft,
+    skinKey: K,
+  ) => {
+    if (differs(next[draftKey] as number, base[draftKey] as number)) {
+      skinPatch[skinKey] = next[draftKey] as NonNullable<FigureUserOverrides["skin"]>[K];
+      hasSkin = true;
+    }
+  };
+  setSkinNum("skinTone", "tone");
+  setSkinNum("undertone", "undertone");
+  setSkinNum("freckles", "freckles");
+  setSkinNum("moles", "moles");
+  setSkinNum("sunExposure", "sunExposure");
+  setSkinNum("skinSheen", "sheen");
+  setSkinNum("bodyGrain", "grain");
+  setSkinNum("vascularity", "vascularity");
+  setSkinNum("stretchMarks", "stretchMarks");
+  setSkinNum("skinBlemishes", "blemishes");
+  setSkinNum("bodyHair", "bodyHair");
+  setSkinNum("cellulite", "cellulite");
+  setSkinNum("bodyScars", "scars");
+  if (next.freckleZones !== base.freckleZones) {
+    skinPatch.freckleZones = next.freckleZones;
     hasSkin = true;
   }
-  if (differs(next.undertone, base.undertone)) {
-    skinPatch.undertone = next.undertone;
-    hasSkin = true;
-  }
-  if (differs(next.freckles, base.freckles)) {
-    skinPatch.freckles = next.freckles;
+  if (next.tanLines !== base.tanLines) {
+    skinPatch.tanLines = next.tanLines;
     hasSkin = true;
   }
   if (hasSkin) patch.skin = skinPatch;
@@ -452,6 +515,172 @@ function HairChoice<T extends string>({
         </SelectContent>
       </Select>
     </div>
+  );
+}
+
+function SkinDetailsEditor({
+  draft,
+  edit,
+}: {
+  draft: Draft;
+  edit: <K extends keyof Draft>(key: K, value: Draft[K]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const zoneId = useId();
+  const tanId = useId();
+  const summary =
+    draft.tanLines !== "none"
+      ? TAN_LINE_LABELS[draft.tanLines]
+      : draft.stretchMarks >= 0.45
+        ? "Stretch marks"
+        : draft.bodyScars >= 0.35
+          ? "Body scars"
+          : "Natural";
+  const pct = (n: number) => `${Math.round(n * 100)}%`;
+  const signedPct = (n: number) => `${n > 0 ? "+" : ""}${Math.round(n * 100)}%`;
+  return (
+    <SettingsRow compact label="Skin details" answer={summary} open={open} onOpenChange={setOpen}>
+      <div className="grid gap-2.5 pt-2 pb-1">
+        <div className="grid grid-cols-2 gap-2">
+          <div className="grid gap-1">
+            <span id={zoneId} className={COMPACT_LABEL}>
+              Freckle zones
+            </span>
+            <Select
+              value={draft.freckleZones}
+              items={FRECKLE_ZONE_LABELS}
+              onValueChange={(value) => {
+                if (value !== null) edit("freckleZones", value);
+              }}
+            >
+              <SelectTrigger aria-labelledby={zoneId} placeholder="Zones" />
+              <SelectContent label="Freckle zones">
+                {FRECKLE_ZONES.map((zone) => (
+                  <SelectItem key={zone} value={zone}>
+                    {FRECKLE_ZONE_LABELS[zone]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="grid gap-1">
+            <span id={tanId} className={COMPACT_LABEL}>
+              Tan lines
+            </span>
+            <Select
+              value={draft.tanLines}
+              items={TAN_LINE_LABELS}
+              onValueChange={(value) => {
+                if (value !== null) edit("tanLines", value);
+              }}
+            >
+              <SelectTrigger aria-labelledby={tanId} placeholder="Tan lines" />
+              <SelectContent label="Tan lines">
+                {TAN_LINES.map((tan) => (
+                  <SelectItem key={tan} value={tan}>
+                    {TAN_LINE_LABELS[tan]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+        <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+          <SliderRow
+            label="Sheen"
+            value={draft.skinSheen}
+            min={-1}
+            max={1}
+            step={0.05}
+            centered
+            display={draft.skinSheen < -0.15 ? "Matte" : draft.skinSheen > 0.15 ? "Dewy" : "Satin"}
+            onChange={(v) => edit("skinSheen", v)}
+          />
+          <SliderRow
+            label="Texture"
+            value={draft.bodyGrain}
+            min={-1}
+            max={1}
+            step={0.05}
+            centered
+            display={signedPct(draft.bodyGrain)}
+            onChange={(v) => edit("bodyGrain", v)}
+          />
+          <SliderRow
+            label="Sun exposure"
+            value={draft.sunExposure}
+            min={0}
+            max={1}
+            step={0.05}
+            display={pct(draft.sunExposure)}
+            onChange={(v) => edit("sunExposure", v)}
+          />
+          <SliderRow
+            label="Moles"
+            value={draft.moles}
+            min={0}
+            max={1}
+            step={0.05}
+            display={pct(draft.moles)}
+            onChange={(v) => edit("moles", v)}
+          />
+          <SliderRow
+            label="Stretch marks"
+            value={draft.stretchMarks}
+            min={0}
+            max={1}
+            step={0.05}
+            display={pct(draft.stretchMarks)}
+            onChange={(v) => edit("stretchMarks", v)}
+          />
+          <SliderRow
+            label="Vascularity"
+            value={draft.vascularity}
+            min={0}
+            max={1}
+            step={0.05}
+            display={pct(draft.vascularity)}
+            onChange={(v) => edit("vascularity", v)}
+          />
+          <SliderRow
+            label="Imperfections"
+            value={draft.skinBlemishes}
+            min={0}
+            max={1}
+            step={0.05}
+            display={pct(draft.skinBlemishes)}
+            onChange={(v) => edit("skinBlemishes", v)}
+          />
+          <SliderRow
+            label="Body hair"
+            value={draft.bodyHair}
+            min={0}
+            max={1}
+            step={0.05}
+            display={pct(draft.bodyHair)}
+            onChange={(v) => edit("bodyHair", v)}
+          />
+          <SliderRow
+            label="Cellulite"
+            value={draft.cellulite}
+            min={0}
+            max={1}
+            step={0.05}
+            display={pct(draft.cellulite)}
+            onChange={(v) => edit("cellulite", v)}
+          />
+          <SliderRow
+            label="Body scars"
+            value={draft.bodyScars}
+            min={0}
+            max={1}
+            step={0.05}
+            display={pct(draft.bodyScars)}
+            onChange={(v) => edit("bodyScars", v)}
+          />
+        </div>
+      </div>
+    </SettingsRow>
   );
 }
 
@@ -825,6 +1054,8 @@ export function FigureEditor({
             onChange={(v) => edit("freckles", v)}
           />
         </div>
+
+        <SkinDetailsEditor draft={draft} edit={edit} />
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <Button

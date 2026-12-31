@@ -10,7 +10,7 @@ import type { HairCondition, HairStyle } from "./hair.ts";
  */
 
 /** Bump for a new fit. Retain the source reading, seed, portrait and edits when rebuilding. */
-export const FIGURE_PROFILE_VERSION = 11;
+export const FIGURE_PROFILE_VERSION = 12;
 
 /** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
 export const FIGURE_APPEARANCE_FIELDS = [
@@ -357,6 +357,101 @@ export interface FigureFact {
   from: "card" | "estimate" | "user";
 }
 
+export const FRECKLE_ZONES = ["auto", "face", "shoulders", "body"] as const;
+export type FreckleZones = (typeof FRECKLE_ZONES)[number];
+
+export const TAN_LINES = ["none", "bikini", "onePiece", "shorts", "farmer"] as const;
+export type TanLines = (typeof TAN_LINES)[number];
+
+export interface FigureSkinDetails {
+  /** Distribution pattern for freckles across face, shoulders/arms, or whole body. */
+  freckleZones: FreckleZones;
+  /** 0 none to 1 scattered natural body moles / nevi. */
+  moles: number;
+  /** 0 sheltered to 1 sun-kissed / weathered dorsal-ventral exposure contrast. */
+  sunExposure: number;
+  /** Optional anatomical sun-tan boundary pattern. */
+  tanLines: TanLines;
+  /** -1 dry/matte, 0 natural satin, +1 luminous/dewy/oily body finish. */
+  sheen: number;
+  /** -1 silky smooth, 0 natural, +1 textured/weathered/coarse body micro-grain. */
+  grain: number;
+  /** 0 faint to 1 visible dermal vascularity (wrists, hands, chest, legs, temples). */
+  vascularity: number;
+  /** 0 none to 1 organic stretch marks (hips, thighs, glutes, lower abdomen, breasts). */
+  stretchMarks: number;
+  /** 0 clear/flawless to 1 subtle natural imperfections and perifollicular limb stipple. */
+  blemishes: number;
+  /** 0 bare/hairless to 1 visible fine-to-full body hair on arms, legs, and torso. */
+  bodyHair: number;
+  /** 0 smooth to 1 dimpled subcutaneous cellulite texture on thighs/glutes/hips. */
+  cellulite: number;
+  /** 0 none to 1 scattered healed linear body micro-scars. */
+  scars: number;
+}
+
+export type FigureSkin = {
+  /** 0 very fair, 1 very deep. */
+  tone: number;
+  /** -1 cool/rosy, 0 neutral, +1 warm/olive/golden. */
+  undertone: number;
+  /** 0 none, 1 covered. */
+  freckles: number;
+  /** A colour no human skin has, for one who is not human. */
+  tint: Rgb | null;
+} & Partial<FigureSkinDetails>;
+
+const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
+const smoothRange = (lo: number, hi: number, x: number): number => {
+  const t = clamp01((x - lo) / (hi - lo));
+  return t * t * (3 - 2 * t);
+};
+
+/** Resolves all modular body skin details deterministically from a `FigureSpec`,
+ * supplying natural biologically grounded defaults for any field omitted by a card or legacy row. */
+export function skinDetails(
+  spec: Pick<
+    FigureSpec,
+    "skin" | "age" | "male" | "activity" | "weight" | "height" | "pregnancyWeeks"
+  >,
+): FigureSkinDetails {
+  const { skin, age, male, activity, weight, height, pregnancyWeeks } = spec;
+  const hM = Math.max(1.2, height / 100);
+  const bmi = weight / (hM * hM);
+  const preg = pregnancyWeeks ? smoothRange(14, 36, pregnancyWeeks) : 0;
+  const athletic = smoothRange(2.0, 4.0, activity);
+  return {
+    freckleZones: skin.freckleZones ?? "auto",
+    moles: clamp01(skin.moles ?? 0.26),
+    sunExposure: clamp01(
+      skin.sunExposure ??
+        0.16 +
+          0.22 * smoothRange(0.24, 0.54, skin.tone) +
+          0.14 * smoothRange(34, 76, age) +
+          0.08 * athletic,
+    ),
+    tanLines: skin.tanLines ?? "none",
+    sheen: Math.min(1, Math.max(-1, skin.sheen ?? 0)),
+    grain: Math.min(1, Math.max(-1, skin.grain ?? clamp01((age - 24) / 72) * 0.45 - 0.08)),
+    vascularity: clamp01(
+      skin.vascularity ??
+        0.2 + 0.24 * athletic + 0.14 * smoothRange(42, 78, age) - 0.12 * smoothRange(24, 34, bmi),
+    ),
+    stretchMarks: clamp01(
+      skin.stretchMarks ?? 0.03 + 0.26 * preg + 0.14 * smoothRange(27, 38, bmi),
+    ),
+    blemishes: clamp01(skin.blemishes ?? 0.16),
+    bodyHair: clamp01(skin.bodyHair ?? (male >= 0.5 ? 0.46 : 0.14)),
+    cellulite: clamp01(
+      skin.cellulite ??
+        (1 - male) *
+          (1 - 0.55 * athletic) *
+          (smoothRange(23, 35, bmi) * 0.46 + smoothRange(40, 76, age) * 0.16),
+    ),
+    scars: clamp01(skin.scars ?? 0),
+  };
+}
+
 export interface FigureSpec {
   /** 0 a woman's body statistics, 1 a man's, 0.5 between them. */
   male: number;
@@ -404,16 +499,7 @@ export interface FigureSpec {
   browColour?: Rgb;
   /** Face only. The body keeps its own freckle coverage. */
   faceFreckles?: number;
-  skin: {
-    /** 0 very fair, 1 very deep. */
-    tone: number;
-    /** -1 cool/rosy, 0 neutral, +1 warm/olive/golden. */
-    undertone: number;
-    /** 0 none, 1 covered. */
-    freckles: number;
-    /** A colour no human skin has, for one who is not human. */
-    tint: Rgb | null;
-  };
+  skin: FigureSkin;
   eyes: { inner: Rgb; outer: Rgb };
   hair: FigureHair;
   beard: FigureBeard;

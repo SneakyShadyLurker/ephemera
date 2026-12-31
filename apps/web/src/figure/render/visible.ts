@@ -604,7 +604,9 @@ export function attachedMeshes(
   const shares = (offset: N) => {
     const way = sightline(offset).toVar();
     const p = way.cross(v).toVar();
-    const scale = float(1).div(u.dot(p));
+    const det = u.dot(p).toVar();
+    const safeDet = det.greaterThanEqual(0).select(det.max(1e-13), det.min(-1e-13));
+    const scale = float(1).div(safeDet);
     const s = from.dot(p).mul(scale).toVar();
     const t = way.dot(swept).mul(scale).toVar();
     return vec3(s.add(t).oneMinus(), s, t).toVar();
@@ -934,7 +936,9 @@ function countedSite(
   const shares = (offset: N) => {
     const way = sightline(offset).toVar();
     const p = way.cross(v).toVar();
-    const scale = float(1).div(u.dot(p));
+    const det = u.dot(p).toVar();
+    const safeDet = det.greaterThanEqual(0).select(det.max(1e-13), det.min(-1e-13));
+    const scale = float(1).div(safeDet);
     const s = from.dot(p).mul(scale).toVar();
     const t = way.dot(swept).mul(scale).toVar();
     return vec3(s.add(t).oneMinus(), s, t).toVar();

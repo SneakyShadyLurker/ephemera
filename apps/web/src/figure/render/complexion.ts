@@ -7,7 +7,7 @@ import { clamp, smooth } from "../body/model.ts";
 const WIDTH = 148,
   HEIGHT = 192,
   BOTTOM = 1478,
-  SIZE = 256;
+  SIZE = 512;
 export const FACE_PAINT_SCALE = [1000 / WIDTH, 1000 / HEIGHT] as const;
 export const FACE_PAINT_ORIGIN = [0.5, -BOTTOM / HEIGHT] as const;
 
@@ -32,6 +32,7 @@ export function facePaint(spec: FigureSpec, f: Record<FaceTrait, number>) {
     blood = 0,
     oil = 0,
     relief = 0,
+    power = 2,
   ) {
     const u = (x / WIDTH + 0.5) * SIZE - 0.5,
       v = ((y - BOTTOM) * SIZE) / HEIGHT - 0.5;
@@ -44,7 +45,7 @@ export function facePaint(spec: FigureSpec, f: Record<FaceTrait, number>) {
       for (let i = Math.max(1, Math.ceil(u - a)); i <= right; i++) {
         const d = dy + ((i - u) / a) ** 2;
         if (d > 1) continue;
-        const w = (1 - d) ** 2,
+        const w = (1 - d) ** power,
           t = 4 * (j * SIZE + i);
         field[t]! += w * melanin;
         field[t + 1]! += w * blood;
@@ -59,8 +60,10 @@ export function facePaint(spec: FigureSpec, f: Record<FaceTrait, number>) {
     (next() < 0.5 ? -1 : 1) * (27 + next() * 15),
     1530 + next() * 52,
   ];
-  if (f.beautyMark > 0 && Math.abs(x) < WIDTH / 2)
-    paint(x, y, 2, 2.4, 0.63 * f.beautyMark, 0.03, -0.05, -0.08);
+  if (f.beautyMark > 0 && Math.abs(x) < WIDTH / 2) {
+    paint(x, y, 2.1, 2.2, 0.22 * f.beautyMark, 0.02, -0.03, -0.04, 2);
+    paint(x, y, 1.35, 1.5, 0.58 * f.beautyMark, 0.02, -0.05, -0.08, 1.25);
+  }
   const scar = random(spec.seed ^ 0x4617);
   const [start, centre] = spec.faceScar ?? [scar() < 0.5 ? -44 : 44, 1565],
     tilt = 0.45 * scar() - 0.225;
@@ -105,11 +108,41 @@ export function facePaint(spec: FigureSpec, f: Record<FaceTrait, number>) {
     paint(x, y, r * 1.62, r * 1.67, d * 1.27, d * 0.075);
   const amount = spec.faceFreckles ?? spec.skin.freckles;
   const freckles = random(spec.seed ^ 0x2cc816);
-  for (let i = 0; i < Math.round(185 * amount); i++) {
-    const x = (freckles() < 0.5 ? -1 : 1) * (i % 3 === 0 ? freckles() * 11 : 23 + freckles() * 32);
-    const y = 1569 + (freckles() + freckles() - 1) * 21 + (Math.abs(x) < 15 ? 11 : 0);
-    const r = 0.72 + 1.58 * freckles() ** 1.8;
-    paint(x, y, r, r * (0.75 + freckles() * 0.7), 0.108 + 0.54 * freckles() ** 2, 0.053);
+  const count = Math.round(240 * amount);
+  for (let i = 0; i < count; i++) {
+    const roll = i % 10;
+    const sign = freckles() < 0.5 ? -1 : 1;
+    let x: number;
+    let y: number;
+    if (roll < 3) {
+      // Nose bridge and nasal flanks.
+      x = sign * freckles() * 14;
+      y = 1574 + (freckles() + freckles() - 1) * 14;
+    } else if (roll < 8) {
+      // Malar cheeks and infraorbital scatter.
+      x = sign * (17 + freckles() * 38);
+      y = 1568 + (freckles() + freckles() - 1) * 20;
+    } else {
+      // Subtle forehead, temple and chin continuation for denser freckling.
+      x = sign * freckles() * 48;
+      y = freckles() < 0.65 ? 1626 + freckles() * 24 : 1506 + freckles() * 20;
+    }
+    const r = 0.52 + 1.35 * freckles() ** 1.9;
+    const aspect = 0.72 + freckles() * 0.64;
+    const strength = 0.09 + 0.44 * freckles() ** 1.8;
+    // Two offset micro-lobes produce organic non-circular ephelides with crisp 512px margins.
+    paint(x, y, r, r * aspect, strength * 0.76, strength * 0.09, 0, 0, 1.35);
+    paint(
+      x + (freckles() - 0.5) * r * 0.7,
+      y + (freckles() - 0.5) * r * 0.7,
+      r * 0.72,
+      r * aspect * 0.76,
+      strength * 0.42,
+      strength * 0.05,
+      0,
+      0,
+      1.35,
+    );
   }
   const bytes = new Uint8Array(field.length);
   for (let i = 0; i < field.length; i++)

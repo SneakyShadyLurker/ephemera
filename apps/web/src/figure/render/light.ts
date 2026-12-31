@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { SUNLIGHT, shade } from "./daylight.ts";
 import { type N, tsl } from "./nodes.ts";
 import type { RayScene } from "./rays.ts";
-import type { Transmission } from "./sunlight.ts";
+import { facet, type Transmission } from "./sunlight.ts";
 
 const {
   asin,
@@ -84,18 +84,23 @@ export class StudioLighting extends Physical {
     this.people = data.lightNode?.light?.userData.people as RayScene | undefined;
     const transmission = data.lightNode?.light?.userData.transmission as Transmission | undefined;
     const facing = normalView.dot(data.lightDirection).toVar();
-    const lit = facing.greaterThan(0);
+    const hasFacet = facet.dot(facet).greaterThan(0.25);
+    const geoFacing = hasFacet.select(facet.dot(data.lightDirection), facing).toVar();
+    const lit = facing.greaterThan(0).and(geoFacing.greaterThan(-0.02));
+    const horizon = smoothstep(-0.02, 0.06, geoFacing);
     if (!transmission || this.tint === null) {
       // What faces away from the sun needs no look at its shadows.
       const received = vec3(0).toVar();
       If(lit, () => {
-        received.assign(data.lightColor);
+        received.assign(data.lightColor.mul(horizon));
       });
       super.direct({ ...data, lightColor: received }, builder);
       return;
     }
-    const transmits = this.spread.greaterThan(0.25).and(facing.lessThan(0));
-    // Reading lightColor runs the shadow filter. From behind it measures the light path
+    // Gate back-facing subsurface transmission on smooth geometric `geoFacing` so micro-bumped
+    // skin normals near the shadow terminator never trigger grazing-edge glowing dots.
+    const transmits = this.spread.greaterThan(0.25).and(geoFacing.lessThan(-0.1));
+    // Reading lightColor runs the shadow filter. From behind it measures the filtered light path
     // through thin tissue instead, and answers only whether the room lets the sun in.
     const received = vec3(0).toVar();
     transmission.transmissionOnly.assign(lit.equal(false));
@@ -103,13 +108,15 @@ export class StudioLighting extends Physical {
       received.assign(data.lightColor);
     });
     // The scattering pass needs the sums outside the conditional shadow lookup.
-    super.direct({ ...data, lightColor: received }, builder);
+    super.direct({ ...data, lightColor: lit.select(received.mul(horizon), vec3(0)) }, builder);
     const distance = transmission.thickness;
-    If(transmits.and(distance.greaterThan(0)).and(distance.lessThan(0.035)), () => {
-      // Beer-Lambert falloff in metres. Blue attenuates fastest. Garments and nails block the lobe.
-      const transmitted = exp(vec3(-125, -310, -530).mul(distance));
-      const weight = facing
+    If(transmits.and(distance.greaterThan(0.0018)).and(distance.lessThan(0.035)), () => {
+      // Beer-Lambert falloff in metres with a small epidermal floor so grazing silhouettes never
+      // blow out while backlit ears, nostrils and fingers glow softly.
+      const transmitted = exp(vec3(-125, -310, -530).mul(distance.add(0.0038)));
+      const weight = geoFacing
         .negate()
+        .mul(smoothstep(-0.1, -0.34, geoFacing))
         .mul(smoothstep(0.25, 0.55, this.spread))
         .mul(0.38 / Math.PI);
       data.reflectedLight.directDiffuse.addAssign(

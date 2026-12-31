@@ -172,13 +172,31 @@ function expectSound(
 
 describe("the refined skin", () => {
   it("leaves no hole in the mesh that casts the shadow", () => {
-    const { coarseIndex: index, finalCount } = topology;
-    const open = new Set<number>();
-    for (let k = 0; k < index.length; k++) {
-      const [from, to] = [index[k]!, index[k % 3 === 2 ? k - 2 : k + 1]!];
-      if (!open.delete(to * finalCount + from)) open.add(from * finalCount + to);
+    const { coarseIndex: index, mediumCount } = topology;
+    const directed = new Map<number, number>();
+    for (let t = 0; t < index.length; t += 3) {
+      const a = index[t]!;
+      const b = index[t + 1]!;
+      const c = index[t + 2]!;
+      expect(a).toBeLessThan(mediumCount);
+      expect(b).toBeLessThan(mediumCount);
+      expect(c).toBeLessThan(mediumCount);
+      expect(a !== b && b !== c && c !== a).toBe(true);
+      for (const [from, to] of [
+        [a, b],
+        [b, c],
+        [c, a],
+      ] as const) {
+        const key = from * mediumCount + to;
+        directed.set(key, (directed.get(key) ?? 0) + 1);
+      }
     }
-    expect(open.size).toBe(0);
+    for (const [key, count] of directed) {
+      expect(count).toBe(1);
+      const from = Math.floor(key / mediumCount);
+      const to = key - from * mediumCount;
+      expect(directed.get(to * mediumCount + from)).toBe(1);
+    }
   });
 
   it("does not pass through itself in the folds of a thin old body with a heavy chest", () => {

@@ -5,7 +5,6 @@ import type { Work } from "../body/work.ts";
 import { areolaPucker3D, isBreastAreolaL5, isBreastAreolaL6, montgomeryField } from "./areola.ts";
 import { blank } from "./blank.ts";
 import { expressionHeight, facialHeight, facialLevel } from "./facial.ts";
-import { foldPatch } from "./folds.ts";
 import { garment } from "./garment.ts";
 import {
   floorLandmarks,
@@ -485,25 +484,28 @@ export function* buildMeshTopology(
     levels.push(yield* packLevelWork(two));
     yield;
 
-    // L2 -> L3: generous outer halo around breasts/chest, buttocks/hips, and pelvic floor.
+    // L2 -> L3: full trunk (including neck, clavicles, back, abdomen and navel halo),
+    // limbs above ankles/wrists (leaving already-dense hands, feet and scalp at L2), plus face.
     const mask3 = yield* maskQuads(two.quads, t2, t1, 0.0001, (x, y, z) => {
       const ax = Math.abs(x);
-      const chest = z > -0.015 && y > 1.03 && y < 1.375 && ax < 0.21;
-      const butt = z < 0.03 && y > 0.63 && y < 1.03 && ax < 0.225;
-      const groin = y > 0.67 && y < 0.915 && ax < 0.14;
-      return chest || butt || groin || facialLevel(x, y, z) >= 3;
+      const trunk = y > 0.63 && y < 1.445 && ax < 0.225;
+      const legs = y > 0.11 && y <= 0.66;
+      const arms = y > 0.98 && ax >= 0.18 && ax < 0.49;
+      return trunk || legs || arms || facialLevel(x, y, z) >= 3;
     });
     const three = yield* subdivideRegion(two.quads, two.count, mask3);
     const t3 = applyLevel3(three, t2);
     yield;
 
-    // L3 -> L4 (16x L2 = 256x L0): full breasts + sternum + IMF, full buttocks + folds, full groin/vulva.
+    // L3 -> L4 (16x L2 = 256x L0): full breasts + sternum + IMF, full buttocks + folds,
+    // full groin/vulva, navel bowl, and facial features.
     const mask4 = yield* maskQuads(three.quads, t3, t2, 0.00005, (x, y, z) => {
       const ax = Math.abs(x);
       const chest = z > 0.015 && y > 1.065 && y < 1.35 && ax < 0.19;
       const butt = z < 0.0 && y > 0.67 && y < 0.99 && ax < 0.2;
       const groin = y > 0.705 && y < 0.885 && ax < 0.11;
-      return chest || butt || groin || facialLevel(x, y, z) >= 4;
+      const navel = z > 0.08 && ax < 0.044 && Math.abs(y - 1.0165) < 0.044;
+      return chest || butt || groin || navel || facialLevel(x, y, z) >= 4;
     });
     const four = yield* subdivideRegion(three.quads, three.count, mask4, three.interiorChild);
     const t4 = applyLevel3(four, t3);
@@ -706,8 +708,9 @@ export function* buildMeshTopology(
   };
 }
 
-/** A chord across a narrow hollow can sit above the lit skin by more than
- * the shadow bias. Sample the displaced surface at quarter edges there. */
+/** A chord across a curved limb or narrow hollow can sit above the lit skin by more than
+ * the shadow bias. Keep at least L1 everywhere to prevent L0 shadow-terminator facets on
+ * limbs and flanks, and sample quarter edges (L2) across narrow anatomical hollows. */
 function shadowLevel(x: number, y: number, z: number): number {
   const across = Math.abs(x);
   if (z > 0.02 && y > 0.72 && y < 0.96 && across < 0.15) return 2;
@@ -715,7 +718,10 @@ function shadowLevel(x: number, y: number, z: number): number {
   // Follow each moving pole and its return to the torso. Quarter edges
   // at the sternum and underneath keep shadows out of the open gap.
   if (z > 0.045 && y > 1.115 && y < 1.325 && across < 0.176) return 2;
-  return foldPatch(x, y, z) || facialLevel(x, y, z) > 2 ? 1 : 0;
+  if (y > 1.36 && y < 1.5 && across < 0.14) return 2;
+  if (z < -0.02 && y > 0.67 && y < 0.99 && across < 0.18) return 2;
+  if (facialLevel(x, y, z) >= 3) return 2;
+  return 1;
 }
 
 /** Both faces choose the same divisions from their shared edge midpoint.
@@ -1227,6 +1233,14 @@ export interface Relief {
   arousal: Uniform<number>;
   /** Female outer vulva sculpture: (majoraFullness, majoraSpread, monsFullness, cleftLength). */
   vulvaOuter: Uniform<THREE.Vector4>;
+  /** Modular body skin detail A: (moles, sunExposure, sheen, grain). */
+  skinDetailA: Uniform<THREE.Vector4>;
+  /** Modular body skin detail B: (vascularity, stretchMarks, blemishes, bodyHair). */
+  skinDetailB: Uniform<THREE.Vector4>;
+  /** Modular body skin detail C: (cellulite, scars, freckleZoneCode, tanLineCode). */
+  skinDetailC: Uniform<THREE.Vector4>;
+  /** 0 non-pregnant to 1 full term (drives linea nigra and abdominal stretch-mark prominence). */
+  pregnancy: Uniform<number>;
   /** Stable per-person offset so freckles, moles, veins and mottling are unique to each person. */
   seed: Uniform<THREE.Vector3>;
 }
@@ -1494,7 +1508,7 @@ export class Surface {
       const t = traitsBuf.element(instanceIndex).toVar();
       const bare = clothed.oneMinus();
       const trunk = smoothstep(0.55, 0.45, rest.w).toVar();
-      const h = muscles(r, female).mul(t.y.mul(0.001)).toVar();
+      const h = muscles(r, female).mul(t.y.mul(0.001)).add(landmarks(r, t.x).mul(0.001)).toVar();
       const tissue = packTissue(t.x, h).toVar();
 
       If(r.y.greaterThan(1.46).and(rest.w.lessThan(0.5)), () => {
@@ -1506,23 +1520,24 @@ export class Surface {
         });
       });
 
-      // Fat lobules press through only where the fat layer is thick below r.y = 1.15.
-      const thick = smoothstep(14, 45, t.x).toVar();
-      If(thick.greaterThan(0).and(r.y.lessThan(1.15)), () => {
-        const lower = smoothstep(1.02, 0.86, r.y).mul(smoothstep(0.42, 0.55, r.y));
-        const belly = smoothstep(1.15, 1.02, r.y).mul(0.35);
+      // Fat lobules and cellulite dimpling below r.y = 1.15, modulated by fat depth and `skin.cellulite`.
+      const celluliteAmt = relief.skinDetailC.x;
+      const thick = smoothstep(11, 42, t.x).mul(celluliteAmt.mul(1.65).add(0.28)).toVar();
+      If(thick.greaterThan(0.01).and(r.y.lessThan(1.15)), () => {
+        const lower = smoothstep(1.02, 0.84, r.y).mul(smoothstep(0.42, 0.56, r.y));
+        const belly = smoothstep(1.15, 1.02, r.y).mul(0.32);
         const zone = lower.max(belly).toVar();
         If(zone.greaterThan(0), () => {
           const lumps = mx_noise_float(r.mul(vec3(46, 38, 46)))
-            .mul(0.6)
-            .add(mx_noise_float(r.mul(vec3(88, 70, 88)).add(7)).mul(0.4));
+            .mul(0.55)
+            .add(mx_noise_float(r.mul(vec3(92, 74, 92)).add(7)).mul(0.45));
           h.addAssign(
             lumps
               .mul(thick)
               .mul(zone)
               .mul(mix(0.35, 1, female))
-              .mul(mix(0.4, 1.25, age))
-              .mul(0.0017),
+              .mul(mix(0.45, 1.25, age))
+              .mul(0.0018),
           );
         });
       });
@@ -2050,4 +2065,70 @@ function muscles(r: N, female: N): N {
     h.addAssign(thigh.add(b.mul(ham.add(calf).add(tendon))).mul(smoothstep(0.86, 0.79, y)));
   });
   return h.mul(mix(1, 0.62, female));
+}
+
+/** Subtle non-athletic skeletal and tendon landmarks (clavicles, jugular notch, neck SCM V,
+ * spinal furrow, sacral dimples, patella, Achilles tendon) that soften naturally under fat
+ * depth `depthMm` instead of disappearing on non-muscular bodies. Returns millimetres. */
+function landmarks(r: N, depthMm: N): N {
+  const bell = (v: N, width: number) => exp(v.div(width).mul(v.div(width)).negate());
+  const x = abs(r.x).toVar();
+  const { y, z } = r;
+  const thin = smoothstep(34, 6, depthMm).toVar();
+  const h = tsl.float(0).toVar();
+  If(thin.greaterThan(0), () => {
+    // Neck sternocleidomastoid V-tendons, suprasternal (jugular) notch, and clavicular ridge.
+    If(y.greaterThan(1.34).and(y.lessThan(1.5)).and(x.lessThan(0.18)), () => {
+      const front = smoothstep(0.015, 0.065, z);
+      const notch = bell(x, 0.012)
+        .mul(bell(y.sub(1.384), 0.011))
+        .mul(-1.6);
+      const scmX = float(0.015).add(y.sub(1.385).max(0).mul(0.36));
+      const scm = bell(x.sub(scmX), 0.011)
+        .mul(smoothstep(1.38, 1.405, y))
+        .mul(smoothstep(1.495, 1.455, y))
+        .mul(0.85);
+      const clav = bell(y.sub(1.384).sub(x.mul(0.065)), 0.0085)
+        .mul(smoothstep(0.018, 0.048, x))
+        .mul(smoothstep(0.165, 0.125, x))
+        .mul(1.25);
+      const subClav = bell(y.sub(1.368).sub(x.mul(0.065)), 0.01)
+        .mul(smoothstep(0.025, 0.055, x))
+        .mul(smoothstep(0.155, 0.12, x))
+        .mul(-0.65);
+      h.addAssign(front.mul(notch.add(scm).add(clav).add(subClav)));
+    });
+    // Back thoracic spinous groove and sacral Venus dimples.
+    If(y.greaterThan(0.9).and(y.lessThan(1.38)).and(z.lessThan(0)).and(x.lessThan(0.14)), () => {
+      const back = smoothstep(-0.01, -0.055, z);
+      const furrow = bell(x, 0.012)
+        .mul(smoothstep(0.94, 1.02, y))
+        .mul(smoothstep(1.37, 1.31, y))
+        .mul(-1.1);
+      const venus = bell(x.sub(0.041), 0.011)
+        .mul(bell(y.sub(0.962), 0.012))
+        .mul(-1.15);
+      h.addAssign(back.mul(furrow.add(venus)));
+    });
+    // Natural knee cap prominence, parapatellar hollows, and lower Achilles tendon taper.
+    If(y.greaterThan(0.09).and(y.lessThan(0.55)), () => {
+      const v = x.sub(tsl.float(0.158).sub(y.sub(0.2).mul(0.075))).toVar();
+      const front = smoothstep(0.005, 0.045, z);
+      const back = smoothstep(-0.005, -0.045, z);
+      const patella = bell(vec3(v, y.sub(0.476), 0).length(), 0.021).mul(1.05);
+      const hollow = bell(abs(v).sub(0.027), 0.012)
+        .mul(bell(y.sub(0.464), 0.022))
+        .mul(-0.75);
+      const achilles = bell(v, 0.009)
+        .mul(smoothstep(0.095, 0.135, y))
+        .mul(smoothstep(0.25, 0.195, y))
+        .mul(1.1);
+      const achFlank = bell(abs(v).sub(0.019), 0.009)
+        .mul(smoothstep(0.095, 0.135, y))
+        .mul(smoothstep(0.23, 0.185, y))
+        .mul(-0.85);
+      h.addAssign(front.mul(patella.add(hollow)).add(back.mul(achilles.add(achFlank))));
+    });
+  });
+  return h.mul(thin);
 }

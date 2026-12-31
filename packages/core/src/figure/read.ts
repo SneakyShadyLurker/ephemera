@@ -50,9 +50,13 @@ import {
   type FigureHair,
   type FigureProportions,
   type FigurePubic,
+  type FigureSkin,
+  type FigureSkinDetails,
   type FigureSpec,
   type FigureSubject,
+  type FreckleZones,
   type Rgb,
+  type TanLines,
 } from "./spec.ts";
 import {
   AGE_WORDS,
@@ -2056,6 +2060,61 @@ function withoutNippleClauses(text: string): string {
   return kept.join(", ");
 }
 
+/** Removes local nipple/areola phrases while preserving sentence, contrast (`but`/`with`),
+ * and conjunction (`and`/`or`) boundaries needed by body skin mark and finish parsing. */
+/** Removes local nipple/areola phrases while preserving sentence, contrast (`but`/`with`),
+ * conjunction (`and`/`or`) boundaries, spacing around delimiters, and non-nipple body predicates. */
+function withoutNippleOnly(text: string): string {
+  if (!LOCAL_NIPPLE_NOUN.test(text)) return text;
+  const normalized = normalizeModifierParens(text, false);
+  const tokens = normalized.split(/([;!?\r\n]+|(?<!\d)\.(?!\d)|\b(?:with|but)\b)/gi);
+  const out: string[] = [];
+  for (let t = 0; t < tokens.length; t++) {
+    const seg = tokens[t] ?? "";
+    if (t % 2 === 1) {
+      out.push(seg);
+      continue;
+    }
+    if (!LOCAL_NIPPLE_NOUN.test(seg)) {
+      out.push(seg);
+      continue;
+    }
+    const lead = /^\s*/.exec(seg)?.[0] ?? "";
+    const trail = /\s*$/.exec(seg)?.[0] ?? "";
+    const parts = seg.split(/,\s*/);
+    const kept: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const part = (parts[i] ?? "").trim();
+      if (part === "") continue;
+      if (!LOCAL_NIPPLE_NOUN.test(part)) {
+        if (BARE_NIPPLE_COLOR_PREFIX.test(part)) {
+          let j = i + 1;
+          while (j < parts.length && BARE_NIPPLE_COLOR_PREFIX.test((parts[j] ?? "").trim())) j++;
+          const owner = (parts[j] ?? "").trim();
+          if (
+            owner !== "" &&
+            LOCAL_NIPPLE_NOUN.test(owner) &&
+            !BODY_OR_BUST_NOUN.test(owner) &&
+            !NIPPLE_OWNER_CLAUSE_REJECT.test(owner)
+          ) {
+            continue;
+          }
+        }
+        kept.push(part);
+      } else {
+        const cleaned = part
+          .replace(LOCAL_NIPPLE_PHRASE, " ")
+          .replace(/^\s*(?:and|or)\b\s*/i, "")
+          .replace(/\s*\b(?:and|or)\s*$/i, "")
+          .trim();
+        if (cleaned !== "" && !/^(?:and|or)$/i.test(cleaned)) kept.push(cleaned);
+      }
+    }
+    out.push(kept.length > 0 ? `${lead}${kept.join(", ")}${trail}` : lead || trail);
+  }
+  return out.join("");
+}
+
 const NEGATED_FRECKLES =
   /\b(?:no|without|lacks?|free of|never|not|un)[ \t]*-?freckle[sd]?\b|\bfreckle[- ]?free\b/gi;
 const FRECKLES = /\bfreckle[sd]?\b/i;
@@ -2066,8 +2125,543 @@ export function deniesFreckles(text: string) {
   return FRECKLES.test(text) && !FRECKLES.test(freckleWords(text));
 }
 
-/** The skin's tone, its undertone, its freckles and, for one who is not human, its colour. */
-function readSkin(anchor: FigureSubject["anchor"], groups: Record<FigureGroup, number>) {
+// Explicit non-facial body parts (intentionally excludes generic "skin" so "facial skin"
+// never satisfies a body location test).
+const BODY_PART_LOCATION =
+  /\b(?:body|shoulders?|back|chest|breasts?|collarbone|clavicle|neck|throat|arms?|forearms?|hands?|wrists?|torso|stomach|belly|abdomen|midriff|ribs?|flanks?|waist|hips?|thighs?|legs?|knees?|shins?|calves|ankles?|butt(?:ocks?)?|glutes?|ass|everywhere|all over)\b/i;
+const FACE_ONLY_LOCATION =
+  /\b(?:face|facial|cheeks?|cheekbones?|nose|bridge of (?:the |her |his |their )?nose|forehead|chin|jaw(?:line)?|lips?|mouth|eyes?|eyebrows?|brows?|temples?|ears?|earlobes?)\b/i;
+
+const TAN_PATTERN_QUAL =
+  /(?:bikini|swimsuit|strap|one[- ]?piece(?:[ \t]+swimsuit)?|shorts?|tank[- ]?top|athletic|t[- ]?shirt|sleeve|farmer['’]?s?)/;
+const TAN_LINE_MOD =
+  /(?:very|really|heavy|heavily|deep|deeply|dark|light|faint|pale|bronze|bronzed|golden|strong|sharp|harsh|distinct|obvious|noticeable|visible|prominent|subtle|slight)/;
+const BODY_MARK_MOD = new RegExp(
+  String.raw`(?:an?|the|any|single|body|skin|facial|other|real|small|large|tiny|signs?[ \t]+of|trace[ \t]+of|hint[ \t]+of|${TAN_LINE_MOD.source})`,
+);
+const BODY_MARK_DENY_PREFIX = new RegExp(
+  String.raw`\b(?:no[ \t]+longer|no|not|never|neither|nor|without|lacks?|free[ \t]+of|devoid[ \t]+of|zero|(?:does|do|did|is|are|was|were|has|have)(?:n['’]t|[ \t]+not))\b(?:[ \t]+(?:ever|really|actually|at[ \t]+all))?(?:[ \t]+(?:ha(?:s|ve|d)|be|been|shows?|bears?|gets?|gotten|develops?|developed|wears?))?(?:[ \t]+${BODY_MARK_MOD.source}){0,5}[ \t]+$`,
+  "i",
+);
+const PAST_MARK_PREFIX = new RegExp(
+  String.raw`\b(?:used[ \t]+to|previous(?:ly)?|former(?:ly)?|once|before[ \t]+(?:surgery|pregnancy|treatment))(?:[ \t]+(?:ha(?:s|ve|d)|be|been|shows?|showed|bears?|bore|gets?|got))?(?:[ \t]+${BODY_MARK_MOD.source}){0,5}[ \t]+$`,
+  "i",
+);
+const COORDINATED_TAN_QUALS = new RegExp(
+  String.raw`(?:${TAN_PATTERN_QUAL.source}(?:(?:[ \t]*,[ \t]*|[ \t]+(?:and|or|nor)[ \t]+)${TAN_PATTERN_QUAL.source})*[ \t]+)`,
+);
+const BODY_MARK_TOKEN = new RegExp(
+  String.raw`\b(?:stretch[- ]?marks?|striae|cellulite|dimpl(?:ed|ing)|body[- ]?hair|(?:arm|leg|chest|back|torso)[- ]?hair|${COORDINATED_TAN_QUALS.source}?tan[- ]?lines?|farmer['’]?s?[ \t]+tan|beauty[- ]?(?:spots?|marks?)|birthmarks?|scars?|scarred|scarring|moles?|nevi|spots?|acne|pimples?|blemish(?:es|ed)?|imperfections?|keratosis|freckles?|freckled|veins?|vascularity)\b`,
+  "gi",
+);
+const NEXT_BODY_MARK = new RegExp(
+  String.raw`^[ \t]*(?:(,)[ \t]*|,?[ \t]*(?:and|or|nor)[ \t]+)(?:${BODY_MARK_MOD.source}[ \t]+)*$`,
+  "i",
+);
+
+/** Single-pass linear coordinated-list denial walker for body skin marks.
+ * Handles lists such as "no stretch marks and cellulite", "no scars or subtle stretch marks",
+ * and "no bikini or one-piece tan lines" while keeping non-coordinated follow-up descriptions
+ * intact and distinguishing past mentions from explicit current denials. */
+function scanBodyMarks(text: string): { cleaned: string; denied: string[]; kept: string[] } {
+  const marks = [...text.matchAll(BODY_MARK_TOKEN)];
+  const denied: string[] = [];
+  const kept: string[] = [];
+  let word = marks.pop();
+  if (!word) return { cleaned: text, denied, kept };
+  const joined = new Set<number>();
+  let list = false;
+  for (const before of marks.reverse()) {
+    const next = NEXT_BODY_MARK.exec(text.slice(before.index + before[0].length, word.index));
+    list = !!next && (!next[1] || (list && !/ed$/i.test(word[0])));
+    if (list) joined.add(word.index);
+    word = before;
+  }
+  let end = 0;
+  let isDenied = false;
+  const cleaned = text.replace(BODY_MARK_TOKEN, (match: string, start: number) => {
+    const gap = text.slice(end, start);
+    end = start + match.length;
+    const localDeny = BODY_MARK_DENY_PREFIX.test(gap) || (isDenied && joined.has(start));
+    const freeSuffix = /^[- ]free\b/i.test(text.slice(end, end + 6));
+    if (localDeny || freeSuffix) {
+      isDenied = true;
+      denied.push(match);
+      return " ";
+    }
+    isDenied = false;
+    if (PAST_MARK_PREFIX.test(gap)) {
+      return " ";
+    }
+    kept.push(match);
+    return match;
+  });
+  return { cleaned, denied, kept };
+}
+
+const MIXED_CLAUSE_DELIM =
+  /(\s*,\s*|\s+(?:but|though|although|however|while|whereas)\s+|\s+and\s+(?=(?:her|his|their|the|she|he|they|no|not|without|never|an?|some|few|many|scattered|faint|small|light|heavy)\b))/i;
+const CONTRAST_DELIM = /\b(?:but|though|although|however|while|whereas)\b/i;
+
+/** Keeps body-owned clauses (excluding `anchor.face` and face-only clauses from prose,
+ * including "facial skin") while carrying a facial subject through coordinated predicates
+ * ("Her facial skin has no acne and no scars") until a contrast or body location appears. */
+function bodyScopedClauses(source: string): string {
+  const out: string[] = [];
+  for (const clause of source.split(/[;.!?\r\n]+/)) {
+    const trimmed = clause.trim();
+    if (trimmed === "") continue;
+    // If a clause has no face location at all, keep whole (preserves coordinated lists & conjunctions).
+    if (!FACE_ONLY_LOCATION.test(trimmed)) {
+      out.push(trimmed);
+      continue;
+    }
+    const tokens = trimmed.split(MIXED_CLAUSE_DELIM);
+    const kept: string[] = [];
+    let inFaceSubject = false;
+    let afterContrast = false;
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i] ?? "";
+      if (i % 2 === 1) {
+        afterContrast = CONTRAST_DELIM.test(tok);
+        if (afterContrast) inFaceSubject = false;
+        continue;
+      }
+      const p = tok.trim();
+      if (p === "") continue;
+      const hasFace = FACE_ONLY_LOCATION.test(p);
+      const hasBody = BODY_PART_LOCATION.test(p);
+      if (hasBody) {
+        inFaceSubject = false;
+        kept.push(p);
+        continue;
+      }
+      if (hasFace) {
+        inFaceSubject = true;
+        continue;
+      }
+      const introducesSubject = /^(?:she|he|they)\b|^(?:her|his|their)\s+skin\b/i.test(p);
+      if (inFaceSubject && !afterContrast && !introducesSubject) continue;
+      inFaceSubject = false;
+      kept.push(p);
+    }
+    if (kept.length > 0) out.push(kept.join(", "));
+  }
+  return out.join(". ");
+}
+
+/** Canonical body-scoped source for body skin trait denials (excludes `anchor.face`
+ * and face-only clauses so "no facial scars" never suppresses a body scar). */
+export function bodySkinDenialSource(
+  anchor: Pick<FigureSubject["anchor"], "skin" | "build" | "ass" | "breasts">,
+  appearance = "",
+): string {
+  const skinText = withoutNippleOnly(anchor.skin);
+  return bodyScopedClauses(
+    [skinText, anchor.build, anchor.ass, anchor.breasts, appearance].filter(Boolean).join(". "),
+  );
+}
+
+const TAN_LINE_TOKEN = /(?:tan[- ]?lines?|farmer['’]?s?[ \t]+tan)$/i;
+
+function tanTokenMatchesPattern(token: string, pattern: Exclude<TanLines, "none">): boolean {
+  if (!TAN_LINE_TOKEN.test(token)) return false;
+  switch (pattern) {
+    case "bikini":
+      return /\b(?:bikini|swimsuit|strap)\b/i.test(token);
+    case "onePiece":
+      return /\bone[- ]?piece\b/i.test(token);
+    case "shorts":
+      return /\b(?:shorts?|tank[- ]?top|athletic)\b/i.test(token);
+    case "farmer":
+      return /\b(?:farmer['’]?s?|t[- ]?shirt|sleeve)\b/i.test(token);
+  }
+}
+
+/** Explicit card-level denial of tan lines (overall or for a specific named pattern)
+ * so model estimates cannot invent them. */
+export function deniesTanLines(text: string, pattern?: TanLines): boolean {
+  const scoped = bodyScopedClauses(text);
+  const { denied, kept } = scanBodyMarks(scoped);
+  if (pattern && pattern !== "none") {
+    if (kept.some((w) => tanTokenMatchesPattern(w, pattern))) return false;
+    if (denied.some((w) => tanTokenMatchesPattern(w, pattern) || /^tan[- ]?lines?$/i.test(w))) {
+      return true;
+    }
+  }
+  if (kept.some((w) => TAN_LINE_TOKEN.test(w))) return false;
+  if (denied.some((w) => TAN_LINE_TOKEN.test(w))) return true;
+  return /\b(?:even|all[- ]over)\s+tan\b/i.test(scoped);
+}
+
+/** Explicit card-level denial of a body skin trait so a model estimate cannot override `0`. */
+export function deniesSkinTrait(
+  text: string,
+  trait:
+    | "moles"
+    | "stretchMarks"
+    | "blemishes"
+    | "bodyHair"
+    | "cellulite"
+    | "scars"
+    | "vascularity",
+): boolean {
+  const scoped = bodyScopedClauses(text);
+  const { denied } = scanBodyMarks(scoped);
+  switch (trait) {
+    case "moles":
+      return denied.some((w) => /^(?:moles?|nevi|beauty[- ]?(?:marks?|spots?))$/i.test(w));
+    case "stretchMarks":
+      return denied.some((w) => /^(?:stretch[- ]?marks?|striae)$/i.test(w));
+    case "blemishes":
+      return (
+        denied.some((w) =>
+          /^(?:blemish(?:es|ed)?|acne|pimples?|spots?|imperfections?|keratosis)$/i.test(w),
+        ) ||
+        /\b(?:flawless|unblemished|spotless|blemish[- ]?free|porcelain[- ]?clear)\b/i.test(scoped)
+      );
+    case "bodyHair":
+      return (
+        denied.some((w) => /^(?:body[- ]?hair|(?:arm|leg|chest|back|torso)[- ]?hair)$/i.test(w)) ||
+        /\b(?:completely |totally |entirely )?(?:hairless|smooth[- ]?skinned|waxed smooth|depilated)(?:\s+(?:body|skin|legs?|arms?|chest|torso))?\b/i.test(
+          scoped,
+        )
+      );
+    case "cellulite":
+      return denied.some((w) => /^(?:cellulite|dimpl(?:ed|ing))$/i.test(w));
+    case "scars":
+      return (
+        denied.some((w) => /^(?:scars?|scarred|scarring)$/i.test(w)) ||
+        /\b(?:unscarred|scar[- ]?free)\b/i.test(scoped)
+      );
+    case "vascularity":
+      return denied.some((w) => /^(?:veins?|vascularity)$/i.test(w));
+  }
+}
+
+const FINISH_OR_SUN_ADJ =
+  /(?:oiled|oily|glistening|glossy|slick|sweat[- ]?sheen|greasy|dewy|luminous|glowing|radiant|moisturized|satiny|satin[- ]?smooth|very\s+dry|dry(?:\s+skin|[- ]?skinned)?|parched|chalky|flaky|powdery|matte|leathery|weathered|coarse|calloused|rough[- ]?skinned|rugged(?:\s+skin)?|sun[- ]?damaged|textured(?:\s+skin)?|visible\s+pores|slightly\s+rough|silky|silk[- ]?smooth|baby[- ]?smooth|velvet(?:y)?(?:\s+skin)?|porcelain[- ]?smooth|glass\s+skin|supple\s+smooth|heavily\s+tanned|deeply\s+tanned|sun[- ]?baked|sun[- ]?weathered|sun[- ]?kissed|sun[- ]?tanned|sun[- ]?browned|bronzed|tanned|beach[- ]?tanned)/i;
+const FINISH_NEGATOR =
+  /\b(?:not|never|hardly|scarcely|neither|no|without|far\s+from|anything\s+but|(?:is|are|was|were|does|do|did|has|have|can|wo|would|should)(?:n['’]t|\s+not))\b(?:\s+(?:ever|really|actually|at\s+all))?(?:\s+(?:be|been|being|look(?:s|ed|ing)?|feel(?:s|ing)?|felt|seem(?:s|ed|ing)?|appear(?:s|ed|ing)?|get(?:s|ting)?|got(?:ten)?|turn(?:s|ed|ing)?|stay(?:s|ed|ing)?|have|has|had))?/;
+const NEGATED_FINISH_LIST = new RegExp(
+  String.raw`${FINISH_NEGATOR.source}\s+(?:(?:very|particularly|overly|at\s+all|especially)\s+)?${FINISH_OR_SUN_ADJ.source}(?:(?:\s*,\s*|\s+(?:or|nor|and)\s+)(?:(?:very|particularly|overly)\s+)?${FINISH_OR_SUN_ADJ.source})*`,
+  "gi",
+);
+const SKIN_NOUN_CLAUSE = /\b(?:skin(?:ned)?|complexion|body|torso|shoulders?|back|arms?|legs?)\b/i;
+const NON_SKIN_NOUN =
+  /\b(?:hair|locks|tresses|curls|mane|fur|lips?|mouth|eyes?|gaze|iris(?:es)?|lashes|brows?|eyebrows?|nails?|teeth|clothes?|clothing|dress|gown|shirt|top|blouse|pants|trousers|jeans|shorts|skirt|boots?|shoes?|jacket|coat|gloves?|stockings?|lingerie|leather|silk|satin|velvet|lace|fabric|cloth|voice|smile|laugh|makeup|lipstick|lipgloss)\b/i;
+const CLAUSE_STOP_WORD =
+  /(?:her|his|their|my|our|your|its|the|an?|with|in|on|of|at|to|from|is|are|was|were|has|have|had|she|he|they|but|though|although|while|whereas|however)\b/;
+const NON_SKIN_NP = new RegExp(
+  String.raw`\b${FINISH_OR_SUN_ADJ.source}(?:(?:\s*,\s*|\s+(?:and|or)\s+|\s+)(?!${SKIN_NOUN_CLAUSE.source}|${CLAUSE_STOP_WORD.source})[a-z'-]+){0,4}\s+${NON_SKIN_NOUN.source}`,
+  "gi",
+);
+const NON_SKIN_PREDICATE = new RegExp(
+  String.raw`${NON_SKIN_NOUN.source}\s+(?:is|are|was|were|looks?|feels?|stays?|remains?|has(?:\s+a)?)\s+(?:(?:(?!${SKIN_NOUN_CLAUSE.source}|${CLAUSE_STOP_WORD.source})[a-z'-]+(?:\s*,\s*|\s+(?:and|or)\s+|\s+)){0,4}${FINISH_OR_SUN_ADJ.source})+`,
+  "gi",
+);
+
+/** Removes the interval union of `NON_SKIN_NP` and `NON_SKIN_PREDICATE` computed against
+ * the original clause so overlapping matches ("silky black hair is glossy") never strand
+ * a pre-noun modifier after predicate stripping. */
+function stripNonSkinFinish(clause: string): string {
+  const spans: Array<[number, number]> = [];
+  for (const re of [NON_SKIN_NP, NON_SKIN_PREDICATE]) {
+    for (const m of clause.matchAll(re)) {
+      spans.push([m.index, m.index + m[0].length]);
+    }
+  }
+  if (spans.length === 0) return clause.trim();
+  spans.sort((a, b) => a[0] - b[0]);
+  const merged: Array<[number, number]> = [];
+  for (const [s, e] of spans) {
+    const last = merged.at(-1);
+    if (last && s <= last[1]) last[1] = Math.max(last[1], e);
+    else merged.push([s, e]);
+  }
+  let out = "";
+  let pos = 0;
+  for (const [s, e] of merged) {
+    out += `${clause.slice(pos, s)} `;
+    pos = e;
+  }
+  out += clause.slice(pos);
+  return out.trim();
+}
+
+/** Keeps unqualified adjectives from the dedicated `skin` field (with contrast boundaries
+ * preserved) while requiring appearance-prose finish/grain/sun adjectives to belong to a
+ * skin/body clause, stripping non-skin noun phrases/predicates even when overlapping or
+ * separated by colour words, and stripping locally negated adjectives (including contracted
+ * and perfect negatives). */
+function skinFinishText(skinText: string, appearance: string): string {
+  const fromAppearance: string[] = [];
+  for (const clause of appearance.split(/[;.!?\r\n]+/)) {
+    const cleaned = stripNonSkinFinish(clause);
+    if (cleaned !== "" && SKIN_NOUN_CLAUSE.test(cleaned)) {
+      fromAppearance.push(cleaned);
+    }
+  }
+  const combined = [skinText, ...fromAppearance].filter(Boolean).join(". ");
+  return combined.replace(NEGATED_FINISH_LIST, " ");
+}
+
+const NEGATED_TAN = new RegExp(
+  String.raw`${FINISH_NEGATOR.source}\s+(?:(?:ever|really|very|deeply|heavily|lightly|dark|golden|deep|bronze|easily)\s+)*tann?(?:ed|ing|s)?\b`,
+  "gi",
+);
+const NEGATED_TAN_TEST = new RegExp(NEGATED_TAN.source, "i");
+const TAN_LINE_OR_NEGATED_TAN = new RegExp(
+  String.raw`\b(?:(?:no|not|without|never|free\s+of|zero|any)\s+)?(?:(?:${TAN_LINE_MOD.source}|${TAN_PATTERN_QUAL.source})(?:\s*,\s*|\s+(?:and|or|nor)\s+|\s+)){0,5}tan[- ]?lines?\b|\b(?:(?:no|not|without|never|free\s+of|zero|any)\s+)?(?:${TAN_LINE_MOD.source}\s+){0,4}farmer['’]?s?\s+tan\b|${NEGATED_TAN.source}`,
+  "gi",
+);
+
+/** Reads modular body skin traits (freckle zones, moles, sun exposure, tan lines, sheen,
+ * grain, vascularity, stretch marks, blemishes, body hair, cellulite, and body scars)
+ * from card anchors and `<appearance>` prose with strict negation and field scoping. */
+function readBodySkinDetails(
+  anchor: FigureSubject["anchor"],
+  appearance: string,
+  skinText: string,
+  freckles: number,
+  tone: number | undefined,
+): Partial<FigureSkinDetails> {
+  const bodySource = bodySkinDenialSource(anchor, appearance);
+  const { cleaned: bodyOnly } = scanBodyMarks(bodySource);
+  const { cleaned: skinOnly } = scanBodyMarks(bodyScopedClauses(skinText));
+  const finishSource = skinFinishText(skinText, appearance);
+  const out: Partial<FigureSkinDetails> = {};
+
+  // 1. Freckle zones when freckles are present (uses face + body so face-only vs body zones work).
+  if (freckles > 0) {
+    const fText = freckleWords(
+      [skinText, anchor.build, anchor.ass, anchor.breasts, anchor.face, appearance]
+        .filter(Boolean)
+        .join(". "),
+    );
+    if (
+      /\b(?:body[- ]?freckles?|freckl(?:ed|es)\s+(?:all\s+over|everywhere|from\s+head\s+to\s+toe|(?:across|over|covering)\s+(?:her|his|their|the)?\s*(?:entire\s+|whole\s+)?body)|(?:legs?|thighs?|back|stomach|belly|torso)\b[^.;]{0,32}\bfreckl(?:ed|es)|\bfreckl(?:ed|es)\b[^.;]{0,36}\b(?:legs?|thighs?|back|stomach|belly|torso))\b/i.test(
+        fText,
+      )
+    ) {
+      out.freckleZones = "body";
+    } else if (
+      /\b(?:shoulders?|collarbones?|chest|arms?|forearms?|decolletage|d[eé]collet[eé])\b[^.;]{0,32}\bfreckl(?:ed|es)|\bfreckl(?:ed|es)\b[^.;]{0,36}\b(?:shoulders?|collarbones?|chest|arms?|forearms?|upper\s+back)\b/i.test(
+        fText,
+      )
+    ) {
+      out.freckleZones = "shoulders";
+    } else if (
+      /\b(?:only\s+on\s+(?:her|his|their|the)\s+(?:face|nose|cheeks?)|face[- ]?only\s+freckles?|freckles?\s+(?:only\s+)?(?:across|on|over)\s+(?:her|his|their|the)?\s*(?:nose|cheeks?|face)(?:\s+and\s+(?:nose|cheeks?))?)\b/i.test(
+        fText,
+      )
+    ) {
+      out.freckleZones = "face";
+    }
+  }
+
+  // 2. Body moles / nevi (distinct from face-only beauty marks).
+  if (deniesSkinTrait(bodySource, "moles")) {
+    out.moles = 0;
+  } else if (
+    /\b(?:many|numerous|scattered|dotted\s+with|peppered\s+with|covered\s+in)\s+(?:small\s+|tiny\s+|dark\s+)?moles?\b/i.test(
+      bodyOnly,
+    )
+  ) {
+    out.moles = 0.82;
+  } else if (
+    (/\b(?:moles?|nevi|beauty[- ]?(?:marks?|spots?))\b/i.test(bodyOnly) &&
+      BODY_PART_LOCATION.test(bodyOnly)) ||
+    /\b(?:moles?|nevi|beauty[- ]?(?:marks?|spots?))\b/i.test(skinOnly)
+  ) {
+    out.moles = 0.58;
+  }
+
+  // 3. Tan lines & sun exposure.
+  let tanLines: TanLines | undefined;
+  if (deniesTanLines(bodySource)) {
+    tanLines = "none";
+  } else if (
+    /\b(?:farmer['’]?s?\s+tan|t[- ]?shirt\s+tan[- ]?lines?|sleeve\s+tan[- ]?lines?)\b/i.test(
+      bodyOnly,
+    )
+  ) {
+    tanLines = "farmer";
+  } else if (/\b(?:one[- ]?piece\s+(?:swimsuit\s+)?tan[- ]?lines?)\b/i.test(bodyOnly)) {
+    tanLines = "onePiece";
+  } else if (/\b(?:shorts?|tank[- ]?top|athletic)\s+tan[- ]?lines?\b/i.test(bodyOnly)) {
+    tanLines = "shorts";
+  } else if (/\b(?:bikini|swimsuit|strap|tan)\s*[- ]?lines?\b|\btan[- ]?lines?\b/i.test(bodyOnly)) {
+    tanLines = "bikini";
+  }
+  if (tanLines !== undefined) out.tanLines = tanLines;
+
+  if (
+    /\b(?:heavily\s+tanned|deeply\s+tanned|sun[- ]?baked|sun[- ]?weathered|leathered\s+by\s+the\s+sun|bronzed\s+by\s+the\s+sun)\b/i.test(
+      finishSource,
+    )
+  ) {
+    out.sunExposure = 0.88;
+  } else if (
+    /\b(?:sun[- ]?kissed|sun[- ]?tanned|sun[- ]?browned|bronzed|tanned|outdoorsy|beach[- ]?tanned)\b/i.test(
+      finishSource,
+    ) ||
+    (tanLines !== undefined && tanLines !== "none")
+  ) {
+    out.sunExposure = 0.68;
+  } else if (
+    /\b(?:untouched\s+by\s+(?:the\s+)?sun|sheltered|indoorsy|ghostly\s+pale|deathly\s+pale|vampiric)\b/i.test(
+      bodySource,
+    ) ||
+    NEGATED_TAN_TEST.test(bodySource) ||
+    (tone !== undefined && tone <= 0.04)
+  ) {
+    out.sunExposure = 0.08;
+  }
+
+  // 4. Body skin sheen (-1 dry/matte .. +1 dewy/oily/glossy).
+  if (/\b(?:oiled|oily|glistening|glossy|slick|sweat[- ]?sheen|greasy)\b/i.test(finishSource)) {
+    out.sheen = 0.72;
+  } else if (
+    /\b(?:dewy|luminous|glowing|radiant|moisturized|satiny|satin[- ]?smooth)\b/i.test(finishSource)
+  ) {
+    out.sheen = 0.42;
+  } else if (/\b(?:very\s+dry|parched|chalky|flaky|powdery)\b/i.test(finishSource)) {
+    out.sheen = -0.78;
+  } else if (/\b(?:matte|dry\s+skin|dry[- ]?skinned)\b/i.test(finishSource)) {
+    out.sheen = -0.48;
+  }
+
+  // 5. Body surface micro-grain (-1 silky smooth .. +1 weathered/coarse/textured).
+  if (
+    /\b(?:leathery|weathered|coarse|calloused|rough[- ]?skinned|rugged\s+skin|sun[- ]?damaged)\b/i.test(
+      finishSource,
+    )
+  ) {
+    out.grain = 0.72;
+  } else if (/\b(?:textured\s+skin|visible\s+pores|slightly\s+rough)\b/i.test(finishSource)) {
+    out.grain = 0.36;
+  } else if (
+    /\b(?:silky|silk[- ]?smooth|baby[- ]?smooth|velvet(?:y)?\s+skin|porcelain[- ]?smooth|glass\s+skin|supple\s+smooth)\b/i.test(
+      finishSource,
+    )
+  ) {
+    out.grain = -0.52;
+  }
+
+  // 6. Vascularity (0 faint .. 1 visible veins).
+  if (deniesSkinTrait(bodySource, "vascularity")) {
+    out.vascularity = 0;
+  } else if (
+    /\b(?:bulging\s+veins?|heavily\s+veined|very\s+vascular|prominent\s+veins?|ropey\s+veins?)\b/i.test(
+      bodyOnly,
+    )
+  ) {
+    out.vascularity = 0.9;
+  } else if (
+    /\b(?:veiny|vascular|visible\s+(?:blue\s+|green\s+)?veins?|faint\s+(?:blue\s+)?veins?|translucent\s+skin)\b/i.test(
+      bodyOnly,
+    )
+  ) {
+    out.vascularity = 0.65;
+  }
+
+  // 7. Stretch marks / striae.
+  if (deniesSkinTrait(bodySource, "stretchMarks")) {
+    out.stretchMarks = 0;
+  } else if (
+    /\b(?:heavy|deep|pronounced|prominent|extensive)\s+(?:stretch[- ]?marks?|striae)\b/i.test(
+      bodyOnly,
+    )
+  ) {
+    out.stretchMarks = 0.92;
+  } else if (
+    /\b(?:faint|light|subtle|slight|silver(?:y)?)\s+(?:stretch[- ]?marks?|striae)\b/i.test(bodyOnly)
+  ) {
+    out.stretchMarks = 0.44;
+  } else if (/\b(?:stretch[- ]?marks?|striae|tiger\s+stripes)\b/i.test(bodyOnly)) {
+    out.stretchMarks = 0.72;
+  }
+
+  // 8. Body blemishes / perifollicular stipple.
+  if (deniesSkinTrait(bodySource, "blemishes")) {
+    out.blemishes = 0;
+  } else if (
+    /\b(?:body\s+acne|bacne|shoulder\s+acne|back\s+acne|blemished\s+(?:skin|back|body)|pimples?\s+on\s+(?:her|his|their)?\s*(?:back|shoulders?|chest))\b/i.test(
+      bodyOnly,
+    )
+  ) {
+    out.blemishes = 0.82;
+  } else if (
+    /\b(?:keratosis|strawberry\s+(?:legs?|skin)|razor\s+bumps?|slight\s+imperfections?|minor\s+blemishes?|mild\s+blemishes?)\b/i.test(
+      bodyOnly,
+    )
+  ) {
+    out.blemishes = 0.48;
+  }
+
+  // 9. Body hair (arms, legs, torso; distinct from scalp & pubic hair).
+  if (deniesSkinTrait(bodySource, "bodyHair")) {
+    out.bodyHair = 0;
+  } else if (
+    /\b(?:very\s+hairy|thick\s+body\s+hair|carpet\s+of\s+chest\s+hair|hairy\s+(?:chest|torso|back|body)|furry\s+chest)\b/i.test(
+      bodyOnly,
+    )
+  ) {
+    out.bodyHair = 0.92;
+  } else if (
+    /\b(?:hairy\s+(?:arms?|legs?|forearms?)|chest\s+hair|happy\s+trail|treasure\s+trail|visible\s+body\s+hair|unshaven\s+legs?)\b/i.test(
+      bodyOnly,
+    )
+  ) {
+    out.bodyHair = 0.68;
+  } else if (
+    /\b(?:peach\s+fuzz|fine\s+body\s+hair|light\s+(?:arm|leg|body)\s+hair|downy\s+(?:arms?|skin))\b/i.test(
+      bodyOnly,
+    )
+  ) {
+    out.bodyHair = 0.28;
+  }
+
+  // 10. Cellulite.
+  if (deniesSkinTrait(bodySource, "cellulite")) {
+    out.cellulite = 0;
+  } else if (/\b(?:heavy|pronounced|noticeable|deep)\s+cellulite\b/i.test(bodyOnly)) {
+    out.cellulite = 0.88;
+  } else if (
+    /\b(?:slight|light|subtle|faint|mild)\s+cellulite\b|\bsoft\s+dimpled\s+(?:thighs?|butt|glutes?)\b/i.test(
+      bodyOnly,
+    )
+  ) {
+    out.cellulite = 0.46;
+  } else if (
+    /\bcellulite\b|\bdimpled\s+(?:thighs?|butt(?:ocks?)?|glutes?|hips?)\b/i.test(bodyOnly)
+  ) {
+    out.cellulite = 0.72;
+  }
+
+  // 11. Body scars (distinct from face-only scars).
+  if (deniesSkinTrait(bodySource, "scars")) {
+    out.scars = 0;
+  } else if (
+    /\b(?:covered\s+in\s+scars?|heavily\s+scarred|battle[- ]?scarred|crisscrossed\s+with\s+scars?|many\s+scars?|numerous\s+scars?)\b/i.test(
+      bodyOnly,
+    )
+  ) {
+    out.scars = 0.88;
+  } else if (/\b(?:scars?|scarred|surgical\s+scar|c[- ]?section\s+scar)\b/i.test(bodyOnly)) {
+    out.scars = /\b(?:faint|small|thin|light|old|pale)\b/i.test(bodyOnly) ? 0.42 : 0.65;
+  }
+
+  return out;
+}
+
+/** The skin's tone, its undertone, its freckles, modular body skin details and non-human tint. */
+function readSkin(
+  anchor: FigureSubject["anchor"],
+  groups: Record<FigureGroup, number>,
+  appearance = "",
+): { stated: boolean; skin: FigureSkin } {
   const text = withoutNippleClauses(anchor.skin);
   const inherited = FIGURE_GROUPS.reduce(
     (sum, group) => sum + groups[group] * GROUP_TONE[group],
@@ -2077,25 +2671,38 @@ function readSkin(anchor: FigureSubject["anchor"], groups: Record<FigureGroup, n
     (sum, group) => sum + groups[group] * GROUP_UNDERTONE[group],
     0,
   );
-  const coloured = /^\W*(?:[\p{L}-]+ ){0,2}[\p{L}-]+\W*$/u.test(text)
-    ? text
-    : (/((?:[\p{L}-]+ ){1,2})(?:skin(?:ned)?|scales|fur|complexion)\b/iu.exec(text)?.[1] ?? "");
-  const tone = firstOf(text, TONE_WORDS);
+  const toneSource = text.replace(TAN_LINE_OR_NEGATED_TAN, " ");
+  const coloured = /^\W*(?:[\p{L}-]+ ){0,2}[\p{L}-]+\W*$/u.test(toneSource)
+    ? toneSource
+    : (/((?:[\p{L}-]+ ){1,2})(?:skin(?:ned)?|scales|fur|complexion)\b/iu.exec(toneSource)?.[1] ??
+      "");
+  const tone = firstOf(toneSource, TONE_WORDS);
   const undertone = firstOf(text, UNDERTONE_WORDS);
   const tint = tone === undefined ? firstOf(coloured, TINT_WORDS) : undefined;
-  const freckleSource = freckleWords(`${text}. ${anchor.face}`);
+  const freckleSource = freckleWords(`${text}. ${anchor.face}. ${appearance}`);
   const freckled = FRECKLES.test(freckleSource);
+  const freckles = freckled
+    ? /\b(?:light|few|faint|dusting|sprinkl)/i.test(freckleSource)
+      ? 0.55
+      : 1
+    : 0;
+  const details = readBodySkinDetails(
+    anchor,
+    appearance,
+    withoutNippleOnly(anchor.skin),
+    freckles,
+    tone,
+  );
+  const freckleZones: FreckleZones | undefined = details.freckleZones;
   return {
-    stated: tone !== undefined || tint !== undefined,
+    stated: tone !== undefined || tint !== undefined || Object.keys(details).length > 0,
     skin: {
       tone: tint === undefined ? (tone ?? inherited) : 0.2,
       undertone: clamp(undertone ?? inheritedUndertone, [-1, 1]),
-      freckles: freckled
-        ? /\b(?:light|few|faint|dusting|sprinkl)/i.test(freckleSource)
-          ? 0.55
-          : 1
-        : 0,
+      freckles,
       tint: tint ?? null,
+      ...details,
+      ...(freckleZones === undefined ? {} : { freckleZones }),
     },
   };
 }
@@ -2325,15 +2932,15 @@ export function readFigure(
   const breast = hasBust ? measures.breast : 0;
   if (hasBust) fact("bust", measures.label, measures.stated);
 
-  const { skin, stated: skinStated } = readSkin(anchor, groups);
+  const { skin, stated: skinStated } = readSkin(anchor, groups, appearance);
   fact(
     "skin",
-    skinStated
+    skinStated && anchor.skin.trim() !== ""
       ? anchor.skin
       : groupStated
         ? `Typical for ${anchor.ethnicity || "the person"}`
         : "Fair",
-    skinStated,
+    skinStated && anchor.skin.trim() !== "",
   );
   const seed = explicitSeed !== undefined ? explicitSeed >>> 0 : figureSeed(anchor.name);
   const marks = facialMarks(sheet, appearance, face, seed);

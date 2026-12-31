@@ -24,6 +24,17 @@ from scipy.spatial import cKDTree
 ASSETS = Path(__file__).resolve().parents[2] / "apps/web/src/figure/assets"
 # Nominal width of the cropped head chart, about 4 UV thousandths per mm.
 HEAD = 232
+# Modular DataArrayTexture layer resolution (exact power-of-two periodic tiles;
+# unpacked into WebGPU 2D texture arrays with native repeat wrap and per-layer mipmaps).
+LAYER_SIZE = 2048
+
+
+def pack_grid(panels):
+    """Pack a rows x cols grid of (r, g, b) periodic layers into one linear AVIF sheet."""
+    red = np.concatenate([np.concatenate([p[0] for p in row], axis=1) for row in panels], axis=0)
+    green = np.concatenate([np.concatenate([p[1] for p in row], axis=1) for row in panels], axis=0)
+    blue = np.concatenate([np.concatenate([p[2] for p in row], axis=1) for row in panels], axis=0)
+    return red.astype(np.float32), green.astype(np.float32), blue.astype(np.float32)
 
 
 def bake(directory, name, rgb, quality):
@@ -100,26 +111,26 @@ def relief(h, width, surface=None, spread=0.36, contrast=10):
     return 0.5 + u, 0.5 + v, 0.5 + contrast * (h - soften(h, spread / step))
 
 
-def grain(rng, size, width):
+def grain(rng, size, width, aspect=0.71, density=1.75, furrow_gain=1.0):
     """A broken network of intersecting furrows between irregular skin plateaus."""
     step = width / size
-    # Stretch the cells in one direction. Two scales of drift rotate and
+    # Stretch the cells along local Langer's lines. Two scales of drift rotate and
     # bend neighbouring furrows together instead of embossing a regular grid.
-    period = np.array([width, width * 0.71])
-    tree = cKDTree(rng.random((round(width**2 * 1.75), 2)) * period, boxsize=period)
+    period = np.array([width, width * aspect], dtype=np.float32)
+    tree = cKDTree(rng.random((round(width**2 * density * (aspect / 0.71)), 2)) * period, boxsize=period)
     x = 0.30 * noise(rng, size, round(width / 2.4)) + 0.034 * noise(rng, size, round(width / 0.43))
     y = 0.24 * noise(rng, size, round(width / 2.3)) + 0.030 * noise(rng, size, round(width / 0.45))
     axis = (np.arange(size, dtype=np.float32) + 0.5) * step
     x += axis[None, :]
-    y += axis[:, None] * 0.71
+    y += axis[:, None] * aspect
     h = np.empty_like(x)
     for start in range(0, size, 64):
         rows = slice(start, start + 64)
         d, _ = tree.query(np.stack((x[rows], y[rows]), -1), k=2, workers=3)
         h[rows] = d[..., 1] - d[..., 0]
-    furrow = 0.009 * bell(h, 0.085) + 0.004 * bell(h, 0.21)
+    furrow = (0.009 * bell(h, 0.085) + 0.004 * bell(h, 0.21)) * furrow_gain
     strength = np.clip(0.8 + 0.46 * noise(rng, size, round(width / 0.94)), 0.12, 1.6)
-    return (0.003 - furrow) * strength + 0.0025 * noise(rng, size, round(width / 0.17), 1)
+    return (0.003 * furrow_gain - furrow) * strength + 0.0024 * noise(rng, size, round(width / 0.17), 1)
 
 
 def follicles(rng, size, width, density, radius, depth, aspect):
@@ -134,95 +145,301 @@ def follicles(rng, size, width, density, radius, depth, aspect):
 
 
 def body_relief():
-    # 50 micrometres per sample. Follicles come in loose islands, with
-    # a softer, broader rise around the more isolated openings.
-    rng = np.random.default_rng(8153)
-    size, width = 1536, 76.8
-    h = grain(rng, size, width)
-    patches = np.clip(0.86 + 0.30 * noise(rng, size, 13), 0.24, 1.42)
-    h += patches * follicles(rng, size, width, 1.35, 0.073, 0.031, 1.19)
-    h += patches * follicles(rng, size, width, 0.38, 0.139, 0.061, 0.87)
-    h += patches * follicles(rng, size, width, 0.12, 0.206, 0.049, 1.16)
-    h += 0.006 * noise(rng, size, 139) + 0.003 * noise(rng, size, 326)
-    return relief(h, width)
+    """Modular 4-layer (4096 x 4096 = 2x2 x 2048) linear body skin micro-relief atlas.
+
+    Unpacked on upload into a 4-layer WebGPU DataArrayTexture (native repeat wrap, zero bleed):
+      Layer 0 (top-left):     Supple fine skin (abdomen, chest, neck, flanks, inner limbs)
+      Layer 1 (top-right):    Sebaceous dorsal skin (upper/mid back, shoulders, outer glutes)
+      Layer 2 (bottom-left):  Follicular limb skin (thighs, shins, calves, forearms, outer arms)
+      Layer 3 (bottom-right): Pleated joint/flexor skin (knees, elbows, wrists, ankles, knuckles)
+    """
+    size = LAYER_SIZE
+
+    # Layer 0: Supple fine torso/inner-limb skin (102.4 mm -> 50 um/texel).
+    # Fine horizontal-biased Langer's plateaus with delicate vellus pinprick pores.
+    rng0 = np.random.default_rng(8153)
+    w0 = 102.4
+    h0 = grain(rng0, size, w0, aspect=0.66, density=1.95, furrow_gain=0.86)
+    p0 = np.clip(0.84 + 0.28 * noise(rng0, size, 15), 0.28, 1.38)
+    h0 += p0 * follicles(rng0, size, w0, 1.15, 0.064, 0.021, 1.15)
+    h0 += p0 * follicles(rng0, size, w0, 0.26, 0.118, 0.036, 0.90)
+    h0 += 0.0045 * noise(rng0, size, 160) + 0.0022 * noise(rng0, size, 410)
+    layer0 = relief(h0, w0, spread=0.38, contrast=9.5)
+
+    # Layer 1: Sebaceous upper-back, shoulder & outer-glute skin (112.64 mm -> 55 um/texel).
+    # Slightly thicker plateaus and clustered larger sebaceous pore islands.
+    rng1 = np.random.default_rng(18427)
+    w1 = 112.64
+    h1 = grain(rng1, size, w1, aspect=0.76, density=1.48, furrow_gain=1.08)
+    p1 = np.clip(0.82 + 0.36 * noise(rng1, size, 16) + 0.16 * noise(rng1, size, 44), 0.20, 1.55)
+    h1 += p1 * follicles(rng1, size, w1, 1.45, 0.082, 0.036, 1.18)
+    h1 += p1 * follicles(rng1, size, w1, 0.52, 0.155, 0.072, 0.88)
+    h1 += p1 * follicles(rng1, size, w1, 0.16, 0.235, 0.058, 1.14)
+    h1 += 0.0075 * noise(rng1, size, 148) + 0.0036 * noise(rng1, size, 360)
+    layer1 = relief(h1, w1, spread=0.40, contrast=10.2)
+
+    # Layer 2: Follicular limb skin for thighs, shins, calves, forearms (102.4 mm -> 50 um/texel).
+    # Elongated rhombic plateaus + spaced hair-follicle ostia with gentle pilosebaceous rims.
+    rng2 = np.random.default_rng(29173)
+    w2 = 102.4
+    h2 = grain(rng2, size, w2, aspect=0.56, density=1.65, furrow_gain=1.06)
+    p2 = np.clip(0.80 + 0.34 * noise(rng2, size, 18), 0.24, 1.45)
+    # Discrete hair follicle pits with slightly broader raised rims (~0.25-0.38 mm).
+    h2 += p2 * follicles(rng2, size, w2, 0.18, 0.185, 0.068, 1.24)
+    h2 += p2 * follicles(rng2, size, w2, 0.44, 0.115, 0.046, 1.18)
+    h2 += p2 * follicles(rng2, size, w2, 1.05, 0.068, 0.025, 0.92)
+    # Subtle dry stratum-corneum scale facet variation along shins/forearms.
+    h2 += 0.0062 * noise(rng2, size, 190) + 0.0032 * noise(rng2, size, 450, order=1)
+    layer2 = relief(h2, w2, spread=0.38, contrast=10.5)
+
+    # Layer 3: Pleated joint/flexor skin for knees, elbows, ankles, wrists, knuckles (89.6 mm -> 43.75 um/texel).
+    # Deeper domain-warped rhombic & transverse flexion pleats + coarser folded epidermal plateaus.
+    rng3 = np.random.default_rng(43913)
+    w3 = 89.6
+    h3 = grain(rng3, size, w3, aspect=0.62, density=1.28, furrow_gain=1.42)
+    axis = (np.arange(size, dtype=np.float32) + 0.5) / size
+    u_g = axis[None, :]
+    v_g = axis[:, None]
+    warp_a = 0.028 * noise(rng3, size, 14) + 0.011 * noise(rng3, size, 40)
+    warp_b = 0.022 * noise(rng3, size, 18) + 0.009 * noise(rng3, size, 48)
+    # Primary wavy transverse flexion creases + oblique secondary cross-hatch pleats.
+    phase_t = (v_g + warp_a) * (2.0 * np.pi * 12.0) + 0.9 * np.sin((u_g + warp_b) * (2.0 * np.pi * 3.0))
+    phase_o1 = ((v_g * 9.0 + u_g * 6.0) + warp_b * 7.5) * (2.0 * np.pi)
+    phase_o2 = ((v_g * 9.0 - u_g * 6.0) + warp_a * 7.5) * (2.0 * np.pi)
+    break3 = np.clip(0.68 + 0.44 * noise(rng3, size, 26), 0.16, 1.32)
+    pleat_t = -0.026 * bell(np.sin(phase_t * 0.5), 0.23) * break3
+    pleat_o = -0.011 * (bell(np.sin(phase_o1 * 0.5), 0.26) + bell(np.sin(phase_o2 * 0.5), 0.26)) * break3
+    h3 += pleat_t + pleat_o
+    h3 += follicles(rng3, size, w3, 0.72, 0.088, 0.032, 1.12)
+    h3 += 0.0072 * noise(rng3, size, 155) + 0.0038 * noise(rng3, size, 380, order=1)
+    h3 = gaussian_filter(h3, 0.85, mode="wrap")
+    layer3 = relief(h3, w3, spread=0.44, contrast=9.2)
+
+    return pack_grid([[layer0, layer1], [layer2, layer3]])
 
 
 def fine_hair(rng, size):
     """Coverage of a tapered shaft, root and halo. Each hair follows the local flow."""
-    count = 3210
+    scale = size / 1280.0
+    count = round(3400 * (scale ** 1.35))
     roots = rng.random((2, count, 1), dtype=np.float32) * size
     root_pixels = tuple(roots.astype(int))
-    direction = noise(rng, size, 6)[root_pixels] * 0.56 + rng.normal(0.21, 0.38, (count, 1))
-    length = rng.uniform(10, 59, (count, 1))
-    density = np.clip(0.73 + noise(rng, size, 13)[root_pixels] * 0.28, 0.22, 1.16)
-    weight = density * rng.uniform(0.21, 0.96, (count, 1))
+    direction = noise(rng, size, 8)[root_pixels] * 0.58 + rng.normal(0.21, 0.36, (count, 1))
+    length = rng.uniform(10 * scale, 58 * scale, (count, 1))
+    density = np.clip(0.74 + noise(rng, size, 16)[root_pixels] * 0.28, 0.22, 1.16)
+    weight = density * rng.uniform(0.22, 0.96, (count, 1))
     t = np.linspace(0, 1, 96, dtype=np.float32)
-    angle = direction + t * rng.normal(0, 0.31, (count, 1))
+    angle = direction + t * rng.normal(0, 0.30, (count, 1))
     points = roots + length * t * np.stack((np.cos(angle), np.sin(angle)))
     shafts = np.zeros((size, size), np.float32)
     base = np.floor(points).astype(int)
     dy, dx = points - base
-    ink = weight * (1 - t**1.65) * length / len(t)
+    ink = weight * (1 - t**1.65) * (length / scale) / len(t)
     for i, wi in enumerate((1 - dy, dy)):
         for j, wj in enumerate((1 - dx, dx)):
             np.add.at(shafts, ((base[0] + i) % size, (base[1] + j) % size), ink * wi * wj)
     bulbs = np.zeros_like(shafts)
     np.add.at(bulbs, root_pixels, weight)
-    return soften(shafts, 0.47) + 3.2 * soften(bulbs, 1.0) + 4.1 * soften(bulbs, 2.25)
+    return np.clip(
+        soften(shafts, 0.45 * scale)
+        + 3.0 * soften(bulbs, 0.95 * scale)
+        + 3.8 * soften(bulbs, 2.1 * scale),
+        0.0,
+        1.0,
+    )
 
 
 def pigment():
-    """Optical density variation, fine vessels and independent body hair coverage."""
+    """Modular 2-layer (4096 x 2048 = 1x2 x 2048) linear pigment & micro-variation atlas.
+
+    Unpacked on upload into a 2-layer WebGPU DataArrayTexture (native repeat wrap, zero bleed):
+      Layer 0 (left):  Refined epidermal melanin micro-variation (R), lacy reticular capillaries (G),
+                       crisp tapered body hair coverage (B).
+      Layer 1 (right): Organic wavy branching striae/stretch marks (R), perifollicular keratosis
+                       micro-stipple (G), dry-vs-sebum micro-roughness breakup (B).
+    """
     rng = np.random.default_rng(3270)
-    size = 1280
+    size = LAYER_SIZE
 
     def field(n):
         return noise(rng, size, n)
 
-    melanin = 0.037 * field(19) + 0.044 * field(58) + 0.056 * field(168) + 0.068 * field(412)
-    blood = 0.046 * field(14) + 0.064 * field(49) + 0.056 * field(128)
-    blood += 0.14 * bell(field(57) + field(136) * 0.13, 0.14) * smooth(0, 1.15, field(12))
-    return 0.5 + melanin, 0.5 + blood, fine_hair(rng, size)
+    # Layer 0: Clean, living epidermal micro-variation (removes blotchy low/mid-freq sponge noise).
+    melanin = (
+        0.018 * field(20)
+        + 0.024 * field(62)
+        + 0.036 * field(185)
+        + 0.052 * field(512)
+    )
+    # Delicate reticular capillary plexus + subtle broad sub-dermal perfusion.
+    cap_w1 = field(64) + 0.16 * field(172)
+    cap_w2 = field(116) + 0.18 * field(310)
+    blood = (
+        0.026 * field(16)
+        + 0.034 * field(54)
+        + 0.036 * field(160)
+        + 0.115 * bell(cap_w1, 0.115) * smooth(-0.1, 1.05, field(14))
+        + 0.075 * bell(cap_w2, 0.105) * smooth(0.05, 1.15, field(24))
+    )
+    hair = fine_hair(rng, size)
+    layer0 = (
+        np.clip(0.5 + melanin, 0.04, 0.96),
+        np.clip(0.5 + blood, 0.04, 0.96),
+        hair,
+    )
+
+    # Layer 1: Striae / stretch marks (R), perifollicular stipple / keratosis (G), roughness breakup (B).
+    rng2 = np.random.default_rng(61409)
+    axis = (np.arange(size, dtype=np.float32) + 0.5) / size
+    u_g = axis[None, :]
+    v_g = axis[:, None]
+
+    # Organic wavy vertical-trending striae ribbons with stratified spacing, irregular lengths and tapers.
+    striae = np.zeros((size, size), np.float32)
+    warp_u = 0.015 * noise(rng2, size, 12) + 0.0055 * noise(rng2, size, 36) + 0.002 * noise(rng2, size, 96)
+    warp_w = np.clip(0.75 + 0.42 * noise(rng2, size, 28), 0.35, 1.45)
+    striae_count = 44
+    for i in range(striae_count):
+        cx = (i + rng2.uniform(0.12, 0.88)) / striae_count
+        cy = rng2.uniform(0.0, 1.0)
+        half_len = rng2.uniform(0.075, 0.22)
+        tilt = rng2.uniform(-0.11, 0.11)
+        width_s = rng2.uniform(0.0032, 0.0074)
+        amp = rng2.uniform(0.42, 1.0)
+        # Periodic wrapped signed distances in [-0.5, 0.5).
+        dv = ((v_g - cy + 0.5) % 1.0) - 0.5
+        du = ((u_g - cx - dv * tilt + warp_u + 0.5) % 1.0) - 0.5
+        along = smooth(half_len * 1.15, half_len * 0.35, np.abs(dv))
+        w_loc = width_s * warp_w * (0.65 + 0.55 * along)
+        band = bell(du, w_loc) * along * amp
+        striae = np.maximum(striae, band)
+    striae = np.clip(soften(striae, 1.15) * (0.80 + 0.28 * noise(rng2, size, 90)), 0.0, 1.0)
+
+    # Perifollicular micro-stipple (subtle keratosis pilaris / follicle redness dots on limbs/glutes).
+    kp_count = 3600
+    kp_dots = np.zeros((size, size), np.float32)
+    kp_pts = rng2.integers(0, size, (kp_count, 2))
+    kp_w = rng2.uniform(0.28, 1.0, kp_count).astype(np.float32)
+    np.add.at(kp_dots, (kp_pts[:, 0], kp_pts[:, 1]), kp_w)
+    kp_cluster = np.clip(0.65 + 0.55 * noise(rng2, size, 22), 0.12, 1.35)
+    keratosis = np.clip(
+        (soften(kp_dots, 2.4) * 28.0 + soften(kp_dots, 5.2) * 24.0) * kp_cluster,
+        0.0,
+        1.0,
+    )
+
+    # Multi-scale dry-vs-sebum micro-roughness breakup (breaks uniform plastic specular on all tones).
+    rough_break = (
+        0.50
+        + 0.11 * noise(rng2, size, 18)
+        + 0.12 * noise(rng2, size, 58)
+        + 0.10 * noise(rng2, size, 170)
+        + 0.06 * noise(rng2, size, 440, order=1)
+    )
+    rough_break = np.clip(rough_break, 0.04, 0.96)
+    layer1 = (striae, keratosis, rough_break)
+
+    return pack_grid([[layer0, layer1]])
 
 
 def decals():
-    """Separate masks for freckle clusters, weathering and tiny vascular marks."""
+    """Modular 2-layer (4096 x 2048 = 1x2 x 2048) linear skin marks & imperfections atlas.
+
+    Unpacked on upload into a 2-layer WebGPU DataArrayTexture (native repeat wrap, zero bleed):
+      Layer 0 (left):  Organic freckles (R), solar lentigines / weathering (G),
+                       pinpoint capillary / cherry angiomas (B).
+      Layer 1 (right): Sparse melanocytic moles / nevi (R), subtle body blemishes (G),
+                       healed linear micro-scars & pale marks (B).
+    """
     rng = np.random.default_rng(51943)
-    size = 1024
-    layers = np.zeros((3, size, size), np.float32)
-    warp = [noise(rng, size, 136) * 0.62 + noise(rng, size, 375) * 0.19 for _ in range(2)]
+    size = LAYER_SIZE
+    scale = size / 1024.0
+    l0 = np.zeros((3, size, size), np.float32)
+    l1 = np.zeros((3, size, size), np.float32)
+    warp = [
+        (noise(rng, size, 148) * 0.65 + noise(rng, size, 410) * 0.22) * scale
+        for _ in range(2)
+    ]
 
     def dab(layer, x, y, radius, strength, softness):
-        # Ellipses with feathered, wavy boundaries, wrapped intact over edges.
+        # Ellipses with feathered, wavy organic boundaries, wrapped intact over tile edges.
         t = rng.uniform(0, np.pi)
         a, b = np.cos(t), np.sin(t)
-        axis = np.arange(-np.ceil(radius * 1.7 + 4), np.ceil(radius * 1.7 + 4), dtype=int)
+        rad = radius * scale
+        pad = int(np.ceil(rad * 1.7 + 4 * scale))
+        axis = np.arange(-pad, pad + 1, dtype=int)
         ix = (round(x) + axis[None, :]) % size
         iy = (round(y) + axis[:, None]) % size
         u = axis[None, :] + (round(x) - x) + warp[0][iy, ix]
         v = axis[:, None] + (round(y) - y) + warp[1][iy, ix]
-        d = np.hypot(u * a + v * b, (u * b - v * a) * rng.uniform(1, 1.62)) / radius
+        d = np.hypot(u * a + v * b, (u * b - v * a) * rng.uniform(1.0, 1.58)) / rad
         mark = smooth(1 + softness, 1 - softness, d) * strength
         layer[iy, ix] = np.maximum(layer[iy, ix], mark)
 
-    for x, y in rng.random((145, 2)) * size:
-        for _ in range(rng.integers(3, 16)):
-            u, v = rng.normal(0, 24, 2)
-            dab(layers[0], x + u, y + v, rng.uniform(1.7, 7.4), rng.uniform(0.23, 1), 0.43)
-    for x, y in rng.random((228, 2)) * size:
-        radius = rng.uniform(3, 14)
-        force = rng.uniform(0.15, 0.84)
+    # Layer 0 R: Crisp multi-scale organic freckles in natural loose clusters + scattered specks.
+    for x, y in rng.random((155, 2)) * size:
+        for _ in range(rng.integers(3, 15)):
+            u, v = rng.normal(0, 24 * scale, 2)
+            dab(l0[0], x + u, y + v, rng.uniform(1.4, 6.2), rng.uniform(0.24, 1.0), 0.38)
+    for x, y in rng.random((320, 2)) * size:
+        dab(l0[0], x, y, rng.uniform(1.0, 3.2), rng.uniform(0.18, 0.78), 0.36)
+
+    # Layer 0 G: Solar lentigines & photo-aging clusters.
+    for x, y in rng.random((210, 2)) * size:
+        radius = rng.uniform(2.8, 12.5)
+        force = rng.uniform(0.16, 0.84)
         for _ in range(rng.integers(2, 6)):
-            u, v = rng.normal(0, 0.38 * radius, 2)
-            dab(layers[1], x + u, y + v, radius * rng.uniform(0.45, 1), force, 0.52)
-    # Single small specks coexist with larger, merging age spots.
-    for x, y in rng.random((650, 2)) * size:
-        dab(layers[1], x, y, rng.uniform(1, 4), rng.uniform(0.13, 0.68), 0.5)
-    for x, y in rng.random((440, 2)) * size:
-        r = rng.uniform(1, 4)
-        dab(layers[2], x, y, r * 2.35, 0.27, 0.87)
-        dab(layers[2], x, y, r, rng.uniform(0.34, 1), 0.55)
-    return tuple(soften(layer, 0.59) for layer in layers)
+            u, v = rng.normal(0, 0.38 * radius * scale, 2)
+            dab(l0[1], x + u, y + v, radius * rng.uniform(0.45, 1.0), force, 0.48)
+    for x, y in rng.random((640, 2)) * size:
+        dab(l0[1], x, y, rng.uniform(1.0, 3.6), rng.uniform(0.13, 0.65), 0.46)
+
+    # Layer 0 B: Fine pinpoint capillary clusters & discrete cherry angiomas.
+    for x, y in rng.random((380, 2)) * size:
+        r = rng.uniform(0.85, 3.2)
+        dab(l0[2], x, y, r * 2.2, 0.24, 0.86)
+        dab(l0[2], x, y, r, rng.uniform(0.32, 0.96), 0.50)
+
+    # Layer 1 R: Sparse crisp melanocytic moles / nevi (soft outer halo + denser core).
+    for x, y in rng.random((42, 2)) * size:
+        r = rng.uniform(2.4, 6.8)
+        force = rng.uniform(0.55, 1.0)
+        dab(l1[0], x, y, r * 1.45, force * 0.36, 0.62)
+        dab(l1[0], x, y, r, force, 0.30)
+    for x, y in rng.random((58, 2)) * size:
+        dab(l1[0], x, y, rng.uniform(1.3, 2.8), rng.uniform(0.38, 0.82), 0.32)
+
+    # Layer 1 G: Subtle body blemishes / post-inflammatory follicular spots.
+    for x, y in rng.random((95, 2)) * size:
+        r = rng.uniform(2.2, 6.4)
+        force = rng.uniform(0.28, 0.92)
+        dab(l1[1], x, y, r * 1.85, force * 0.34, 0.72)
+        dab(l1[1], x, y, r, force, 0.45)
+
+    # Layer 1 B: Sparse fine healed linear micro-scars & tiny hypopigmented marks.
+    for _ in range(36):
+        sx, sy = rng.uniform(0, size, 2)
+        ang = rng.uniform(0, np.pi)
+        length = rng.uniform(18, 72) * scale
+        bend = rng.uniform(-0.22, 0.22)
+        width_sc = rng.uniform(1.2, 2.8)
+        force = rng.uniform(0.45, 0.98)
+        steps = max(12, int(length / (2.5 * scale)))
+        ca, sa = np.cos(ang), np.sin(ang)
+        for k in range(steps):
+            t = (k / (steps - 1)) * 2.0 - 1.0
+            taper = smooth(1.05, 0.25, abs(t))
+            along = t * 0.5 * length
+            across = bend * (t * t - 0.33) * length * 0.25
+            px = sx + along * ca - across * sa
+            py = sy + along * sa + across * ca
+            dab(l1[2], px, py, width_sc * (0.55 + 0.45 * taper), force * taper, 0.45)
+    for x, y in rng.random((64, 2)) * size:
+        dab(l1[2], x, y, rng.uniform(1.8, 5.2), rng.uniform(0.22, 0.58), 0.55)
+
+    layer0 = tuple(np.clip(soften(ch, 0.55 * scale), 0.0, 1.0) for ch in l0)
+    layer1 = tuple(np.clip(soften(ch, 0.52 * scale), 0.0, 1.0) for ch in l1)
+    return pack_grid([[layer0, layer1]])
 
 
 @cache
@@ -249,10 +466,11 @@ def head_surface(size):
 
 
 def face():
-    """Signed melanin, vascular and oil maps. Keep the nose and lip boundaries anatomical."""
+    """2K signed melanin, vascular and sebum maps. Keep nose, orbital and lip boundaries anatomical."""
     rng = np.random.default_rng(4137)
-    size = 640
-    x, y, z, lip = head_surface(size)
+    size = LAYER_SIZE
+    x0, y0, z0, lip0 = head_surface(1024)
+    x, y, z, lip = (zoom(f, size // 1024, order=1, mode="nearest", grid_mode=True) for f in (x0, y0, z0, lip0))
     a = abs(x)
 
     def area(cx, cy, w, h):
@@ -267,23 +485,39 @@ def face():
     chin = area(0, 1508, 21, 15)
     mouth = area(0, 1534, 30, 10)
     temple = area(65, 1606, 18, 30)
+    forehead = area(0, 1640, 46, 22)
+    jaw = area(48, 1518, 24, 18)
     side = smooth(15, 65, z)
-    fleck = 0.57 * noise(rng, size, 17) + 0.27 * noise(rng, size, 55) + 0.16 * noise(rng, size, 159)
+    # Multi-scale living dermal mottling across forehead, cheeks, temples, and jaw.
+    fleck = (
+        0.46 * noise(rng, size, 22)
+        + 0.28 * noise(rng, size, 72)
+        + 0.16 * noise(rng, size, 210)
+        + 0.10 * noise(rng, size, 520, order=1)
+    )
     upper = smooth(1532, 1536, y + 0.003 * x**2)
     socket = bell(y - 1605 - 8 * np.maximum(0, 1 - ((a - 31) / 15)**2), 1.9) * bell(a - 31, 15)
     ala = bell(a - 18.7 + 0.04 * (y - 1564)**2, 1.8) * bell(y - 1564, 6)
-    pigment = (0.16 * eye + 0.064 * trough + 0.056 * temple + 0.038 * mouth
-               - 0.018 * bridge - 0.012 * chin + 0.044 * fleck + 0.08 * socket
-               + 0.11 * ala + lip * (0.074 + 0.097 * upper))
-    warmth = (0.23 * cheek + 0.19 * tip + 0.21 * wing + 0.37 * lip
-              + 0.135 * eye - 0.066 * trough - 0.024 * mouth + 0.059 * chin)
-    warmth *= np.clip(1 + 0.22 * noise(rng, size, 26) + 0.22 * fleck, 0.55, 1.48)
-    # Fine capillaries are strongest at the nostrils and over the cheeks.
-    thread = noise(rng, size, 56) + 0.15 * noise(rng, size, 127)
-    warmth += 0.14 * bell(thread, 0.122) * (wing + 0.8 * cheek + 0.48 * tip)
-    oil = (0.27 * tip + 0.18 * bridge + 0.14 * chin + 0.12 * area(0, 1632, 39, 21)
-           + 0.11 * area(30, 1574, 19, 14) - 0.16 * trough - 0.09 * temple)
-    oil += 0.044 * noise(rng, size, 38) + 0.059 * noise(rng, size, 119)
+    pigment = (
+        0.16 * eye + 0.064 * trough + 0.056 * temple + 0.038 * mouth
+        + 0.022 * forehead - 0.018 * bridge - 0.012 * chin
+        + 0.034 * jaw + 0.042 * fleck + 0.08 * socket + 0.11 * ala
+        + lip * (0.074 + 0.097 * upper)
+    )
+    warmth = (
+        0.23 * cheek + 0.19 * tip + 0.21 * wing + 0.37 * lip
+        + 0.135 * eye - 0.066 * trough - 0.024 * mouth + 0.059 * chin
+        + 0.032 * forehead
+    )
+    warmth *= np.clip(1 + 0.20 * noise(rng, size, 32) + 0.18 * fleck, 0.58, 1.44)
+    # Fine capillaries are strongest at the nostrils, cheeks, and chin.
+    thread = noise(rng, size, 72) + 0.16 * noise(rng, size, 184)
+    warmth += 0.135 * bell(thread, 0.115) * (wing + 0.78 * cheek + 0.48 * tip + 0.22 * chin)
+    oil = (
+        0.27 * tip + 0.18 * bridge + 0.14 * chin + 0.14 * area(0, 1632, 39, 21)
+        + 0.11 * area(30, 1574, 19, 14) - 0.16 * trough - 0.11 * temple - 0.07 * jaw
+    )
+    oil += 0.042 * noise(rng, size, 48) + 0.056 * noise(rng, size, 156) + 0.034 * noise(rng, size, 380, order=1)
 
     # Thin pretarsal skin shows more vessels. Two separate bands follow
     # the tarsal plate and lacrimal trough instead of a uniform eye socket.
@@ -296,24 +530,28 @@ def face():
     warmth += 0.126 * lower + 0.068 * tarsus + 0.135 * inner
     oil += 0.093 * (tarsus + lower) + 0.068 * arch
     # Warm capillary islands along the vermilion border and nasal wings.
-    # A paler centre and a cooler upper lip leave the mouth's own roll visible.
-    capillary = noise(rng, size, 94) + 0.48 * noise(rng, size, 217)
+    capillary = noise(rng, size, 118) + 0.46 * noise(rng, size, 285)
     warmth += (0.062 * lip + 0.037 * cheek + 0.075 * wing) * capillary
     warmth += 0.079 * area(8, 1530, 14, 4) * lip - 0.058 * upper * lip
     pigment += (0.058 * upper - 0.023 + 0.038 * fleck) * lip
     oil += lip * (0.11 + 0.13 * (1 - upper))
-    return 0.5 + side * pigment, 0.5 + side * warmth, 0.5 + side * oil
+    return (
+        np.clip(0.5 + side * pigment, 0.02, 0.98),
+        np.clip(0.5 + side * warmth, 0.02, 0.98),
+        np.clip(0.5 + side * oil, 0.02, 0.98),
+    )
 
 
 def folds():
-    """Discontinuous, tapered creases in mobile regions, weighted by age and expression."""
+    """2K discontinuous, tapered creases in mobile facial regions, weighted by age and expression."""
     rng = np.random.default_rng(9571)
-    size = 1024
-    x, y, z, lip = head_surface(size)
+    size = LAYER_SIZE
+    x0, y0, z0, lip0 = head_surface(1024)
+    x, y, z, lip = (zoom(f, size // 1024, order=1, mode="nearest", grid_mode=True) for f in (x0, y0, z0, lip0))
     a = abs(x)
-    drift = noise(rng, size, 29)
-    wander = drift * 0.28 + noise(rng, size, 104) * 0.14
-    broken = np.clip(0.78 + noise(rng, size, 49) * 0.44 + noise(rng, size, 153) * 0.21, 0.03, 1.2)
+    drift = noise(rng, size, 32)
+    wander = drift * 0.28 + noise(rng, size, 128) * 0.14
+    broken = np.clip(0.78 + noise(rng, size, 56) * 0.44 + noise(rng, size, 184) * 0.21, 0.03, 1.2)
     h = np.zeros_like(x)
 
     def furrow(distance, width, length, depth):
@@ -370,7 +608,8 @@ def folds():
         furrow(line + 0.62 * np.sin(y * 0.32 + i), rng.uniform(0.33, 0.72), bell(y - level, 8), 0.028)
     h *= broken * smooth(53, 102, z) * (1 - lip)
     h *= 1 + 0.45 * bell(a - 32, 23) * bell(y - 1592, 13) + 0.29 * bell(y - 1548, 22)
-    return relief(h, HEAD, (x, y, z), spread=0.88, contrast=5.7)
+    h = gaussian_filter(h, 1.15, mode="nearest")
+    return relief(h, HEAD, (x0, y0, z0), spread=0.88, contrast=5.7)
 
 
 def head_relief():
@@ -385,7 +624,7 @@ def head_relief():
     lids = bell(a - 31, 19) * bell(y - 1604, 10)
     fine = (1 - 0.79 * lids) * (1 - lip)
     forehead = bell(a, 42) * bell(y - 1634, 19)
-    coarse = (0.37 + 0.59 * nose + 0.59 * cheek + 0.39 * chin + 0.18 * forehead) * fine
+    coarse = (0.37 + 0.59 * nose + 0.59 * cheek + 0.39 * chin + 0.34 * forehead) * fine
 
     def enlarge(field):
         return zoom(field, 4, order=1, mode="nearest", grid_mode=True)
@@ -1046,7 +1285,7 @@ def main(directory, only=None):
     if want is None or "tint" in want:
         bake(directory, "tint", pigment(), 66)
     if want is None or "detail" in want:
-        bake(directory, "detail", body_relief(), 60)
+        bake(directory, "detail", body_relief(), 54)
     if want is None or "face" in want:
         bake(directory, "face", face(), 81)
     if want is None or "face-age" in want:

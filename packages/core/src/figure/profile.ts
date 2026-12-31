@@ -37,9 +37,13 @@ import {
   figureExtractInstructionsV3,
   figureExtractInstructionsV4,
   figureExtractInstructionsV5,
+  figureExtractInstructionsV6,
 } from "./prompt.ts";
 import {
+  bodySkinDenialSource,
   deniesFreckles,
+  deniesSkinTrait,
+  deniesTanLines,
   extractedAgeStatus,
   figureSeed,
   readAge,
@@ -61,8 +65,10 @@ import {
   type FigureIntimate,
   type FigureProportions,
   type FigureSpec,
+  FRECKLE_ZONES,
   NIPPLE_SHAPES,
   type Rgb,
+  TAN_LINES,
   VULVA_SHAPES,
 } from "./spec.ts";
 
@@ -247,7 +253,12 @@ export function figureSource(
   const sameReading =
     storedHash === appearanceHash ||
     (storedHash !== undefined &&
-      ([figureExtractInstructionsV5, figureExtractInstructionsV4, figureExtractInstructionsV3].some(
+      ([
+        figureExtractInstructionsV6,
+        figureExtractInstructionsV5,
+        figureExtractInstructionsV4,
+        figureExtractInstructionsV3,
+      ].some(
         (instructions) =>
           storedHash ===
           sha256Hex(figureAppearanceInput(entries, tags, appearance, instructions())),
@@ -447,6 +458,18 @@ const figureSpecDataSchema = z.strictObject({
     undertone: finite(-1, 1),
     freckles: finite(0, 1),
     tint: rgbSchema.nullable(),
+    freckleZones: z.enum(FRECKLE_ZONES).exactOptional(),
+    moles: finite(0, 1).exactOptional(),
+    sunExposure: finite(0, 1).exactOptional(),
+    tanLines: z.enum(TAN_LINES).exactOptional(),
+    sheen: finite(-1, 1).exactOptional(),
+    grain: finite(-1, 1).exactOptional(),
+    vascularity: finite(0, 1).exactOptional(),
+    stretchMarks: finite(0, 1).exactOptional(),
+    blemishes: finite(0, 1).exactOptional(),
+    bodyHair: finite(0, 1).exactOptional(),
+    cellulite: finite(0, 1).exactOptional(),
+    scars: finite(0, 1).exactOptional(),
   }),
   eyes: z.strictObject({ inner: rgbSchema, outer: rgbSchema }),
   hair: hairSchema,
@@ -507,6 +530,18 @@ export const figureUserOverridesSchema = z.strictObject({
       tone: finite(0, 1).exactOptional(),
       undertone: finite(-1, 1).exactOptional(),
       freckles: finite(0, 1).exactOptional(),
+      freckleZones: z.enum(FRECKLE_ZONES).exactOptional(),
+      moles: finite(0, 1).exactOptional(),
+      sunExposure: finite(0, 1).exactOptional(),
+      tanLines: z.enum(TAN_LINES).exactOptional(),
+      sheen: finite(-1, 1).exactOptional(),
+      grain: finite(-1, 1).exactOptional(),
+      vascularity: finite(0, 1).exactOptional(),
+      stretchMarks: finite(0, 1).exactOptional(),
+      blemishes: finite(0, 1).exactOptional(),
+      bodyHair: finite(0, 1).exactOptional(),
+      cellulite: finite(0, 1).exactOptional(),
+      scars: finite(0, 1).exactOptional(),
     })
     .exactOptional(),
   pubic: z.enum(["natural", "trimmed", "none"]).exactOptional(),
@@ -716,6 +751,18 @@ const extractedSkinSchema = z.strictObject({
   tone: finite(0, 1).exactOptional(),
   undertone: finite(-1, 1).exactOptional(),
   freckles: finite(0, 1).exactOptional(),
+  freckleZones: z.enum(FRECKLE_ZONES).exactOptional(),
+  moles: finite(0, 1).exactOptional(),
+  sunExposure: finite(0, 1).exactOptional(),
+  tanLines: z.enum(TAN_LINES).exactOptional(),
+  sheen: finite(-1, 1).exactOptional(),
+  grain: finite(-1, 1).exactOptional(),
+  vascularity: finite(0, 1).exactOptional(),
+  stretchMarks: finite(0, 1).exactOptional(),
+  blemishes: finite(0, 1).exactOptional(),
+  bodyHair: finite(0, 1).exactOptional(),
+  cellulite: finite(0, 1).exactOptional(),
+  scars: finite(0, 1).exactOptional(),
   tintHex: hexSchema.exactOptional(),
 });
 
@@ -952,6 +999,18 @@ export function clampFigureExtractAnswer(value: unknown): unknown {
           tone: clampNum(raw.skin.tone, 0, 1),
           undertone: clampNum(raw.skin.undertone, -1, 1),
           freckles: clampNum(raw.skin.freckles, 0, 1),
+          freckleZones: clampEnum(raw.skin.freckleZones, FRECKLE_ZONES),
+          moles: clampNum(raw.skin.moles, 0, 1),
+          sunExposure: clampNum(raw.skin.sunExposure, 0, 1),
+          tanLines: clampEnum(raw.skin.tanLines, TAN_LINES),
+          sheen: clampNum(raw.skin.sheen, -1, 1),
+          grain: clampNum(raw.skin.grain, -1, 1),
+          vascularity: clampNum(raw.skin.vascularity, 0, 1),
+          stretchMarks: clampNum(raw.skin.stretchMarks, 0, 1),
+          blemishes: clampNum(raw.skin.blemishes, 0, 1),
+          bodyHair: clampNum(raw.skin.bodyHair, 0, 1),
+          cellulite: clampNum(raw.skin.cellulite, 0, 1),
+          scars: clampNum(raw.skin.scars, 0, 1),
           tintHex: clampHex(raw.skin.tintHex),
         })
       : undefined;
@@ -1188,7 +1247,21 @@ function describeSkin(skin: FigureSpecData["skin"]): string {
     skin.undertone > 0.2 ? ", warm undertone" : skin.undertone < -0.2 ? ", cool undertone" : "";
   const freckles =
     skin.freckles >= 0.75 ? ", freckled" : skin.freckles >= 0.25 ? ", lightly freckled" : "";
-  return `${tone}${undertone}${freckles}`;
+  const extras: string[] = [];
+  if (skin.tanLines && skin.tanLines !== "none") {
+    extras.push(
+      skin.tanLines === "bikini"
+        ? "bikini tan lines"
+        : skin.tanLines === "onePiece"
+          ? "one-piece tan lines"
+          : skin.tanLines === "shorts"
+            ? "shorts tan lines"
+            : "farmer's tan",
+    );
+  }
+  if ((skin.stretchMarks ?? 0) >= 0.4) extras.push("stretch marks");
+  if ((skin.scars ?? 0) >= 0.35) extras.push("body scars");
+  return `${tone}${undertone}${freckles}${extras.length ? `, ${extras.join(", ")}` : ""}`;
 }
 
 function srgbDist(
@@ -1558,6 +1631,7 @@ export function resolveFigureSubject(input: {
     groups: { ...baseData.groups },
     face: clampFaceRecord(baseData.face),
     skin: {
+      ...baseData.skin,
       tone: baseData.skin.tone,
       undertone: baseData.skin.undertone,
       freckles: baseData.skin.freckles,
@@ -1580,7 +1654,56 @@ export function resolveFigureSubject(input: {
       extracted.skin?.tintHex !== undefined
         ? (hexToLinearRgb(extracted.skin.tintHex) ?? spec.skin.tint)
         : spec.skin.tint;
-    const skin = {
+    const denialText = bodySkinDenialSource(entry.anchor, input.appearance ?? "");
+    const keepZero = (
+      trait:
+        | "moles"
+        | "stretchMarks"
+        | "blemishes"
+        | "bodyHair"
+        | "cellulite"
+        | "scars"
+        | "vascularity",
+      extractedVal: number | undefined,
+      localVal: number | undefined,
+    ): number | undefined => {
+      if (
+        extractedVal !== undefined &&
+        extractedVal > 0 &&
+        localVal === 0 &&
+        deniesSkinTrait(denialText, trait)
+      ) {
+        return 0;
+      }
+      return extractedVal ?? localVal;
+    };
+    const nextFreckleZones = extracted.skin?.freckleZones ?? spec.skin.freckleZones;
+    const nextMoles = keepZero("moles", extracted.skin?.moles, spec.skin.moles);
+    const nextSunExposure = extracted.skin?.sunExposure ?? spec.skin.sunExposure;
+    const extractedTan = extracted.skin?.tanLines;
+    const nextTanLines =
+      extractedTan && extractedTan !== "none" && deniesTanLines(denialText, extractedTan)
+        ? (spec.skin.tanLines ?? "none")
+        : spec.skin.tanLines === "none" && deniesTanLines(denialText)
+          ? "none"
+          : (extractedTan ?? spec.skin.tanLines);
+    const nextSheen = extracted.skin?.sheen ?? spec.skin.sheen;
+    const nextGrain = extracted.skin?.grain ?? spec.skin.grain;
+    const nextVascularity = keepZero(
+      "vascularity",
+      extracted.skin?.vascularity,
+      spec.skin.vascularity,
+    );
+    const nextStretchMarks = keepZero(
+      "stretchMarks",
+      extracted.skin?.stretchMarks,
+      spec.skin.stretchMarks,
+    );
+    const nextBlemishes = keepZero("blemishes", extracted.skin?.blemishes, spec.skin.blemishes);
+    const nextBodyHair = keepZero("bodyHair", extracted.skin?.bodyHair, spec.skin.bodyHair);
+    const nextCellulite = keepZero("cellulite", extracted.skin?.cellulite, spec.skin.cellulite);
+    const nextScars = keepZero("scars", extracted.skin?.scars, spec.skin.scars);
+    const skin: FigureSpecData["skin"] = {
       tone: extracted.skin?.tone ?? spec.skin.tone,
       undertone: extracted.skin?.undertone ?? spec.skin.undertone,
       freckles:
@@ -1590,6 +1713,18 @@ export function resolveFigureSubject(input: {
           ? 0
           : (extracted.skin?.freckles ?? spec.skin.freckles),
       tint: skinTint,
+      ...(nextFreckleZones === undefined ? {} : { freckleZones: nextFreckleZones }),
+      ...(nextMoles === undefined ? {} : { moles: nextMoles }),
+      ...(nextSunExposure === undefined ? {} : { sunExposure: nextSunExposure }),
+      ...(nextTanLines === undefined ? {} : { tanLines: nextTanLines }),
+      ...(nextSheen === undefined ? {} : { sheen: nextSheen }),
+      ...(nextGrain === undefined ? {} : { grain: nextGrain }),
+      ...(nextVascularity === undefined ? {} : { vascularity: nextVascularity }),
+      ...(nextStretchMarks === undefined ? {} : { stretchMarks: nextStretchMarks }),
+      ...(nextBlemishes === undefined ? {} : { blemishes: nextBlemishes }),
+      ...(nextBodyHair === undefined ? {} : { bodyHair: nextBodyHair }),
+      ...(nextCellulite === undefined ? {} : { cellulite: nextCellulite }),
+      ...(nextScars === undefined ? {} : { scars: nextScars }),
     };
     if (extracted.skin !== undefined) {
       const skinFact = facts.find((f) => f.key === "skin");
@@ -1597,6 +1732,9 @@ export function resolveFigureSubject(input: {
         Math.abs(skin.tone - spec.skin.tone) > 0.12 ||
         Math.abs(skin.undertone - spec.skin.undertone) > 0.35 ||
         Math.abs(skin.freckles - spec.skin.freckles) > 0.25 ||
+        skin.tanLines !== spec.skin.tanLines ||
+        Math.abs((skin.stretchMarks ?? 0) - (spec.skin.stretchMarks ?? 0)) > 0.25 ||
+        Math.abs((skin.scars ?? 0) - (spec.skin.scars ?? 0)) > 0.25 ||
         (skin.tint !== null) !== (spec.skin.tint !== null) ||
         (skin.tint !== null &&
           spec.skin.tint !== null &&
