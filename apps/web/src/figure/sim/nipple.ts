@@ -1,4 +1,4 @@
-import type { FigureSpec, FigureState } from "@ephemera/core";
+import { type FigureSpec, type FigureState, sideOf } from "@ephemera/core";
 import { clamp, mix, smooth } from "../body/model.ts";
 import { PAPILLA } from "../body/sections.ts";
 import { nippleSideDimensions } from "../render/nipples.ts";
@@ -68,7 +68,7 @@ export function nipplePhysicsParams(
   side: 1 | -1 = 1,
   areolaRadius = 0.021,
 ): NipplePhysicsParams {
-  const nip = spec.intimate.nipples;
+  const nip = sideOf(spec.intimate.nipples, side);
   const profile = PAPILLA[nip.shape];
   const dims = nippleSideDimensions(spec, bust, areolaRadius, state, side);
   const { erect, cold, arousal, isInvertedRest, puffRelax } = dims.metrics;

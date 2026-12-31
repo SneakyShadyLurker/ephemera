@@ -72,9 +72,11 @@ export {
 } from "./read.ts";
 export {
   BREAST_SHAPES,
+  type BreastProfile,
   type BreastShape,
   BUTT_SHAPES,
   type ButtShape,
+  breastVolumeFor,
   canShowFigure,
   DEFAULT_PROPORTIONS,
   FACE_TRAITS,
@@ -91,8 +93,10 @@ export {
   type FigureSpec,
   type FigureState,
   NIPPLE_SHAPES,
+  type NippleProfile,
   type NippleShape,
   type Rgb,
+  sideOf,
   VULVA_SHAPES,
   type VulvaShape,
 } from "./spec.ts";

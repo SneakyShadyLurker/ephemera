@@ -10,7 +10,7 @@ import type { HairCondition, HairStyle } from "./hair.ts";
  */
 
 /** Bump for a new fit. Retain the source reading, seed, portrait and edits when rebuilding. */
-export const FIGURE_PROFILE_VERSION = 10;
+export const FIGURE_PROFILE_VERSION = 11;
 
 /** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
 export const FIGURE_APPEARANCE_FIELDS = [
@@ -179,34 +179,82 @@ export const VULVA_SHAPES = [
 ] as const;
 export type VulvaShape = (typeof VULVA_SHAPES)[number];
 
+/** Shared dimensions plus optional, fully resolved anatomical sides. Only
+ * the split of the pair belongs to both sides. A card without sided cues
+ * keeps the same compact representation as earlier profiles. */
+type Paired<T> = T & { asymmetry: number; left?: T; right?: T };
+
+export function sideOf<T>(pair: Paired<T>, side: 1 | -1): T {
+  return (side === 1 ? pair.left : pair.right) ?? pair;
+}
+
+/** A measured split takes precedence over the small seeded variation.
+ * The editable volume remains the bilateral mean, in millilitres. */
+export function breastVolumeFor(
+  mean: number,
+  pair: FigureIntimate["breasts"],
+  side: 1 | -1,
+): number {
+  const share = pair.measuredLeftShare;
+  return (
+    mean * (share === undefined ? 1 + side * pair.asymmetry : 2 * (side === 1 ? share : 1 - share))
+  );
+}
+
+export interface BreastProfile {
+  /** Distinct anatomical breast silhouette archetype. */
+  shape: BreastShape;
+  /** Upper-pole fullness (0.45 gently sloped to 1.42 full rounded upper pole). */
+  upperFullness: number;
+  /** Lower-pole fullness & bell drop (0.72 taut athletic to 1.48 lush heavy lower pole). */
+  lowerFullness: number;
+  /** Intermammary spacing offset (-0.38 close-set cleavage to +0.55 wide-set sternum gap). */
+  spacing: number;
+  /** Lateral outward angle / splay (-0.2 inward to +0.85 pronounced east-west divergence). */
+  splay: number;
+  /** Forward projection vs chest footprint width (0.72 broad/shallow to 1.42 narrow/projected). */
+  projection: number;
+  /** Dome taper profile (0.65 soft hemispherical round to 1.45 tapered conical). */
+  conicality: number;
+  /** Tissue softness & natural gravity ptosis (0.08 firm/perky to 1.0 soft/relaxed pendulous). */
+  ptosis: number;
+  /** Structural tissue cohesiveness & implant firmness (0.10 very soft natural to 1.0 cohesive silicone dome). */
+  firmness: number;
+  /** Vertical placement along chest wall (-0.35 low-set to +0.35 high-set). */
+  heightOffset: number;
+}
+
+export interface NippleProfile {
+  /** Areola diameter multiplier relative to typical for bust/sex (0.55 petite to 1.75 expansive saucer). */
+  areolaScale: number;
+  /** Papilla projection scale (0.55 low/petite to 1.75 long/prominent). */
+  papillaScale: number;
+  /** Papilla diameter scale (0.65 slender/button to 1.55 broad/bulbous). */
+  papillaWidth: number;
+  shape: NippleShape;
+  /** Melanin shift relative to phenotype baseline (-1 pale/pink to +1 deep dark brown). */
+  pigmentShift: number;
+  /** Vascular rose warmth shift (-0.5 brown/earthy to +1 rosy/pink/berry). */
+  roseShift: number;
+  /** Prominence of Montgomery's tubercles (0.10 smooth to 1.0 abundant/raised). */
+  montgomery: number;
+  /** Subareolar dome cushion puffiness at rest (0.0 flat planar to 1.0 full puffy dome). */
+  puffiness: number;
+  /** Areola edge transition softness (0.10 crisp tidy rim to 1.0 softly feathered mottled halo). */
+  borderSoftness: number;
+  /** Resting smooth-muscle turgor & tissue firmness for physics (0.10 very soft supple to 1.0 firm resilient). */
+  firmness: number;
+  /** Epidermal lobulation, areolar rugae, and micro-pebbling depth (0.15 sleek to 1.0 richly textured). */
+  texture: number;
+  /** Retraction depth grade for inverted/retractile nipples (0.0 everted, 0.4 Grade I, 0.72 Grade II, 0.95 Grade III). */
+  inversion: number;
+}
+
 /** Detailed intimate anatomical variations across skin tones, phenotypes, sizes and shapes. */
 export interface FigureIntimate {
   /** Resolved external pelvic anatomy rig, honoring explicit genital descriptions even when gender is `other`. */
   anatomy: "male" | "female";
-  breasts: {
-    /** Distinct anatomical breast silhouette archetype. */
-    shape: BreastShape;
-    /** Upper-pole fullness (0.45 gently sloped to 1.42 full rounded upper pole). */
-    upperFullness: number;
-    /** Lower-pole fullness & bell drop (0.72 taut athletic to 1.48 lush heavy lower pole). */
-    lowerFullness: number;
-    /** Intermammary spacing offset (-0.38 close-set cleavage to +0.55 wide-set sternum gap). */
-    spacing: number;
-    /** Lateral outward angle / splay (-0.2 inward to +0.85 pronounced east-west divergence). */
-    splay: number;
-    /** Forward projection vs chest footprint width (0.72 broad/shallow to 1.42 narrow/projected). */
-    projection: number;
-    /** Dome taper profile (0.65 soft hemispherical round to 1.45 tapered conical). */
-    conicality: number;
-    /** Tissue softness & natural gravity ptosis (0.08 firm/perky to 1.0 soft/relaxed pendulous). */
-    ptosis: number;
-    /** Structural tissue cohesiveness & implant firmness (0.10 very soft natural to 1.0 cohesive silicone dome). */
-    firmness: number;
-    /** Bilateral size & height asymmetry (-0.24 anatomical right fuller to +0.24 anatomical left fuller). */
-    asymmetry: number;
-    /** Vertical placement along chest wall (-0.35 low-set to +0.35 high-set). */
-    heightOffset: number;
-  };
+  breasts: Paired<BreastProfile> & { measuredLeftShare?: number };
   butt: {
     /** Distinct anatomical gluteal silhouette archetype. */
     shape: ButtShape;
@@ -227,33 +275,7 @@ export interface FigureIntimate {
     /** Sacral dimples (Venus fossettes) prominence (0.10 subtle to 1.0 pronounced). */
     dimples: number;
   };
-  nipples: {
-    /** Areola diameter multiplier relative to typical for bust/sex (0.55 petite to 1.75 expansive saucer). */
-    areolaScale: number;
-    /** Papilla projection scale (0.55 low/petite to 1.75 long/prominent). */
-    papillaScale: number;
-    /** Papilla diameter scale (0.65 slender/button to 1.55 broad/bulbous). */
-    papillaWidth: number;
-    shape: NippleShape;
-    /** Melanin shift relative to phenotype baseline (-1 pale/pink to +1 deep dark brown). */
-    pigmentShift: number;
-    /** Vascular rose warmth shift (-0.5 brown/earthy to +1 rosy/pink/berry). */
-    roseShift: number;
-    /** Prominence of Montgomery's tubercles (0.10 smooth to 1.0 abundant/raised). */
-    montgomery: number;
-    /** Subareolar dome cushion puffiness at rest (0.0 flat planar to 1.0 full puffy dome). */
-    puffiness: number;
-    /** Areola edge transition softness (0.10 crisp tidy rim to 1.0 softly feathered mottled halo). */
-    borderSoftness: number;
-    /** Resting smooth-muscle turgor & tissue firmness for physics (0.10 very soft supple to 1.0 firm resilient). */
-    firmness: number;
-    /** Natural bilateral size/shape asymmetry (-0.35 anatomical right fuller to +0.35 anatomical left fuller). */
-    asymmetry: number;
-    /** Epidermal lobulation, areolar rugae, and micro-pebbling depth (0.15 sleek to 1.0 richly textured). */
-    texture: number;
-    /** Retraction depth grade for inverted/retractile nipples (0.0 everted, 0.4 Grade I, 0.72 Grade II, 0.95 Grade III). */
-    inversion: number;
-  };
+  nipples: Paired<NippleProfile>;
   penis: {
     /** Flaccid shaft length in centimetres (6.0 to 13.5). */
     flaccidLength: number;

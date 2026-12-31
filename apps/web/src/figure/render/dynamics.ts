@@ -766,7 +766,7 @@ export class GpuDynamics {
     hasPelvicTissue: boolean,
     drive: FacialDrive,
     closure: Float32Array,
-    areolaLift: N,
+    areolaRelief: readonly [N, N],
     nippleMuscleLifts: readonly [number, number] = [0, 0],
   ) {
     this.rig = rig;
@@ -862,7 +862,7 @@ export class GpuDynamics {
       }
     }
 
-    // Each side carries its own sparse L2/L4/L5 attachment, the inverse of the
+    // Each side carries its own sparse surface attachment, the inverse of the
     // standing frame, and standing gravity projection for delta-gravity cantilever physics.
     const nippleStencil = new Float32Array(
       nippleAnchors[0].stencil.length + nippleAnchors[1].stencil.length,
@@ -3484,6 +3484,8 @@ export class GpuDynamics {
     // upper-arm/thigh capsules, opposing breast medial contact plane, and floor.
     const nippleFramePass = Fn(() => {
       const side = instanceIndex;
+      const relief = side.equal(uint(0)).select(areolaRelief[0], areolaRelief[1]).toVar();
+      const areolaLift = relief.y.sub(relief.z).toVar();
       const refBase = side.mul(uint(6));
       const range = nippleRefRO.element(refBase).toVar();
       const extra = nippleRefRO.element(refBase.add(uint(5))).toVar();

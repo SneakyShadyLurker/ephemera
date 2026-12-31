@@ -95,10 +95,8 @@ export interface Look extends Relief {
   stubble: Uniform<number>;
   /** 0 shaved, 0.55 trimmed, 1 natural pubic hair density. */
   pubicDensity: Uniform<number>;
-  /** Melanin shift for nipples/areolae relative to phenotype baseline (-1 pale pink to +1 deep brown). */
-  nipplePigment: Uniform<number>;
-  /** Vascular rose warmth shift for nipples/areolae (-0.5 brown/earthy to +1 rosy/pink). */
-  nippleRose: Uniform<number>;
+  /** Pigment and warmth of the left and right areolar charts. */
+  nippleTone: Uniform<THREE.Vector4>;
   /** Intimate pelvic skin hyperpigmentation shift relative to phenotype baseline (-0.6 to +0.9). */
   pelvisPigment: Uniform<number>;
   /** Left and right atlas rotations, also used by the attached meshes. */
@@ -718,9 +716,9 @@ function vulvaPanels(map: THREE.Texture, point: N, across: N, down: N) {
 }
 
 /** Gain for the normal map at both sides of the collar. */
-function areolaGain(look: Look): N {
+function areolaGain(look: Look, texture: N): N {
   return float(0.72)
-    .add(look.nippleProps.y.mul(0.52))
+    .add(texture.mul(0.52))
     .add(look.cold.mul(0.52))
     .add(look.arousal.mul(0.24))
     .mul(1.16);
@@ -855,6 +853,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
 
     const region = areolaPatch(look, r, trunk);
     const isLeftBreast = region.left;
+    const nippleTone = isLeftBreast.select(look.nippleTone.xy, look.nippleTone.zw);
+    const nippleProps = isLeftBreast.select(look.nippleLeft, look.nippleRight);
     const inframammary = float(0).toVar();
     If(
       bareMask
@@ -1150,7 +1150,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const arCav = float(0).toVar();
       const areolaBump = vec3(0).toVar();
       If(region.inside, () => {
-        const arRx = look.areolaRadius.mul(look.areolaContract).max(0.008).toVar();
+        const arRx = isLeftBreast.select(look.reliefLeft.x, look.reliefRight.x).toVar();
         const arRy = arRx.mul(mix(0.94, 1, look.female)).toVar();
         const plane = areolaPlane(look, isLeftBreast, region.dx, region.dy);
         const spanX = arRx.mul(3.1).toVar();
@@ -1181,8 +1181,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           );
 
           // Border softness shapes the organic melanin perimeter: crisp tidy rim (petite) to feathered halo (saucer).
-          const borderSoft = look.nippleProps.x;
-          const nipTexAmt = look.nippleProps.y;
+          const borderSoft = nippleProps.x;
+          const nipTexAmt = nippleProps.y;
           const edgeHalf = mix(float(0.09), float(0.44), borderSoft);
           const edgeMask = smoothstep(
             float(0.5).sub(edgeHalf),
@@ -1208,7 +1208,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             plane.y,
             arRx,
             look.seed,
-            look.montgomery,
+            nippleProps.z,
             look.cold,
             look.arousal,
             isLeftBreast,
@@ -1250,7 +1250,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             .div(radLen)
             .mul(puckerWave)
             .mul(0.16);
-          const gain = insideArBox.mul(areolaGain(look)).toVar();
+          const gain = insideArBox.mul(areolaGain(look, nipTexAmt)).toVar();
           // The puckering and tubercles are physical height gradients.
           // The fine mesh already carries most of the tubercle relief.
           const relief = vec2(puckerU, puckerV)
@@ -1309,7 +1309,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           .add(upperLip.mul(look.lipContrast.mul(0.107).add(0.14)).mul(look.tone.add(0.69))),
       );
       const areolaMelBase = mix(float(0.25), float(1.04), look.tone.pow(0.88))
-        .add(look.nipplePigment.mul(mix(float(0.3), float(0.56), look.tone)))
+        .add(nippleTone.x.mul(mix(float(0.3), float(0.56), look.tone)))
         .max(0.075);
       // Montgomery sebaceous papules match surrounding areola pigment closely (only whisper-light apex softening).
       const areolaMel = areola
@@ -1340,7 +1340,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       // Calibrated vascular perfusion: luminous pink on fair, warm berry/plum engorgement in Aroused,
       // and subtle cool vasoconstriction in Cold so Cold and Aroused are visibly distinct.
       const areolaBloodGain = mix(float(0.5), float(0.22), look.tone)
-        .add(look.nippleRose.mul(mix(float(0.32), float(0.14), look.tone)))
+        .add(nippleTone.y.mul(mix(float(0.32), float(0.14), look.tone)))
         .add(look.arousal.mul(mix(float(0.4), float(0.26), look.tone)))
         .sub(look.cold.mul(mix(float(0.09), float(0.04), look.tone)))
         .max(0.04);
@@ -1920,8 +1920,11 @@ export function attachedSkinMaterial(
       nipPapF = papF;
       const crinkle = anat2.y;
       const erect = anat2.w;
-      const borderSoft = look.nippleProps.x;
-      const nipTexAmt = look.nippleProps.y;
+      const left = r.x.greaterThanEqual(0);
+      const nippleTone = left.select(look.nippleTone.xy, look.nippleTone.zw);
+      const nippleProps = left.select(look.nippleLeft, look.nippleRight);
+      const borderSoft = nippleProps.x;
+      const nipTexAmt = nippleProps.y;
 
       const edgeHalf = mix(float(0.09), float(0.44), borderSoft);
       const edgeMask = smoothstep(float(0.5).sub(edgeHalf), float(0.5).add(edgeHalf), arTint.x);
@@ -1931,7 +1934,7 @@ export function attachedSkinMaterial(
       const melMask = mix(arMask, max(arMask, float(0.98)), papF).toVar();
 
       const areolaMelBase = mix(float(0.25), float(1.04), look.tone.pow(0.88))
-        .add(look.nipplePigment.mul(mix(float(0.3), float(0.56), look.tone)))
+        .add(nippleTone.x.mul(mix(float(0.3), float(0.56), look.tone)))
         .max(0.075);
       // Subtle organic papilla crown pigmentation depth (0 at papF = 0 -> zero root step).
       const papExtra = papF.mul(mix(float(0.07), float(0.24), look.tone));
@@ -1944,7 +1947,7 @@ export function attachedSkinMaterial(
 
       // Exact match to skinMaterial's areolaBloodGain at papF = 0, rising smoothly with vascular papilla engorgement.
       const areolaBloodGain = mix(float(0.5), float(0.22), look.tone)
-        .add(look.nippleRose.mul(mix(float(0.32), float(0.14), look.tone)))
+        .add(nippleTone.y.mul(mix(float(0.32), float(0.14), look.tone)))
         .add(look.arousal.mul(mix(float(0.4), float(0.26), look.tone)))
         .sub(look.cold.mul(mix(float(0.09), float(0.04), look.tone)))
         .max(0.04);
@@ -1989,7 +1992,7 @@ export function attachedSkinMaterial(
           .add(vec3(0, 1e-6, 0)),
       );
       const papIntensity = mix(
-        areolaGain(look),
+        areolaGain(look, nipTexAmt),
         float(0.86).add(nipTexAmt.mul(0.48)).add(crinkle.mul(0.48)),
         papF,
       );

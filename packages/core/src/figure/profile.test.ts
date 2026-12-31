@@ -23,7 +23,7 @@ import {
   sha256Hex,
 } from "./profile.ts";
 import { figureExtractInstructionsBeforeLargeVolumes } from "./prompt.ts";
-import { FIGURE_PROFILE_VERSION } from "./spec.ts";
+import { breastVolumeFor, FIGURE_PROFILE_VERSION } from "./spec.ts";
 
 const entryOf = (
   id: number,
@@ -207,11 +207,58 @@ describe("one person's figure", () => {
     expect(tape({ breast: 350, proportions: { bustGirth: 96 } })).toBe(96);
   });
 
+  it("keeps separate chest profiles through storage and a later pair edit", () => {
+    const appearance =
+      "Pale pink nipples. Her left breast is round, firm, with a puffy nipple. " +
+      "Her right breast is conical and has an inverted nipple. The left breast measures 540 mL and the right breast 380 mL.";
+    const input = {
+      entry,
+      appearance,
+      extracted: {
+        name: entry.anchor.name,
+        statedBreastMl: 540,
+        intimate: {
+          breasts: { shape: "full" as const },
+          nipples: { shape: "inverted" as const, areolaScale: 1.55, puffiness: 0.1 },
+        },
+      },
+    };
+    const prior = figureSubjectProfileSchema.parse(resolveFigureSubject(input));
+    expect(prior.spec.intimate).toMatchObject({
+      breasts: { left: { shape: "round" }, right: { shape: "conical" } },
+      nipples: {
+        left: { shape: "puffy", areolaScale: 1.55, pigmentShift: -0.68 },
+        right: { shape: "inverted", areolaScale: 1.55, pigmentShift: -0.68 },
+      },
+    });
+    expect(prior.spec.intimate.nipples.left?.puffiness).toBeGreaterThan(0.8);
+    const edited = resolveFigureSubject({
+      ...input,
+      prior,
+      overrides: { intimate: { breastShape: "perky" } },
+    });
+    expect(edited.spec.intimate.breasts).toMatchObject({ shape: "perky" });
+    expect(edited.spec.intimate.breasts.right).toBeUndefined();
+    expect(edited.spec.intimate.nipples).toEqual(prior.spec.intimate.nipples);
+    expect(edited.spec.breast).toBe(460);
+    expect(breastVolumeFor(edited.spec.breast, edited.spec.intimate.breasts, 1)).toBeCloseTo(540);
+    expect(breastVolumeFor(edited.spec.breast, edited.spec.intimate.breasts, -1)).toBeCloseTo(380);
+  });
+
   it("changes a shape without losing the sizes that were read", () => {
     const extracted = {
       name: "Elin Varga",
       intimate: { nipples: { shape: "inverted" as const, inversion: 0.9, areolaScale: 1.5 } },
     };
+    const mixed = resolveFigureSubject({
+      entry,
+      appearance: "Left nipple inverted, right areola wide.",
+      extracted,
+    });
+    expect(mixed.spec.intimate.nipples).toMatchObject({
+      left: { shape: "inverted", inversion: 0.9 },
+      right: { shape: "saucer", inversion: 0 },
+    });
     const { nipples } = resolveFigureSubject({
       entry,
       extracted,

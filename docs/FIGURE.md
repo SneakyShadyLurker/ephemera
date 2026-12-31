@@ -199,11 +199,14 @@ abdominal adjustment that prevents growth.
   A stated final size takes priority over an added volume. With no
   measurements, a size description gives an estimated result. Without
   either, the estimate uses [a survey median of 300 mL per
-  side](https://pubmed.ncbi.nlm.nih.gov/26116968/). A recorded removal
-  restores the saved figure. If the card already described the implants,
-  the reader subtracts their volume and estimates the unaugmented shape
-  from the same seed. A chest measurement on a male frame adjusts the
-  torso alone. Explicit changes to weight, waist and hips also apply.
+  side](https://pubmed.ncbi.nlm.nih.gov/26116968/). A procedure on one
+  side changes only that breast. The viewer tracks each dose separately
+  so a replacement applies only the difference and a repeated description
+  adds nothing. A recorded removal restores the saved figure. If the
+  card already described the implants, the reader subtracts their volume
+  and estimates the unaugmented shape from the same seed. A chest
+  measurement on a male frame adjusts the torso alone. Explicit changes
+  to weight, waist and hips also apply.
 
 ### Card measurements
 
@@ -244,8 +247,11 @@ abdominal adjustment that prevents growth.
   `6 L each`. A stated final volume takes priority over a cup. The cast
   keeps an implant amount separately, so a stated cup or bust girth
   already accounts for it. Without a final size, the fitted volume
-  combines the implant and a frame-based tissue estimate. The reader
-  skips amounts given as milk output or a rate. For each field
+  combines the implant and a frame-based tissue estimate. An implant
+  on a named side adds volume and support to that breast alone. A
+  350 mL left implant increases the editable mean by 175 mL when the
+  card gives no final size. The reader skips amounts given as milk
+  output or a rate. For each field
   the original card's extraction takes priority over the cast summary.
   When upgrading an older reading at the former 1,600 mL or 165 cm limit,
   the reader recovers a larger measurement if the sheet still states it.
@@ -287,6 +293,18 @@ abdominal adjustment that prevents growth.
   papilla scale, papilla width, puffiness, border softness, firmness, asymmetry,
   surface texture, inversion grade, Montgomery tubercle prominence, and tone
   (`intimate.ts`).
+  The field and appearance prose share a vocabulary. For example, “huge
+  torpedo-shaped boobies with tiny nipples” gives a large volume, a conical
+  contour and the petite nipple profile. “Pert” and “youthful” describe
+  lift. “Hanging”, “pendulous” and “ptotic” describe descent. Neither
+  determines age or volume. Mild droop retains more upper fullness.
+- A named side can have its own contour, areola and papilla. Shared
+  traits carry over where the side is silent. For example, “flat nipples,
+  left areola wide” changes the width on the left and keeps both papillae
+  flat. With “left breast 540 mL, right breast 380 mL” the editable
+  mean is 460 mL. The measured ratio takes precedence over seeded variation
+  and survives volume edits. Changing only droop preserves both contours'
+  other parameters. Resetting an edit restores the card reading.
 - `ethnicity` sets the four group shares in the face model and baseline
   skin tone and undertone. A recognised background can also select one
   or more of 50 [starting references for the face](FACIAL-REFERENCES.md).
@@ -583,8 +601,15 @@ a single correct silhouette for an individual.
 The front and side views differ in scale and angle. As in this
 [3D shape analysis](https://www.jstage.jst.go.jp/article/jte/52/6/52_6_243/_article/-char/en),
 shape can vary independently of size. For each of the 14
-breast profiles, `body/anatomy.ts` fits upper, lower and transverse curves
-to the ribcage. A thin-plate spline through the perimeter of the whole
+breast profiles, `body/anatomy.ts` fits four curves to each side of the
+ribcage. The upper, lower, inner and outer contours are cubic B-splines
+with ten spans each. They meet at a level peak and flatten to zero slope
+and curvature at the attachment. The fitter blends adjacent curves by
+direction and samples each skin control at its centre and six points
+around it. The sample radius follows the local surface area. This smooths
+the turn under the lower pole before the volume fit.
+
+A thin-plate spline through the perimeter of the whole
 anterior chest reconstructs a continuous rib wall, including the sternum.
 It preserves the broad arc of a measured chest. Each side grows from that
 wall toward its own projection axis. A firm, full upper pole curves back
@@ -602,6 +627,14 @@ As a natural breast grows, the upper curve extends farther up the chest
 and tapers toward the shoulder. The lower curve carries more of the volume.
 The fitter measures displacement on each side after spreading, preserving
 asymmetry as the volume grows.
+
+The [three-view ptosis scale](https://drstevens.nl/files/source/wetenschap/omschrijving/Rainbow%20Scale%20breast%20ptosis.pdf)
+helps distinguish the height of the nipple from the depth of the lower
+contour. The [comparison of implant profiles](https://pubmed.ncbi.nlm.nih.gov/30601325/)
+and [3D measurements of augmentation](https://pubmed.ncbi.nlm.nih.gov/35011890/)
+show substantial overlap in the resulting shapes. A round contour alone
+does not imply an implant. On an augmented figure the upper slope and
+projection can vary while the core retains its support.
 
 The attachment grows more slowly as it fills the available ribcage.
 Outside it, the surface wraps around a rounded pole. Its width, length,
@@ -657,11 +690,13 @@ a plate. A [study of 600 adult breasts](https://pubmed.ncbi.nlm.nih.gov/18626683
 gives a scale check for the diameters. After gravity and contact each side
 locates the attachment on its own settled surface. Spacing and splay guide
 the outward angle. Profile pitch, support and droop guide the vertical angle.
-The attachment follows the level-five skin in `render/areola.ts` and
-`render/nipples.ts`. The local scale sets the
+The attachment follows the locally subdivided skin through level six in
+`render/areola.ts` and `render/nipples.ts`. Each side has its own surface
+frame, curvature, relief and pigment. The local scale sets the
 areola's outline, 16 per-person seeded 3D Montgomery tubercles, smooth-muscle
-puckering, and dome or inversion dimple, and seats the 80×128 papilla mesh on
-the curved surface. In motion, the base stretches and shears with the skin while
+puckering, and dome or inversion dimple. A raised collar blends into the
+skin around the 96×128 papilla mesh. Its outer skirt extends under the
+curved surface. In motion, the base stretches and shears with the skin while
 a viscoelastic cantilever and contact solver (`sim/nipple.ts`, mirrored in
 `render/dynamics.ts`) integrates inertia, firmness- and state-dependent bending
 and axial resistance, subareolar cushion compliance, volume-preserving Poisson
@@ -703,6 +738,11 @@ taut. The lower surface can shorten and rest against the ribs. Measurements
 of [displacement under gravity](https://pubmed.ncbi.nlm.nih.gov/27776740/)
 and [skin strain](https://pubmed.ncbi.nlm.nih.gov/28987871/) guide the scale
 and direction of these changes. They do not predict an individual's shape.
+The [distribution of strain during movement](https://pubmed.ncbi.nlm.nih.gov/32699646/)
+also varies with location and volume. Each side uses its own load and
+firmness. Support varies along its fitted upper and lower curves so that
+the thin attachment stays close to the moving ribs while the thicker,
+softer lower layer can shear and recover with a delay.
 
 The unloaded lower contour turns back towards its own attachment before
 the volume fit. A thicker layer of fat over the ribs makes the turn
@@ -1175,13 +1215,13 @@ differently, which breaks the bands up into glints.
 `Studio` (`render/studio.ts`) renders with three.js on WebGPU. Compute passes
 subdivide each skin mesh twice globally and up to five levels around the
 eyes, nose, lips, breast and gluteal folds, midline and groin. A sixth
-level doubles linear sampling along the sternum, gluteal cleft and anal
-margin. Regional levels three through six are composed once into a single
-sparse operator from level two, and surface positions ping-pong in place
-across displayed poses.
+level doubles sampling along the sternum, gluteal cleft and anal margin
+and around each papilla attachment. The renderer combines levels three
+through six into a single sparse operator from level two and alternates
+between two position buffers across displayed poses.
 At full-body distances where regional triangles are sub-pixel, visibility-buffer
 rendering uses the conforming level-two mesh (about 508k vertices and 1.02M
-triangles). Close-ups switch to the full 1.86M-vertex, 3.71M-triangle mesh
+triangles). Close-ups use about 1.91M vertices and 3.82M triangles
 partitioned into 15 anatomical frustum bands. Each breast has a level-five
 patch across the pole, inner curve and lower fold. The two surfaces form the
 cleft without a carved groove. Local refinement also covers the ear and
@@ -1474,7 +1514,9 @@ pair of synthetic characters in Chromium.
   A few thin cells behind the arm can still invert when the hand reaches
   the hip in Idle. Deep bends can also invert cells near the armpit or
   abdomen. The smoothed skin can overlap in a fold. The mesh has fixed
-  resolution. At scales many times larger than the body, thin cells at
+  resolution in the volume solver. Extra surface samples smooth contours
+  and carry detail without adding independent moving masses.
+  At scales many times larger than the body, thin cells at
   the attachment can collapse. Floor support assumes a firm level plane,
   assumes uniform density for the centre of mass and solves only height and
   a limited pitch. It does not simulate a mattress or passive articulation

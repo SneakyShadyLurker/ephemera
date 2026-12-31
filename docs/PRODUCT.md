@@ -302,10 +302,12 @@ both readings are clear, the page shows text. In a mixed group
 you can view and edit the other figures. Reading measurements or scanning
 faces from the whole card needs a complete cast. The figure appears once its
 measurements and first simulated frame are ready. The panel beside the 3D
-view lists key traits and marks estimates and edits. **Adjust anatomy**
-shows volume in mL per breast. The chest measurement is the circumference
-of the finished figure. If the card specifies an underbust, the panel also
-shows the fitted ribcage measurement.
+view lists key traits and marks estimates and edits. A card can describe
+the [shape and size of each breast](FIGURE.md#card-measurements)
+separately. **Adjust anatomy** shows the average in mL per breast. Changing
+it preserves the ratio between stated left and right volumes. The chest
+measurement is the circumference of the finished figure. If the card
+specifies an underbust, the panel also shows the fitted ribcage measurement.
 
 Two people with the same background still get different faces. Where the
 card leaves a feature open, the generator can blend
@@ -386,8 +388,9 @@ every 30 seconds. You can still turn the figures or change the view.
 **Path tracing** starts on and adds indirect light
 while the figure moves. Switch it off to reduce GPU load.
 
-In **Adjust anatomy**, **Nipple shape** offers ten profiles and **Vulva shape**
-offers eight profiles for figures with a vulva. **Apply** saves the shape.
+In **Adjust anatomy**, **Breast shape** offers fourteen profiles and **Nipple
+shape** offers ten. Each control sets its own shape on both sides. **Vulva
+shape** offers eight profiles for figures with a vulva. **Apply** saves the shape.
 You can also change the [hairstyle and hair condition](FIGURE.md#hair).
 Choose **From card** to restore either hair setting independently.
 

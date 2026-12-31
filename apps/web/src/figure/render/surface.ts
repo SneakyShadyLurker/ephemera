@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { CONTACT_EPSILON, STERNAL_HALF } from "../body/anatomy.ts";
 import type { BodyModel } from "../body/model.ts";
 import type { Work } from "../body/work.ts";
-import { areolaPucker3D, isBreastAreolaL5, montgomeryField } from "./areola.ts";
+import { areolaPucker3D, isBreastAreolaL5, isBreastAreolaL6, montgomeryField } from "./areola.ts";
 import { blank } from "./blank.ts";
 import { expressionHeight, facialHeight, facialLevel } from "./facial.ts";
 import { foldPatch } from "./folds.ts";
@@ -549,7 +549,7 @@ export function* buildMeshTopology(
       // pelvis. The broad cheeks use their existing L4 and L5 rings.
       const sacrum = x < 0.004 && z < -0.05 && y > 0.78 && y < 0.92;
       const verge = x < 0.007 && Math.abs(z - VERGE_Z) < 0.011 && y > 0.752 && y < 0.805;
-      if (sternum || sacrum || verge) mask6[q] = 1;
+      if (sternum || sacrum || verge || isBreastAreolaL6(x, y, z)) mask6[q] = 1;
     }
     const six = yield* subdivideRegion(five.quads, five.count, mask6, five.interiorChild);
     // Collapse regional levels L3..L6 into one L2 -> Final sparse operator so GPU refinement
@@ -1173,9 +1173,10 @@ export function majoraMask(r: N, length: N): N {
 /** The same lower attachment on the displaced skin and in the fold mask.
  * The material height follows the footprint of each fitted side. */
 export function lowerBreastFold(relief: Relief, r: N, nipY: N, height: N): N {
-  const edge = nipY.add(relief.breastSculpt.x.mul(0.012));
+  const fold = r.x.greaterThanEqual(0).select(relief.foldLeft, relief.foldRight).toVar();
+  const edge = nipY.add(fold.x.mul(0.012));
   const below = smoothstep(edge.sub(0.026), edge.sub(0.068), r.y);
-  const roll = mix(0.024, 0.016, relief.breastSculpt.y);
+  const roll = mix(0.024, 0.016, fold.y);
   return smoothstep(0.0025, 0.0085, height)
     .mul(smoothstep(roll, 0.0075, height))
     .mul(below)
@@ -1203,30 +1204,23 @@ export interface Relief {
   /** Map chart displacements to the fitted areola plane on each side. */
   areolaLeft: Uniform<THREE.Vector4>;
   areolaRight: Uniform<THREE.Vector4>;
-  /** Physical radius in metres (before physiological contraction). */
-  areolaRadius: Uniform<number>;
   /** 0 flat chest, 1 full female breast. */
   bust: Uniform<number>;
-  /** Inframammary crease prominence multiplier (0.65 shallow athletic to 1.55 deep bell/relaxed). */
-  breastFold: Uniform<number>;
-  /** Position and sharpness of the lower fold (ptosis, firmness). */
-  breastSculpt: Uniform<THREE.Vector2>;
+  /** Inframammary fold position, support and prominence on the fitted side. */
+  foldLeft: Uniform<THREE.Vector3>;
+  foldRight: Uniform<THREE.Vector3>;
   /** Rotation of the pelvis relative to the fitted pose. */
   hipFrame: Uniform<THREE.Matrix4>;
   /** Lower attachment heights (left, right), curvature and lateral end. */
   gluteFold: Uniform<THREE.Vector4>;
   /** Fold depth, dimples, upper muscle relief and pelvic floor width scale. */
   gluteDetail: Uniform<THREE.Vector4>;
-  /** Prominence of Montgomery's tubercles (0.10 to 1.0). */
-  montgomery: Uniform<number>;
-  /** Nipple-areola surface controls: (borderSoftness, texture, puffiness, firmness). */
-  nippleProps: Uniform<THREE.Vector4>;
-  /** Areola dome centre lift in metres (synced with nipples.ts across phenotypes & states). */
-  areolaDome: Uniform<number>;
-  /** Central inversion dimple depth in metres on relaxed inverted nipples (0 when everted). */
-  nippleInvert: Uniform<number>;
-  /** Physiological contraction multiplier on areola radius (0.84 cold to 1.0 relaxed). */
-  areolaContract: Uniform<number>;
+  /** Contracted radius, dome height, inversion and basal roll, in metres. */
+  reliefLeft: Uniform<THREE.Vector4>;
+  reliefRight: Uniform<THREE.Vector4>;
+  /** Border softness, texture, gland prominence and basal radius. */
+  nippleLeft: Uniform<THREE.Vector4>;
+  nippleRight: Uniform<THREE.Vector4>;
   /** 0 relaxed to 1 cold/taut thermoregulatory state. */
   cold: Uniform<number>;
   /** 0 relaxed to 1 full arousal state. */
@@ -1484,16 +1478,9 @@ export class Surface {
       age,
       topped,
       clothed,
-      areolaRadius,
       bust,
-      breastFold,
       gluteFold,
       gluteDetail,
-      montgomery,
-      nippleProps,
-      areolaDome,
-      nippleInvert,
-      areolaContract,
       cold,
       arousal,
       vulvaOuter,
@@ -1568,9 +1555,17 @@ export class Surface {
       If(patch.inside, () => {
         const uv = areolaPlane(relief, isLeft, patch.dx, patch.dy);
         const nipR2 = sq(uv.x).add(sq(uv.y));
-        const effAreolaR = max(areolaRadius.mul(areolaContract), float(0.008));
+        const shape = isLeft.select(relief.reliefLeft, relief.reliefRight).toVar();
+        const props = isLeft.select(relief.nippleLeft, relief.nippleRight).toVar();
+        const effAreolaR = shape.x;
+        const nippleInvert = shape.z;
         const areolaW2 = max(sq(effAreolaR.mul(0.76)), float(0.00008));
-        const areolaLift = exp(nipR2.div(areolaW2).negate()).mul(areolaDome);
+        const x = nipR2.div(areolaW2).toVar();
+        const q = nipR2.div(sq(props.w)).toVar();
+        const collar = shape.w.mul(q).mul(exp(q.oneMinus()));
+        const margin = smoothstep(0.16, 1.3, nipR2.div(sq(effAreolaR))).oneMinus();
+        const dome = mix(exp(x.negate()).mul(x.mul(0.36).add(1)), margin, 0.3);
+        const areolaLift = dome.mul(shape.y).add(collar);
         const invertIndent = exp(nipR2.div(sq(float(0.0052))).negate()).mul(nippleInvert);
         // Subtle raised peri-umbilical rolled lip around a recessed inverted nipple pit (synced 1:1 with nipples.ts).
         const invertLip = nippleInvert.greaterThan(0.0001).select(
@@ -1579,27 +1574,9 @@ export class Surface {
             .mul(0.22),
           float(0),
         );
-        // Deterministic 3D Montgomery's tubercles (1:1 synced with skin.ts) & smooth-muscle Cold/Aroused puckering on L5.
-        const mont = montgomeryField(
-          uv.x,
-          uv.y,
-          effAreolaR,
-          seed,
-          montgomery,
-          cold,
-          arousal,
-          isLeft,
-        );
-        const pucker = areolaPucker3D(
-          uv.x,
-          uv.y,
-          effAreolaR,
-          seed,
-          cold,
-          arousal,
-          nippleProps.y,
-          isLeft,
-        );
+        // Match the 3D tubercles and smooth-muscle puckering to the skin shader.
+        const mont = montgomeryField(uv.x, uv.y, effAreolaR, seed, props.z, cold, arousal, isLeft);
+        const pucker = areolaPucker3D(uv.x, uv.y, effAreolaR, seed, cold, arousal, props.y, isLeft);
         h.addAssign(
           areolaLift
             .add(invertLip)
@@ -1626,7 +1603,8 @@ export class Surface {
 
             If(t.z.greaterThan(0.0025), () => {
               const imfCrease = lowerBreastFold(relief, r, patch.center.y, t.z).mul(frontChest);
-              h.subAssign(imfCrease.mul(0.0012).mul(bust).mul(breastFold).mul(bare));
+              const depth = isLeft.select(relief.foldLeft.z, relief.foldRight.z);
+              h.subAssign(imfCrease.mul(0.0012).mul(bust).mul(depth).mul(bare));
             });
           },
         );
@@ -1801,7 +1779,7 @@ export class Surface {
         const patch = areolaPatch(relief, r, trunk);
         If(patch.inside, () => {
           const uv = areolaPlane(relief, patch.left, patch.dx, patch.dy);
-          const radius = max(relief.areolaRadius.mul(relief.areolaContract), float(0.008));
+          const radius = patch.left.select(relief.reliefLeft.x, relief.reliefRight.x);
           const weight = smoothstep(1.45 ** 2, 0.82 ** 2, dot(uv, uv).div(sq(radius)));
           const index = patch.left.select(
             uint(this.model.skinCount + 1),

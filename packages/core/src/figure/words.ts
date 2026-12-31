@@ -384,13 +384,13 @@ const BUST_WORDS: Words<number> = [
     /\b(?:absurdly|impossibly|fantastically|unrealistically) (?:over[- ]?sized|huge|large|big)\b/i,
     7500,
   ],
-  [/\b(?:gigantic|colossal|gargantuan|giant|humongous|monstrous)\b/i, 4000],
+  [/\b(?:gigantic|colossal|gargantuan|giant|humongous|ginormous|monstrous)\b/i, 4000],
   [/\b(?:enormous|immense|massive|oversized|over-sized|extremely large)\b/i, 2400],
-  [/\b(?:huge|very busty|extra[- ]large)\b/i, 1500],
-  [/\b(?:very large|very big|buxom|busty)\b/i, 950],
+  [/\b(?:huge|very busty|extra[- ]large|jumbo|whopping|extremely busty)\b/i, 1500],
+  [/\b(?:very large|very big|buxom|busty|well[- ]endowed|full[- ]busted)\b/i, 950],
   [/\b(?:large|big)\b/i, 640],
-  [/\b(?:flat|tiny)\b/i, 110],
-  [/\b(?:small|modest|petite|slight)\b/i, 190],
+  [/\b(?:flat|tiny|itty[- ]bitty|teeny[- ]tiny)\b/i, 110],
+  [/\b(?:small|modest|petite|slight|little|dainty|palm[- ]sized?)\b/i, 190],
   [/\b(?:medium|average|moderate)\b/i, 340],
   [/\b(?:heavy|ample|full|generous|voluptuous)\b/i, 640],
 ];
@@ -406,7 +406,39 @@ const OTHER_FEATURE = new RegExp(
   String.raw`\b(?:${LOCAL}\s+){0,3}${LOCAL}[- ](?:frame|build|waist|stomach|belly|tummy|abdomen|abs|hips|top|shirt|dress|bikini)\b`,
   "giu",
 );
-const BUST_NOUN = /\b(?:breasts?|bust|chest|boobs?|tits?|titties|bosom|mounds?)\b/i;
+export const IMPLANT_KIND =
+  "(?:breast|silicone|saline|round|teardrop|anatomic(?:al)?|(?:high|low|moderate)[- ]profile)";
+
+/** Keep noun boundaries identical when assigning size, shape and local
+ * nipple modifiers. Ambiguous metaphors stay in the dedicated field. */
+export const BUST_NOUN_SRC =
+  "(?:breasts?|bust|chest|bosom|boobs?|boobies|booby|boobas?|tits?|titties|titty|tiddies|tiddy|ta[- ]?tas|knockers|bubbies|fun[- ]?bags|bazongas|gazongas|honkers|milkers)";
+const BUST_NOUN = new RegExp(`\\b(?:${BUST_NOUN_SRC}|mounds?)\\b`, "i");
+const A_LITTLE = new RegExp(`\\ba\\s+little(?=\\s+(?!${BUST_NOUN_SRC}\\b)[a-z])`, "gi");
+
+/** "A little heavy" qualifies the adjective. "Little breasts" states a size. */
+export function breastDegrees(text: string): string {
+  return text
+    .replace(A_LITTLE, "slightly")
+    .replace(
+      /\b(?:(?:very\s+)?little|slight)(?=\s+(?:sag(?:ging)?|droop(?:ing)?|ptosis|lift|slope|firmness)\b)/gi,
+      "slightly",
+    );
+}
+
+/** A singular feature can belong to the breast just named, even after
+ * comma-separated modifiers or a measurement. A sentence ends that link. */
+export function attachedNipple(bridge: string, noun: string): boolean {
+  return (
+    /^(?:nipple|nip|areola|(?:montgomery(?:['’]s)?|areolar)\s+(?:glands?|tubercles?|bumps?))$/i.test(
+      noun,
+    ) &&
+    !/[;!?\r\n]|\.(?!\d)/.test(bridge) &&
+    /\b(?:with|has|having|bearing|features?|featuring|shows?|showing|tipped|topped|capped|and)\b/i.test(
+      bridge,
+    )
+  );
+}
 
 /** Comparisons outrank the adjectives inside them. A short size field can
  * omit the noun altogether. "Heavy" alone carries less information than
@@ -414,7 +446,7 @@ const BUST_NOUN = /\b(?:breasts?|bust|chest|boobs?|tits?|titties|bosom|mounds?)\
 export function bustInWords(text: string): number | undefined {
   const comparison = firstOf(text, BUST_COMPARISONS);
   if (comparison !== undefined) return comparison;
-  const local = text.replace(OTHER_FEATURE, " ");
+  const local = breastDegrees(text).replace(OTHER_FEATURE, " ");
   const noun = BUST_NOUN.exec(local);
   const attached = noun && firstOf(local.slice(0, noun.index).trim(), BUST_WORDS);
   const size = attached ?? firstOf(local, BUST_WORDS);

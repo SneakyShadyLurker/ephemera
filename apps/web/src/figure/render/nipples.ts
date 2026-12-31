@@ -1,10 +1,10 @@
-import type { FigureSpec, FigureState } from "@ephemera/core";
+import { type FigureSpec, type FigureState, sideOf } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { random } from "../body/face.ts";
 import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
 import { PAPILLA, section } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
-import { isBreastAreolaL5 } from "./areola.ts";
+import { isBreastAreolaL5, isBreastAreolaL6 } from "./areola.ts";
 import { around, aroundTris, type Level, subdivide, triangles } from "./subdivide.ts";
 
 /*
@@ -786,6 +786,16 @@ export function* anchorOnSurfaceWork(
       finalSkin = applyLevel(l5, subSkin4);
       finalMuscle = subMuscle4 ? applyLevel1(l5, subMuscle4) : null;
       checkQuads = l4s1.size * 4;
+      if (isBreastAreolaL6(bestL4X, bestL4Y, bestL4Z)) {
+        const l6 = yield* subdivide(finalQuads, finalCount);
+        levels.push({ level: l6 });
+        finalQuads = l6.quads;
+        finalCount = l6.count;
+        finalTpl = applyLevel(l6, finalTpl);
+        finalSkin = applyLevel(l6, finalSkin);
+        finalMuscle = finalMuscle ? applyLevel1(l6, finalMuscle) : null;
+        checkQuads *= 4;
+      }
     }
   }
 
@@ -898,7 +908,7 @@ export function* anchorOnSurfaceWork(
 /** Physical transverse and vertical scales, shared with the attachment skirt. */
 function areolaAxes(spec: FigureSpec, side: 1 | -1) {
   const { breasts, nipples } = spec.intimate;
-  const profile = PAPILLA[nipples.shape];
+  const profile = PAPILLA[sideOf(nipples, side).shape];
   const asym = breasts.asymmetry * 0.22 + nipples.asymmetry * 0.14;
   return {
     breadth: mix(profile.scale * (1 + side * asym), 1, spec.male),
@@ -947,8 +957,9 @@ export function nippleStateMetrics(
   spec: FigureSpec,
   bust: number,
   state: FigureState,
+  side: 1 | -1,
 ): NippleStateMetrics {
-  const { shape, papillaScale, puffiness, inversion } = spec.intimate.nipples;
+  const { shape, papillaScale, puffiness, inversion } = sideOf(spec.intimate.nipples, side);
   const cold = state === "cold" ? 1 : 0;
   const arousal = state === "aroused" ? 1 : state === "semi" ? 0.45 : 0;
   const erect = state === "cold" ? 0.92 : state === "aroused" ? 1 : state === "semi" ? 0.48 : 0;
@@ -1010,7 +1021,9 @@ interface NippleSideDimensions {
   breadth: number;
   aspect: number;
   rot: number;
-  asym: number;
+  /** Basal roll in the contracted areolar chart, in metres. */
+  collarRadius: number;
+  collarLift: number;
 }
 
 /** Single owner of per-side seeded papilla height, capped radius, and state metrics. */
@@ -1021,15 +1034,15 @@ export function nippleSideDimensions(
   state: FigureState,
   side: 1 | -1,
 ): NippleSideDimensions {
-  const metrics = nippleStateMetrics(spec, bust, state);
+  const metrics = nippleStateMetrics(spec, bust, state, side);
   const {
     shape: nipShape,
     papillaScale,
     papillaWidth,
     areolaScale,
-    asymmetry: nipAsym,
     inversion: nipInversion,
-  } = spec.intimate.nipples;
+  } = sideOf(spec.intimate.nipples, side);
+  const nipAsym = spec.intimate.nipples.asymmetry;
   const { erect, cold, arousal, areolaContract, evertFrac, isInvertedRest } = metrics;
   const profile = PAPILLA[nipShape];
   const effInv =
@@ -1084,7 +1097,13 @@ export function nippleSideDimensions(
   const radius = Math.min(stateR * sideScale, 0.68 * breadth * effAreolaR);
   const height = Math.max(0.0003, baseHeight * sideScale);
 
-  return { metrics, height, radius, effAreolaR, breadth, aspect, rot, asym };
+  // A soft collarette carries the base of the papilla into the dome.
+  // Its annular profile vanishes at the centre, preserving the attachment
+  // height used by the contact and inertia solve, including inversion.
+  const collarRadius = (1.14 * radius) / breadth;
+  const collarLift =
+    Math.min(0.0007, 0.1 * height) * (1 + 0.48 * profile.collar) * (1 - 0.31 * erect);
+  return { metrics, height, radius, effAreolaR, breadth, aspect, rot, collarRadius, collarLift };
 }
 
 export interface NippleRig {
@@ -1094,7 +1113,7 @@ export interface NippleRig {
 }
 
 export const NIPPLE_SEGS = 128;
-export const NIPPLE_RINGS = 80;
+export const NIPPLE_RINGS = 96;
 const SEGS = NIPPLE_SEGS;
 const RINGS = NIPPLE_RINGS;
 const NIPPLE_COS = Float64Array.from({ length: SEGS }, (_, k) =>
@@ -1107,7 +1126,7 @@ const NIPPLE_PHI = Float64Array.from({ length: SEGS }, (_, k) => (2 * Math.PI * 
 
 /**
  * Builds watertight bilateral high-poly 3D nipple papilla meshes anchored to
- * precomputed 2x Catmull-Clark breast apexes (`buildFigure` runs `anchorOnSurfaceWork`
+ * locally refined Catmull-Clark surfaces (`buildFigure` runs `anchorOnSurfaceWork`
  * within the paced work queue so construction never blocks the main thread).
  */
 export function createNipples(
@@ -1133,18 +1152,13 @@ export function createNipples(
     anchor: SurfaceAnchor;
     tplX: number;
     tplY: number;
-    rot: number;
-    asym: number;
   }[] = sides.map((side) => {
-    const next = random(spec.seed ^ (side > 0 ? 0x2c91a4 : 0x8f17b2));
     const tpl = side > 0 ? leftTpl : rightTpl;
     return {
       side,
       anchor: precomputed[side > 0 ? 0 : 1],
       tplX: tpl[0],
       tplY: tpl[1],
-      rot: next() * Math.PI * 2,
-      asym: 0.96 + 0.08 * next(),
     };
   });
 
@@ -1227,17 +1241,27 @@ export function createNipples(
   };
 
   const update = (state: FigureState): void => {
-    const { shape: nipShape, texture: nipTexture } = spec.intimate.nipples;
     const bust = shape.bust;
-    const profile = PAPILLA[nipShape];
     const cosA = Math.cos(atlasAngle);
     const sinA = Math.sin(atlasAngle);
-    const lobuleStrength = profile.lobule * mix(0.65, 1.35, nipTexture);
-    const bSpec = spec.intimate.breasts;
 
-    anchors.forEach(({ side, anchor, tplX, tplY, rot }, sideIdx) => {
+    anchors.forEach(({ side, anchor, tplX, tplY }, sideIdx) => {
+      const bSpec = sideOf(spec.intimate.breasts, side);
+      const nip = sideOf(spec.intimate.nipples, side);
+      const profile = PAPILLA[nip.shape];
+      const lobuleStrength = profile.lobule * mix(0.65, 1.35, nip.texture);
       const dims = nippleSideDimensions(spec, bust, shape.areolaRadius, state, side);
-      const { metrics, height: hScale, radius: radScale, effAreolaR, breadth, aspect } = dims;
+      const {
+        metrics,
+        height: hScale,
+        radius: radScale,
+        effAreolaR,
+        breadth,
+        aspect,
+        rot,
+        collarRadius,
+        collarLift,
+      } = dims;
       const { erect, cold, arousal, areolaDomeLift, invertDip, isInvertedRest } = metrics;
       const collarPinch = Math.max(0, -profile.collar) * 0.11;
       const collarFlare = Math.max(0, profile.collar) * 0.12 * (1 - 0.45 * erect);
@@ -1322,7 +1346,7 @@ export function createNipples(
         const l5 = Math.exp(-(((rx - 0.29) ** 2 + (ry + 0.07) ** 2) / 0.125));
         const l6 = Math.exp(-(((rx + 0.04) ** 2 + (ry - 0.03) ** 2) / 0.11));
         const mounds = 0.24 * (l1 + l2 + l3 + l4 + l5) + 0.18 * l6;
-        const cobble = (mounds - 0.34) * 0.00016 * lobuleStrength * detail;
+        const cobble = (mounds - 0.34) * 0.00021 * lobuleStrength * detail;
         // One subtle off-center curved lactiferous dimple (no perpendicular crossing lines).
         const c1 =
           Math.exp(-(((ry - 0.06 - 0.18 * rx * rx + 0.11 * rx) / 0.11) ** 2)) *
@@ -1333,12 +1357,18 @@ export function createNipples(
         return { dz: cobble + duct, crev };
       };
 
-      const skirtDepth = isInvertedRest ? 0.00055 : Math.min(0.00095, 0.00032 + 0.12 * hScale);
+      const skirtDepth = isInvertedRest ? 0.00055 : Math.min(0.00074, 0.00027 + 0.08 * hScale);
 
       // Precompute ring radii and a strictly decreasing UV radius sequence so the skirt join
       // matches skin.ts areola-chart UVs 1:1 while neck-pinch/shoulder-flare never reverse UV winding.
       const ringR = new Float64Array(RINGS);
       const uvRingR = new Float64Array(RINGS);
+      // A slight, individually rotated oval through the whole section. Carry
+      // it into the atlas as well so the markings meet at the buried skirt.
+      const oval = new Float64Array(SEGS);
+      for (let k = 0; k < SEGS; k++) {
+        oval[k] = 1 + (0.034 - 0.012 * erect) * Math.cos(2 * NIPPLE_PHI[k]! + rot);
+      }
       for (let r = 0; r < RINGS; r++) {
         const s = r / (RINGS - 1);
         const neck = Math.exp(-(((s - 0.34) / 0.15) ** 2));
@@ -1358,12 +1388,14 @@ export function createNipples(
         const s = r / (RINGS - 1);
         const radius = ringR[r]!;
         const uvR = uvRingR[r]!;
-        // For inverted rest: flush soft lip following L5 invertLip cleanly into the recessed central pit
+        // For inverted rest: flush soft lip following the skin into the recessed central pit
         // with zero sharp boolean intersection ring and tip flush with the dimple floor (0.08 mm).
         const shoulderZ = isInvertedRest
           ? 0.00014 * smooth(0.08, 0.32, s) - 0.00004 * smooth(0.38, 0.94, s)
           : hScale * section(profile.axial, s);
-        const zLocal = shoulderZ - skirtDepth * (1 - smooth(0, 0.19, s));
+        // The buried skirt reaches the skin nearly tangent, before the
+        // rising meridian turns into the shaft. Never expose a cut rim.
+        const zLocal = shoulderZ - skirtDepth * Math.max(0, 1 - s / 0.145) ** 3;
         const papF = smooth(0.08, 0.48, s);
         // Start open = 1.0 at the skirt junction (matching skinMaterial's openness with zero seam step),
         // dipping smoothly inside the basal sulcus only where collar geometry overhangs.
@@ -1401,7 +1433,7 @@ export function createNipples(
               0.014 * Math.cos(phi * 7 + rot * 0.7)) *
               lobuleEnv -
             0.015 * Math.abs(Math.sin(phi * 4 + rot * 0.8 + s * 2.8)) * stalkFissureEnv;
-          const localR = radius * lobule;
+          const localR = radius * oval[k]! * lobule;
 
           const nx = (localR / Math.max(1e-4, radScale)) * cp;
           const ny = (localR / Math.max(1e-4, radScale)) * sp;
@@ -1423,11 +1455,15 @@ export function createNipples(
 
           const offU = localR * cp + tiltOffU;
           const offV = localR * sp + tiltOffV;
-          // Seat the skirt on the exact fitted L5 skin, including its second-order curvature,
+          // Seat the skirt on the fitted skin, including its second-order curvature,
           // contracted dome, inversion dimple, and peri-umbilical rolled lip (matching surface.ts 1:1).
           const metricR2 = (offU ** 2 + (offV / aspect) ** 2) / breadth ** 2;
           const metricR = Math.sqrt(metricR2);
-          const dome = areolaDomeLift * Math.expm1(-metricR2 / domeWidth2);
+          const x = metricR2 / domeWidth2;
+          const margin = 1 - smooth(0.16, 1.3, metricR2 / (effAreolaR * effAreolaR));
+          const dome = areolaDomeLift * (mix((1 + 0.36 * x) * Math.exp(-x), margin, 0.3) - 1);
+          const q = metricR2 / (collarRadius * collarRadius);
+          const collar = collarLift * q * Math.exp(1 - q);
           const dimple = invertDip * Math.expm1(-metricR2 / 0.0052 ** 2);
           const lip =
             invertDip > 0.0001
@@ -1436,7 +1472,7 @@ export function createNipples(
           const bend = 0.5 * (kuu * offU ** 2 + 2 * kuv * offU * offV + kvv * offV ** 2);
           const baseDrop = clamp(bend, -0.4 * localR, 0.85 * localR);
           const follow = isInvertedRest ? 1 : 1 - smooth(0.24, 0.84, s);
-          const offN = zLocal + tipZMod + follow * (dome + lip - dimple - baseDrop);
+          const offN = zLocal + tipZMod + follow * (dome + collar + lip - dimple - baseDrop);
 
           backDepth = Math.max(backDepth, 0.0013 - offN);
 
@@ -1446,8 +1482,8 @@ export function createNipples(
 
           // Exact skin.ts areola chart coordinates with strictly monotone radial UV decrease to apex
           // (same plane, aspect, mirror & atlasAngle as skin.ts, zero winding reversal on wide areolas).
-          const nxSkin = (side * uvR * cp) / (breadth * spanX);
-          const nySkin = (uvR * sp) / (breadth * aspect * spanY);
+          const nxSkin = (side * uvR * oval[k]! * cp) / (breadth * spanX);
+          const nySkin = (uvR * oval[k]! * sp) / (breadth * aspect * spanY);
           const ru = nxSkin * cosA - nySkin * sinA;
           const rv = nxSkin * sinA + nySkin * cosA;
 

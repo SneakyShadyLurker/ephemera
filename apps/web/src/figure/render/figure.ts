@@ -1,4 +1,4 @@
-import { type FigureSpec, type FigureState, faceValues } from "@ephemera/core";
+import { type FigureSpec, type FigureState, faceValues, sideOf } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { growBeard } from "../body/beard.ts";
 import { fitBlink, type Lashes } from "../body/brows.ts";
@@ -41,7 +41,7 @@ import {
   chestMuscleOffset,
   createNipples,
   type NippleRig,
-  nippleStateMetrics,
+  nippleSideDimensions,
   type SurfaceAnchor,
 } from "./nipples.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
@@ -499,17 +499,14 @@ export class Figure {
       vulva: vulvSpec,
     } = spec.intimate;
     const seat = gluteLayout(buttSpec, spec);
-    const augmented = breastSpec.shape === "augmented";
-    const breastFold = Math.min(
-      1.65,
-      Math.max(
-        0.6,
-        0.72 +
-          0.58 * breastSpec.ptosis +
-          0.32 * (breastSpec.lowerFullness - 0.8) +
-          (augmented ? 0.22 : 0),
-      ),
-    );
+    const fold = (side: 1 | -1) => {
+      const { shape, ptosis, firmness, lowerFullness } = sideOf(breastSpec, side);
+      const implant = shape === "augmented";
+      const depth = 0.72 + 0.58 * ptosis + 0.32 * (lowerFullness - 0.8) + (implant ? 0.22 : 0);
+      return uniform(new THREE.Vector3(ptosis, implant ? 1 : firmness, clamp(depth, 0.6, 1.65)));
+    };
+    const leftNip = sideOf(nipSpec, 1);
+    const rightNip = sideOf(nipSpec, -1);
     const earMark = earSite(spec.faceMark, traits.beautyMark);
     const earScar = earSite(spec.faceScar, traits.scar);
     const look: Look = {
@@ -535,12 +532,9 @@ export class Figure {
       nipples: uniform(new THREE.Vector4()),
       areolaLeft: uniform(new THREE.Vector4(1, 0, 0, 1)),
       areolaRight: uniform(new THREE.Vector4(1, 0, 0, 1)),
-      areolaRadius: uniform(0),
       bust: uniform(0),
-      breastFold: uniform(breastFold),
-      breastSculpt: uniform(
-        new THREE.Vector2(breastSpec.ptosis, augmented ? 1 : breastSpec.firmness),
-      ),
+      foldLeft: fold(1),
+      foldRight: fold(-1),
       hipFrame: uniform(this.hipsMount.shown.matrix),
       gluteFold: uniform(new THREE.Vector4(seat.left.fold, seat.right.fold, seat.arc, seat.end)),
       gluteDetail: uniform(
@@ -551,9 +545,10 @@ export class Figure {
           1,
         ),
       ),
-      areolaDome: uniform(0),
-      nippleInvert: uniform(0),
-      areolaContract: uniform(0),
+      reliefLeft: uniform(new THREE.Vector4()),
+      reliefRight: uniform(new THREE.Vector4()),
+      nippleLeft: uniform(new THREE.Vector4()),
+      nippleRight: uniform(new THREE.Vector4()),
       cold: uniform(0),
       arousal: uniform(0),
       vulvaOuter: uniform(
@@ -575,15 +570,12 @@ export class Figure {
       hairline: uniform(new THREE.Vector4()),
       stubble: uniform(spec.beard === "stubble" ? 1 : spec.beard === "none" ? 0.05 : 0.45),
       pubicDensity: uniform(spec.pubic === "none" ? 0 : spec.pubic === "trimmed" ? 0.55 : 1),
-      nipplePigment: uniform(nipSpec.pigmentShift),
-      nippleRose: uniform(nipSpec.roseShift),
-      montgomery: uniform(nipSpec.montgomery),
-      nippleProps: uniform(
+      nippleTone: uniform(
         new THREE.Vector4(
-          nipSpec.borderSoftness,
-          nipSpec.texture,
-          nipSpec.puffiness,
-          nipSpec.firmness,
+          leftNip.pigmentShift,
+          leftNip.roseShift,
+          rightNip.pigmentShift,
+          rightNip.roseShift,
         ),
       ),
       pelvisPigment: uniform(isMalePelvis ? penSpec.pigmentShift : vulvSpec.pigmentShift),
@@ -921,7 +913,6 @@ export class Figure {
     look.nipples.value.set(left[0], left[1], -right[0], right[1]);
     look.areolaLeft.value.set(...areolaMetric(nippleAnchors[0], spec, 1));
     look.areolaRight.value.set(...areolaMetric(nippleAnchors[1], spec, -1));
-    look.areolaRadius.value = shape.areolaRadius * spec.intimate.nipples.areolaScale;
     look.bust.value = shape.bust;
     look.gluteDetail.value.w = clamp(
       Math.sqrt((shape.height / 168) * (shape.hips / 96)),
@@ -992,7 +983,7 @@ export class Figure {
       this.pelvis.tissue !== undefined,
       this.drive,
       closure,
-      this.look.areolaDome.sub(this.look.nippleInvert),
+      [look.reliefLeft, look.reliefRight],
       nippleMuscleLifts,
     );
     this.gpuDynamics.setNipplePhysics(
@@ -1689,12 +1680,23 @@ export class Figure {
 
   /** Sets what the skin shows of a physiological state. */
   private feel(state: FigureState): void {
-    const metrics = nippleStateMetrics(this.spec, this.shape.bust, state);
-    this.look.areolaDome.value = metrics.areolaDomeLift;
-    this.look.nippleInvert.value = metrics.invertDip;
-    this.look.areolaContract.value = metrics.areolaContract;
-    this.look.cold.value = metrics.cold;
-    this.look.arousal.value = metrics.arousal;
+    const { look, spec, shape } = this;
+    for (const side of [1, -1] as const) {
+      const { metrics, effAreolaR, collarRadius, collarLift } = nippleSideDimensions(
+        spec,
+        shape.bust,
+        shape.areolaRadius,
+        state,
+        side,
+      );
+      const nip = sideOf(spec.intimate.nipples, side);
+      const relief = side > 0 ? look.reliefLeft : look.reliefRight;
+      const props = side > 0 ? look.nippleLeft : look.nippleRight;
+      relief.value.set(effAreolaR, metrics.areolaDomeLift, metrics.invertDip, collarLift);
+      props.value.set(nip.borderSoftness, nip.texture, nip.montgomery, collarRadius);
+      look.cold.value = metrics.cold;
+      look.arousal.value = metrics.arousal;
+    }
     this.gpuDynamics?.setNipplePhysics(
       nipplePhysicsParams(this.spec, this.shape.bust, state, 1, this.shape.areolaRadius),
       nipplePhysicsParams(this.spec, this.shape.bust, state, -1, this.shape.areolaRadius),

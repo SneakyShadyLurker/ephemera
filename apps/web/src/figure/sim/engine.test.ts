@@ -210,13 +210,14 @@ describe("a body", () => {
 
   it("hangs lower with volume and age, and leaves the tapes below alone", () => {
     /** How far the free part of the chest settles below its unloaded place, by mass. */
-    const drop = ({ rig }: Shape) => {
+    const drop = ({ rig }: Shape, side?: 1 | -1) => {
       const n = engine.model.cage.nodes.length;
       let mass = 0,
         sum = 0;
       for (let i = 0; i < n; i++) {
         const node = 2 * n + i;
         if (!rig.overhang[i] || !rig.nodeInvMass[node]) continue;
+        if (side && side * engine.model.template[3 * engine.model.cage.nodes[i]!]! <= 0) continue;
         const kg = 1 / rig.nodeInvMass[node]!;
         mass += kg;
         sum += kg * (rig.standingCageX[3 * node + 1]! - rig.settledCage[3 * node + 1]!);
@@ -231,6 +232,18 @@ describe("a body", () => {
     expect(drop(body({ ...spec, age: 80 }))).toBeGreaterThan(drop(young) + 0.002);
     expect(Math.abs(larger.waist - young.waist)).toBeLessThan(1);
     expect(Math.abs(larger.hips - young.hips)).toBeLessThan(1);
+
+    // Same ribs and volume. The supported side should keep a higher
+    // landmark and travel less under its own weight.
+    const pair = specOf({
+      height: "168cm",
+      weight: "60kg",
+      breasts: "460 mL each, left breast augmented, right breast pendulous",
+    });
+    pair.intimate.breasts.asymmetry = 0;
+    const mixed = body(pair);
+    expect(mixed.nippleLeft[1]).toBeGreaterThan(mixed.nippleRight[1] + 0.015);
+    expect(drop(mixed, -1)).toBeGreaterThan(drop(mixed, 1) + 0.002);
   });
 
   it("gives the named shapes their own silhouettes", () => {
