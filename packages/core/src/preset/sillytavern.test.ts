@@ -130,7 +130,7 @@ function stPreset(overrides: Record<string, unknown> = {}) {
   };
 }
 
-const options = { uuid, models: ["kimi-k3", "qwen3.8-max"] };
+const options = { newId: uuid, models: ["kimi-k3", "qwen3.8-max"] };
 
 function imported(overrides: Record<string, unknown> = {}) {
   const result = fromSillyTavern(stPreset(overrides), "Harbourlight", options);
