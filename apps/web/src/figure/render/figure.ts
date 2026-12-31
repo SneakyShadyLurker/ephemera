@@ -28,7 +28,7 @@ import {
   windAt,
 } from "../body/motion.ts";
 import { type SkinSurfaceData, type Strands, skinSurfaceData } from "../body/plant.ts";
-import { type EvaluatedPose, Poser } from "../body/pose.ts";
+import { type EvaluatedPose, type PoseFrame, Poser } from "../body/pose.ts";
 import {
   growMajoraPubic,
   growPubic,
@@ -64,7 +64,9 @@ import {
 } from "./nipples.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { type BoundsBox, rayBoxInterval } from "./orbit.ts";
+import { type Hit, pick } from "./pick.ts";
 import type { RayScene } from "./rays.ts";
+import { type Gesture, Response } from "./response.ts";
 import type { Sieve } from "./sieve.ts";
 import { attachedSkinMaterial, type Look, type Scans, skinMaterial } from "./skin.ts";
 import {
@@ -298,6 +300,7 @@ function stepSpring3(
   zeta: number,
   gain: number,
   maxDisp: number,
+  contact?: THREE.Vector3,
 ): THREE.Vector3 {
   const ax = anchor.x;
   const ay = anchor.y;
@@ -331,6 +334,10 @@ function stepSpring3(
   const k = omega * omega;
   const c = 2 * zeta * omega;
   const damp = Math.exp(-c * dt);
+  // A unit load targets 70% of the available spring travel. Keep the
+  // impulse in world space so the hand still pushes along the viewing ray
+  // when the body is turned. Release leaves the existing velocity intact.
+  if (contact) spring.v.addScaledVector(contact, dt * k * maxDisp * 0.7);
   spring.v.x = (spring.v.x + (-gain * accX - k * spring.p.x) * dt) * damp;
   spring.v.y = (spring.v.y + (-gain * accY - k * spring.p.y) * dt) * damp;
   spring.v.z = (spring.v.z + (-gain * accZ - k * spring.p.z) * dt) * damp;
@@ -464,6 +471,52 @@ export class Figure {
     return this.activeMotion !== undefined;
   }
   private lastMotionTime = -1;
+  private rebase = false;
+  private delay = 0;
+  private response: Response | undefined;
+
+  hit(ray: THREE.Ray): Promise<Hit | null> {
+    if (!this.lastPose || !this.gpuDynamics) return Promise.resolve(null);
+    const local = ray.clone();
+    local.origin.x -= this.group.position.x;
+    const { origin: p, direction: d } = local;
+    const guides = this.hairDynamics?.guides ?? null;
+    const intervals: (readonly [number, number])[] = [];
+    this.clearanceIntervals(ray.origin.x, p.y, p.z, d.x, d.y, d.z, 0.24, intervals);
+    if (!intervals.length) {
+      // Wind or a stroke can take a long lock well outside the body.
+      // Reuse the draw bounds, including the solver's maximum excursion.
+      if (!guides) return Promise.resolve(null);
+      const bounds = this.transformBounds(guides.bounds, this.headMount.shown.matrix);
+      if (!rayBoxInterval(p.x, p.y, p.z, d.x, d.y, d.z, bounds, 0)) return Promise.resolve(null);
+    }
+    const mounted =
+      !this.clothed && rayBoxInterval(p.x, p.y, p.z, d.x, d.y, d.z, this.livePelvisBox, 0)
+        ? {
+            mesh: this.pelvis.shown,
+            matrix: this.pelvisMount.shown.matrix,
+            joint: this.jointIdx.hips!,
+          }
+        : undefined;
+    return pick(
+      (buffer) => this.shared.renderer.getArrayBufferAsync(buffer),
+      this.shared.model,
+      this.lastPose,
+      this.surface.skinControl,
+      guides,
+      local,
+      mounted,
+    );
+  }
+
+  touch(hit: Hit, hand: Gesture, reduced: boolean): void {
+    if (!this.gpuDynamics) return;
+    this.response ??= new Response(this.shared.model, this.spec.weight, reduced);
+    this.response.take(hit, hand);
+    hand.anchor.copy(hit.point);
+    hand.anchor.x += this.group.position.x;
+    this.gpuDynamics.pressure.take(hit);
+  }
 
   private readonly shared: Shared;
   private readonly features: readonly Feature[];
@@ -1336,6 +1389,13 @@ export class Figure {
     );
   }
 
+  liveTrunkPoint(): THREE.Vector3 {
+    const p = new THREE.Vector3();
+    if (this.lastPose) p.fromArray(this.lastPose.worldJoints, 3 * this.jointIdx.spine3!);
+    p.x += this.group.position.x;
+    return p;
+  }
+
   /** Computes relative toe-base transform inside a foot mount's local space: `M_foot_stand * M_foot_live⁻¹ * M_toe_live * M_toe_stand⁻¹`. */
   private computeLocalToeDelta(
     pose: EvaluatedPose,
@@ -1373,39 +1433,61 @@ export class Figure {
     if (body === null || gpuDynamics === null) return;
     const display = phase === "display";
     const clampedDt = Math.min(1 / 30, Math.max(1 / 240, dt));
+    const restarted = this.activeMotion !== playback || time < this.lastMotionTime;
     const discontinuous =
       phase === "rebase" ||
-      this.needsMotionSync(playback) ||
-      time < this.lastMotionTime ||
+      restarted ||
+      this.rebase ||
       Math.abs(time - this.lastMotionTime - clampedDt) > 0.015;
+    this.rebase = false;
     this.activeMotion = playback;
     this.lastMotionTime = time;
 
     const motion = playback === "relaxedIdle" ? "idle" : playback;
     const style = playback === "relaxedIdle" ? "relaxed" : this.idle;
-    const frame = sampleMotion(
+    // A surface or view change resets solver history, not the pose clock.
+    if (restarted) this.delay = 0;
+    if (discontinuous) this.response = undefined;
+    if (this.response && this.lastPose) {
+      this.response.step(this.lastPose, clampedDt);
+      this.hairDynamics?.comb(this.response.combing, this.response.brush);
+      if (this.response.done) this.response = undefined;
+    } else if (discontinuous) this.hairDynamics?.comb(null);
+    // Keep an independent phase per person. Gently rejoin ensemble timing
+    // after release without skipping a single frame of the authored motion.
+    if (this.response) this.delay += clampedDt * this.response.slowing;
+    else if (this.part && this.delay) this.delay -= clampedDt * Math.min(0.16, this.delay);
+    const sampled = sampleMotion(
       motion,
-      time,
+      time - this.delay,
       this.seedPhase,
       body.rig.legLength,
       style,
       this.load,
       playback === "idle" ? this.part : undefined,
       heading,
+      time,
     );
-    const action = faceAt(motion, time, this.seedPhase, frame, style);
+    const frame =
+      this.response && this.lastPose
+        ? this.response.apply(sampled, this.lastPose, heading, clampedDt)
+        : sampled;
+    const action = faceAt(motion, time, this.seedPhase, frame);
     this.drive.expression.value.set(...action.expression);
     this.drive.accents.value.set(...action.accents);
     this.drive.sides.value.set(...action.sides);
     this.irisScale.value.y = this.pupil * action.pupil;
-    const pose = this.poser.evaluate(
-      body.rig.joints,
-      body.rig.standingQuats,
-      { ...frame, blink: action.blink, heading },
-      body.rig.floorY,
-      undefined,
-      body.rig.ground,
-    );
+    const poseOf = (current: PoseFrame) =>
+      this.poser.evaluate(
+        body.rig.joints,
+        body.rig.standingQuats,
+        current,
+        body.rig.floorY,
+        undefined,
+        body.rig.ground,
+      );
+    const current = { ...frame, blink: action.blink, heading };
+    const pose = this.response ? this.response.resolve(current, body.rig, poseOf) : poseOf(current);
 
     // 1. Run GPU DQS + correctives + adaptive XPBD soft tissue + strain + GPU nipple frames (rebasing cleanly on discontinuities).
     if (discontinuous) {
@@ -1413,9 +1495,10 @@ export class Figure {
       this.pelvisSpring.p.set(0, 0, 0);
       this.pelvisSpring.v.set(0, 0, 0);
     }
-    gpuDynamics.step(renderer, pose, clampedDt, discontinuous, display);
+    gpuDynamics.step(renderer, pose, clampedDt, discontinuous, display, this.response?.skinLoad);
     const dHips = this.deltaBone(pose, this.jointIdx.hips!, this.scratchMatHips);
     const tissue = this.pelvis.tissue;
+    const contact = this.response?.mountForce;
     if (tissue) {
       const left = this.deltaBone(pose, this.jointIdx.leftLeg!, this.scratchMatA);
       const right = this.deltaBone(pose, this.jointIdx.rightLeg!, this.scratchMatC);
@@ -1428,6 +1511,7 @@ export class Figure {
         clampedDt,
         discontinuous,
         this.look.cold.value + this.look.arousal.value,
+        contact,
       );
       setMountMatrix(this.pelvisMount, this.scratchMatA.multiplyMatrices(base, tissue.local));
       this.look.vulvaBed?.inverse.value.copy(this.pelvisMount.shown.matrix).invert();
@@ -1485,7 +1569,7 @@ export class Figure {
       // The attachment travels around the turn axis. Integrate its inertia in
       // world space, then resolve the swing along the moving hip's local axes.
       const pivot = this.scratchVecC.copy(this.pelvisPivot).applyMatrix4(dHips);
-      const sway = stepSpring3(this.pelvisSpring, pivot, clampedDt, 16, 0.34, 0.08, 0.018);
+      const sway = stepSpring3(this.pelvisSpring, pivot, clampedDt, 16, 0.34, 0.08, 0.018, contact);
       const roll = clamp(
         sway.dot(this.scratchVecC.setFromMatrixColumn(dHips, 0)) * 11,
         -0.22,
@@ -1508,11 +1592,19 @@ export class Figure {
         );
       this.scratchMatA.multiplyMatrices(dHips, pMat);
       setMountMatrix(this.pelvisMount, this.scratchMatA);
+    } else if (!tissue && (contact || this.pelvisSpring.primed)) {
+      // A stiff mount yields only a few millimetres and has no free swing.
+      const pivot = this.scratchVecC.copy(this.pelvisPivot).applyMatrix4(dHips);
+      const shift = stepSpring3(this.pelvisSpring, pivot, clampedDt, 32, 0.58, 0, 0.005, contact);
+      setMountMatrix(this.pelvisMount, this.scratchMatA.makeTranslation(shift).multiply(dHips));
     } else if (!tissue) {
       setMountMatrix(this.pelvisMount, dHips);
     }
 
-    if (display) this.liveJoints = pose.worldJoints;
+    if (display) {
+      this.response?.track(pose, this.group.position.x);
+      this.liveJoints = pose.worldJoints;
+    }
     this.refreshLiveBounds(pose);
     this.group.updateMatrixWorld(true);
     this.counted.updateMatrixWorld(true);
@@ -1663,7 +1755,7 @@ export class Figure {
         prior?.previous !== part?.previous ||
         prior?.next !== part?.next)
     )
-      this.lastMotionTime = -1;
+      this.rebase = true;
     this.part = part;
     for (const group of [this.group, this.counted]) {
       group.position.x = x;
@@ -1701,13 +1793,13 @@ export class Figure {
 
   /** True when this figure must rebase/sync immediately before drawing at the studio's active motion. */
   needsMotionSync(motion: PlaybackMotion): boolean {
-    return this.activeMotion !== motion || this.lastMotionTime < 0;
+    return this.activeMotion !== motion || this.rebase;
   }
 
   set visible(visible: boolean) {
     this.group.visible = visible;
     this.counted.visible = visible;
-    if (!visible) this.lastMotionTime = -1;
+    if (!visible) this.rebase = true;
   }
 
   /** Switches immediately between bare anatomy and plain training clothes. */
@@ -1739,6 +1831,8 @@ export class Figure {
       this.leftNipple.update(state);
       this.rightNipple.update(state);
       this.pelvis.update(state);
+      // The next ray must use the current shape's bounds.
+      this.pelvis.shown.geometry.boundingSphere = null;
       this.leftNippleSeen.sync(renderer);
       this.rightNippleSeen.sync(renderer);
       this.pelvisSeen.sync(renderer);
@@ -1764,12 +1858,12 @@ export class Figure {
         maxZ: Math.max(lBox.maxZ, rBox.maxZ),
       };
       this.pelvisBox = geometryBounds(this.pelvis.shown.geometry);
-      if (this.motionActive && this.pelvis.tissue) {
+      if (this.motionActive) {
         this.livePelvisBox = this.transformBounds(this.pelvisBox, this.pelvisMount.shown.matrix);
       }
     }
     this.surface.redress(renderer);
-    this.lastMotionTime = -1;
+    this.rebase = true;
   }
 
   /** Sets what the skin shows of a physiological state. */

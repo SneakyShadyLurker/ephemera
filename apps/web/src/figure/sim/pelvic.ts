@@ -204,6 +204,7 @@ export class PelvicTissue {
     dt: number,
     rebase: boolean,
     tone: number,
+    contact?: THREE.Vector3,
   ): void {
     if (rebase) this.reset();
     this.inverse.copy(hips).invert();
@@ -226,9 +227,12 @@ export class PelvicTissue {
       a.z += alpha * ((v.z - vz) * inv - a.z);
       this.inertia.lerp(a, alpha);
     }
-    const ax = this.inertia.x;
-    const ay = this.inertia.y - 9.81;
-    const az = this.inertia.z;
+    // Let the same constrained tissue field absorb the applied force.
+    // A unit press seeks 2.5 mm of travel before tone and side contact.
+    const drive = 0.0025 * this.stiffness;
+    const ax = this.inertia.x + drive * (contact?.x ?? 0);
+    const ay = this.inertia.y - 9.81 + drive * (contact?.y ?? 0);
+    const az = this.inertia.z + drive * (contact?.z ?? 0);
     this.previousDt = dt;
     this.last.copy(p);
     v.set(vx, vy, vz);

@@ -80,6 +80,16 @@ class HairVolume {
 /** A workgroup owns an entire guide. Only its centreline is simulated. The rest
  * curl, crossovers, loose ends and root bindings are shared by all draw passes. */
 export class HairDynamics {
+  readonly guides: import("./pick.ts").Guides | null;
+  private readonly brush = uniform(new THREE.Vector4());
+  private readonly stroke = uniform(new THREE.Vector3());
+
+  comb(lock: THREE.Vector3 | null, delta?: THREE.Vector3) {
+    if (lock && delta) {
+      this.brush.value.set(lock.x, lock.y, lock.z, 1);
+      this.stroke.value.copy(delta);
+    } else this.brush.value.w = 0;
+  }
   readonly passes: THREE.ComputeNode[];
   readonly volume: HairVolume;
   private readonly locks: N;
@@ -139,7 +149,9 @@ export class HairDynamics {
     const rest = data(spines);
     const curl = data(locks);
     this.links = data(bindings);
-    const current = storage(hold(blank(renderer, nodes)), "vec4");
+    const liveGuides = hold(blank(renderer, nodes));
+    this.guides = this.pinned ? null : { rest: spines, current: liveGuides, bounds };
+    const current = storage(liveGuides, "vec4");
     const velocity = storage(hold(blank(renderer, nodes)), "vec4");
     const delta = hold(blank(renderer, nodes));
     const offsets = storage(delta, "vec4").toReadOnly();
@@ -278,6 +290,11 @@ export class HairDynamics {
         .add(tail.oneMinus().pow(3).mul(150))
         .toVar();
       const alpha = smoothstep(0, 0.17, mobility);
+      const brushed = smoothstep(0.012, 0.081, target.xyz.sub(this.brush.xyz).length())
+        .oneMinus()
+        .mul(alpha)
+        .mul(this.brush.w)
+        .toVar();
       // Even hair too short to swing gives way to a neck that bends into it.
       const yields = smoothstep(0, 0.02, mobility);
       if (wind) {
@@ -314,7 +331,20 @@ export class HairDynamics {
         ({ substep }: { substep: N }) => {
           const fraction = float(substep.add(1)).div(float(this.steps)).toVar();
           const anchor = mix(start, goal, fraction).toVar();
-          const free = speed.mul(damping).add(force.add(anchor.sub(pos).mul(stiffness)).mul(h));
+          // Pull the same material points along the moving anchor. Evaluate
+          // the dashpot on the velocity of each substep, including at low FPS.
+          const free = speed
+            .mul(damping)
+            .add(force.add(anchor.sub(pos).mul(stiffness)).mul(h))
+            .toVar();
+          If(brushed.greaterThan(0), () => {
+            const toHand = anchor.add(this.stroke).sub(pos);
+            free.addAssign(
+              limit(toHand.mul(860).sub(speed.mul(31)), float(90))
+                .mul(brushed)
+                .mul(h),
+            );
+          });
           const forecast = pos.add(mix(free, crowd.xyz, drag).mul(h));
           const predicted = anchor
             .add(limit(forecast.sub(anchor), tail.mul(0.32).add(0.018)))

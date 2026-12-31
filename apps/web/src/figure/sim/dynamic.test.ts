@@ -2,8 +2,11 @@ import type { FigureSpec } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
 import { ENSEMBLE_SECONDS } from "../body/ensemble.ts";
+import { solePoint } from "../body/ground.ts";
 import { forwardLoad, IDLE_SECONDS, idleStyle, sampleMotion } from "../body/motion.ts";
-import { type PoseFrame, Poser } from "../body/pose.ts";
+import { type EvaluatedPose, type PoseFrame, Poser } from "../body/pose.ts";
+import { pick } from "../render/pick.ts";
+import { Gesture, Response } from "../render/response.ts";
 import { CURVY, MAN, shippedModel, specOf, wardrobe } from "../testing.ts";
 import { armNormal, resolvePatches } from "./contact.ts";
 import { type ColorBatch, coloredCageOf, DynamicTissueCpu } from "./dynamic.ts";
@@ -447,11 +450,12 @@ describe("moving soft tissue", () => {
     const rest = new THREE.Matrix4();
     const bent = new THREE.Matrix4().makeRotationX(Math.PI / 2);
     const squeezed = [-0.012, 0.012].map((x) => new THREE.Matrix4().makeTranslation(x, 0, 0));
-    for (const [hips, left, right] of [
+    for (const [hips, left, right, contact] of [
       [bent, bent, bent],
       [rest, squeezed[0]!, squeezed[1]!],
+      [rest, rest, rest, new THREE.Vector3(0, 0, -1)],
     ] as const) {
-      for (let i = 0; i < 30; i++) tissue.step(hips, left, right, 1 / 60, i === 0, 0);
+      for (let i = 0; i < 30; i++) tissue.step(hips, left, right, 1 / 60, i === 0, 0, contact);
       expect(tissue.local.equals(rest)).toBe(false);
       expect(tissue.local.determinant()).toBeCloseTo(1, 10);
       expect(origin.clone().applyMatrix4(tissue.local).distanceTo(origin)).toBeLessThan(0.003);
@@ -514,6 +518,186 @@ describe("the clips", () => {
     const hips = 3 * joint("hips");
     const side = (t: number) => Math.sign(poseOf(shape, standing(t)).worldJoints[hips]!);
     expect(side(15)).toBe(-side(45));
+  });
+
+  const at = (pose: EvaluatedPose, name: string) =>
+    new THREE.Vector3().fromArray(pose.worldJoints, 3 * joint(name));
+
+  it("loads the nearer of a moving attachment and the skin behind it", async () => {
+    const shape = body(CURVY);
+    const pose = poseOf(shape, null);
+    const skin = new THREE.StorageBufferAttribute(shape.skin, 4);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.08));
+    const matrix = new THREE.Matrix4()
+      .makeTranslation(0, 0.95, 0.4)
+      .scale(new THREE.Vector3(1, 1, 0.5));
+    const ray = new THREE.Ray(new THREE.Vector3(0, 0.95, 1), new THREE.Vector3(0, 0, -1));
+    const cast = () =>
+      pick(async () => shape.skin.buffer, engine.model, pose, skin, null, ray, {
+        mesh,
+        matrix,
+        joint: joint("hips"),
+      });
+    const hit = await cast();
+    expect(hit?.distance).toBeCloseTo(0.58, 5);
+    expect(hit?.surface).toBeNull();
+    const response = new Response(engine.model, CURVY.weight, false);
+    response.take(hit!, new Gesture(0));
+    response.step(pose, 1 / 60);
+    expect(response.mountForce?.z).toBeLessThan(0);
+    expect(response.skinLoad).toBeUndefined();
+    matrix.setPosition(0, 0.95, -0.4);
+    expect((await cast())?.surface).toBeTruthy();
+  });
+
+  it("keeps breathing through a held group pose without starting the next reach", () => {
+    const shape = body(CURVY);
+    const { rig } = shape;
+    const style = idleStyle(dancer, engine.model, rig);
+    const part = { index: 0, dancer: 0, previous: undefined, next: 0 };
+    const paused = (live: number) =>
+      sampleMotion("idle", 0.1, 0, rig.legLength, style, undefined, part, 0, live);
+    const start = paused(0.1);
+    const during = paused(1.6);
+    expect(during.breath - start.breath).toBeGreaterThan(0.5);
+    const wrist = (frame: PoseFrame) => at(poseOf(shape, frame), "left_hand");
+    expect(wrist(start).distanceTo(wrist(during))).toBeLessThan(0.04);
+  });
+
+  const hold = (frame: PoseFrame, name: string, depth = 0) => {
+    const shape = body(CURVY);
+    const rest = poseOf(shape, frame);
+    const hand = new Gesture(0);
+    const response = new Response(engine.model, CURVY.weight, false);
+    const point = at(rest, name);
+    point.z += depth;
+    const skin = new Poser(engine.model).skinPoints(shape.rig.unposedRestSkin, rest.dualQuats);
+    const vertices = new Float32Array(engine.model.skinCount * 4);
+    for (let i = 0; i < engine.model.skinCount; i++) {
+      vertices[4 * i] = skin[3 * i]!;
+      vertices[4 * i + 1] = skin[3 * i + 1]!;
+      vertices[4 * i + 2] = skin[3 * i + 2]!;
+    }
+    response.take(
+      {
+        joint: joint(name),
+        pose: rest,
+        point,
+        normal: new THREE.Vector3(0, 0, 1),
+        distance: 1,
+        surface: { vertices, face: [] },
+        lock: null,
+      },
+      hand,
+    );
+    let pose = rest;
+    const step = () => {
+      response.step(pose, 1 / 60);
+      pose = response.resolve(
+        response.apply(frame, pose, frame.heading ?? 0, 1 / 60),
+        shape.rig,
+        (current) => poseOf(shape, current),
+      );
+      return pose;
+    };
+    return { hand, rest, step };
+  };
+
+  it("yields to a quick wrist pull, stops at the hip and returns over the same feet", () => {
+    const frame = sampleMotion("standing", 0, 0, body(CURVY).rig.legLength);
+    const pull = (distance: number, ms: number) => {
+      const { hand, rest, step } = hold(frame, "right_hand");
+      const point = at(rest, "right_hand");
+      hand.move(new THREE.Vector3(distance, 0, 0), ms);
+      let pose = rest,
+        closest = Infinity,
+        slip = 0;
+      const advance = (steps: number) => {
+        for (let i = 0; i < steps; i++) {
+          pose = step();
+          closest = Math.min(closest, at(pose, "hips").x - at(pose, "right_hand").x);
+          for (const foot of ["left_foot", "right_foot"])
+            slip = Math.max(slip, at(pose, foot).distanceTo(at(rest, foot)));
+        }
+        return at(pose, "right_hand").distanceTo(point);
+      };
+      const early = advance(3);
+      advance(20);
+      hand.released = true;
+      const residual = advance(48);
+      expect(slip).toBeLessThan(0.0001);
+      expect(residual).toBeLessThan(0.003);
+      return { early, closest };
+    };
+    expect(pull(-0.1, 28).early).toBeGreaterThan(pull(-0.1, 750).early * 1.25);
+    const inward = pull(0.5, 40);
+    expect(inward.closest).toBeGreaterThan(0.18);
+    expect(inward.early).toBeGreaterThan(0.01);
+  });
+
+  it("slides the wrist along the hip without a jump when a fingertip catches", () => {
+    const { rig } = body(CURVY);
+    const load = forwardLoad(engine.model, rig, CURVY.weight);
+    const style = idleStyle(dancer, engine.model, rig, load);
+    const frame = sampleMotion("idle", 4.6, 1.71, rig.legLength, style, load);
+    const { hand, rest, step } = hold({ ...frame, heading: -Math.PI / 2 }, "left_hand", 0.024);
+    let wrist = at(rest, "left_hand");
+    for (let i = 1; i <= 25; i++) {
+      hand.move(new THREE.Vector3(0.22, 0.085, 0).divideScalar(25), i * (1000 / 60));
+      const next = at(step(), "left_hand");
+      expect(next.distanceTo(wrist)).toBeLessThan(0.025);
+      wrist = next;
+    }
+    expect(wrist.distanceTo(at(rest, "left_hand"))).toBeGreaterThan(0.075);
+  });
+
+  it("meets the opposite forearm in a new two-handed reach", () => {
+    const { rig } = body(CURVY);
+    const frame = sampleMotion("standing", 0, 0, rig.legLength);
+    const rotations = new Map(frame.rotations);
+    rotations.set("right_arm", [-1, 0.4, 0.2]);
+    rotations.set("right_elbow", [-0.8, 0, 0]);
+    rotations.set("left_arm", [-1.4, -0.5, -0.2]);
+    rotations.set("left_elbow", [-0.1, 0, 0]);
+    const { hand, step } = hold({ ...frame, rotations }, "right_hand", 0.02);
+    let nearest = Infinity;
+    for (let i = 1; i <= 38; i++) {
+      if (i <= 12) hand.move(new THREE.Vector3(0.05, 0, 0), (i * 1000) / 60);
+      const pose = step();
+      const elbow = at(pose, "left_elbow");
+      const arm = at(pose, "left_hand").sub(elbow);
+      const wrist = at(pose, "right_hand").sub(elbow);
+      const along = Math.min(1, Math.max(0, wrist.dot(arm) / arm.lengthSq()));
+      nearest = Math.min(nearest, wrist.distanceTo(arm.multiplyScalar(along)));
+    }
+    expect(nearest).toBeGreaterThan(rig.radii.arm);
+    expect(nearest).toBeLessThan(0.14);
+  });
+
+  it.each([
+    ["walk", 0.1],
+    ["turn", 1],
+    ["bend", 1.7],
+  ] as const)("plants both soles under a sustained sideways pull during %s", (motion, time) => {
+    const shape = body(CURVY);
+    const frame = sampleMotion(motion, time, 0, shape.rig.legLength);
+    const { hand, step } = hold(frame, "spine_3");
+    hand.move(new THREE.Vector3(0.25, 0.1, 0), 40);
+    for (let i = 0; i < 29; i++) step();
+    const pose = step();
+    for (const foot of ["left_foot", "right_foot"]) {
+      const heights = shape.rig.ground.soles
+        .filter((site) => site.joint === joint(foot))
+        .map(
+          (site) =>
+            solePoint(site, (j, p) =>
+              new THREE.Vector3(...p)
+                .applyMatrix4(new THREE.Matrix4().fromArray(pose.boneMatrices, 16 * j))
+                .toArray(),
+            )[1],
+        );
+      expect(Math.abs(Math.min(...heights)), foot).toBeLessThan(0.0002);
+    }
   });
 
   it("Walk and Bend keep the feet on the floor, and turn as a whole", () => {

@@ -41,6 +41,7 @@ interface StudioOptions {
   /** The view a new row opens in; null leaves it to the pose. */
   defaultView: FigureView | null;
   tracing?: boolean;
+  slow?: boolean;
   bodyState?: FigureState;
   clothed?: boolean;
   clay?: boolean;
@@ -60,6 +61,7 @@ export function useStudio({
   motion,
   defaultView,
   tracing = true,
+  slow = false,
   bodyState = "relaxed",
   clothed = false,
   clay = false,
@@ -128,11 +130,11 @@ export function useStudio({
 
   useEffect(() => {
     if (studio === null) return;
-    studio.setMotion(motion, reducedMotion);
+    studio.setMotion(motion, reducedMotion, slow);
     // Set the preset before show frames the first row. Later motion changes,
     // edits and row switches leave the saved starting view alone.
     if (lastView.current === null && defaultView !== null) studio.look(defaultView, false);
-  }, [studio, motion, reducedMotion, defaultView]);
+  }, [studio, motion, reducedMotion, slow, defaultView]);
 
   useEffect(() => {
     studio?.setTracing(tracing);

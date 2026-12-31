@@ -73,6 +73,7 @@ import { type FacialDrive, facialOffset } from "./facial.ts";
 import { foldDiscs, foldVisibility } from "./folds.ts";
 import { attachmentFrame, type SurfaceAnchor } from "./nipples.ts";
 import { type N, tsl, type Uniform, workgroupUniformLoad } from "./nodes.ts";
+import { type Load, Pressure } from "./pressure.ts";
 
 /*
  * Real-time WebGPU compute pipeline for dynamic bare-body articulation and
@@ -700,6 +701,7 @@ const tslPushCapsule = (p: N, a: N, b: N, radius: N): N => {
  * frame's compute graph in one batched `renderer.compute([...])` call.
  */
 export class GpuDynamics {
+  readonly pressure: Pressure;
   /** Live GPU-computed 4×4 delta matrices + viscoelastic deformation state (`vec4[32]`, 0..7 left, 8..15 right, 16..31 prev). */
   readonly nippleXform: THREE.StorageBufferAttribute;
   private readonly rig: DynamicRigData;
@@ -1391,6 +1393,19 @@ export class GpuDynamics {
     // collapsing 66 per-alpha compute pipelines into 3 reusable passes.
     const currentAlpha = () =>
       min(float(1), posRW.element(nodeCount).y.add(1).mul(frameRO.element(OFF_SUBSTEP).x)).toVar();
+
+    this.pressure = new Pressure(
+      model,
+      rig,
+      posRW,
+      posPrevRO,
+      kinCageRO,
+      kinCagePrevRO,
+      dispBRW,
+      currentAlpha,
+      () => frameRO.element(OFF_TIME),
+      () => frameRO.element(OFF_SUBSTEP).y,
+    );
 
     // 4a. Predict the wall and both mobile layers and record posPrev (8 buffers).
     const predictPass = Fn(() => {
@@ -4053,6 +4068,18 @@ export class GpuDynamics {
     const schedule = (count: number, solve: THREE.ComputeNode[]) => {
       const stepped = [...solve, ...skinPrep];
       this.sequences.set(count, { solve: stepped, display: [...stepped, ...displayOnly] });
+      if (count === 0) return;
+      // Negative keys select the same integration with contact. Leave the
+      // inactive path free of extra dispatches and all collision passes last.
+      const pressed: THREE.ComputeNode[] = [];
+      for (const pass of stepped) {
+        if (pass === slidePass) pressed.push(this.pressure.volume);
+        // Add the fine impression to the smoothed displacement. Composition
+        // then enforces the same insertions and separation planes as at rest.
+        if (pass === composeSkinPass) pressed.push(this.pressure.skin);
+        pressed.push(pass);
+      }
+      this.sequences.set(-count, { solve: pressed, display: [...pressed, ...displayOnly] });
     };
     for (let count = 1; count <= MAX_SUBSTEPS; count++) {
       schedule(count, [
@@ -4205,14 +4232,17 @@ export class GpuDynamics {
     dtFrame: number,
     rebase: boolean,
     display: boolean,
+    load?: Load,
   ): void {
     const count = this.packFrameUniforms(pose, dtFrame, rebase, display);
-    const sequence = this.sequences.get(rebase ? 0 : count)!;
+    this.pressure.apply(rebase ? undefined : load);
+    const sequence = this.sequences.get(rebase ? 0 : load ? -count : count)!;
     void renderer.compute((display ? sequence.display : sequence.solve) as never);
   }
 
   dispose(): void {
     for (const pass of this.allPasses) pass.dispose();
+    this.pressure.dispose();
     for (const attr of this.held) attr.dispose();
   }
 }
