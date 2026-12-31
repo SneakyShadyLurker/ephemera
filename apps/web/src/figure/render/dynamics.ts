@@ -2684,10 +2684,10 @@ export class GpuDynamics {
           If(first, () => {
             const mid = result.x.add(result.y).mul(0.5);
             overlap.assign(result.x.lessThan(result.y));
-            slope.assign(overlap.select(mid, max(result.y, min(result.x, slope))));
+            slope.assign(overlap.select(mid, max(result.y, min(result.x, slope))).clamp(-1, 1));
           }).Else(() => {
             If(overlap.and(result.y.greaterThan(0)), () => {
-              slope.assign(result.x.div(result.y));
+              slope.assign(result.x.div(result.y).clamp(-1, 1));
             });
           });
           workgroupBarrier();

@@ -123,9 +123,19 @@ const BEFORE_SKIN_DETAILS = BEFORE_HIP_BREADTH.replace(
 
 export const figureExtractInstructionsV6 = (): string => BEFORE_SKIN_DETAILS;
 
-const CURRENT_INSTRUCTIONS = BEFORE_SKIN_DETAILS.replace(
+const BEFORE_PUBIC_STYLES = BEFORE_SKIN_DETAILS.replace(
   /^ {2}- "skin": .*$/m,
   '  - "skin": optional { "tone": 0 (very fair porcelain) to 1 (deep ebony), "undertone": -1 (cool/rosy) to +1 (warm/olive/golden), "freckles": 0 to 1, "freckleZones": "auto"|"face"|"shoulders"|"body", "moles": 0 to 1 (body moles/nevi), "sunExposure": 0 to 1 (sheltered..sun-kissed/weathered), "tanLines": "none"|"bikini"|"onePiece"|"shorts"|"farmer", "sheen": -1 (dry/matte) to +1 (dewy/oily/glossy), "grain": -1 (silky smooth) to +1 (textured/coarse/weathered), "vascularity": 0 to 1 (visible veins), "stretchMarks": 0 to 1 (striae on hips/thighs/glutes/belly/breasts), "blemishes": 0 to 1 (body blemishes/follicular stipple), "bodyHair": 0 to 1 (0 smooth/hairless..1 hairy arms/legs/torso), "cellulite": 0 to 1 (thigh/glute dimpling), "scars": 0 to 1 (body scars), "tintHex": "#rrggbb" (non-human skin colour only) }. Omit unstated fields; honor negations (e.g. "no moles/scars/stretch marks/cellulite/body hair" -> 0, "flawless/unblemished" -> blemishes: 0).',
+);
+
+export const figureExtractInstructionsV7 = (): string => BEFORE_PUBIC_STYLES;
+
+const CURRENT_INSTRUCTIONS = BEFORE_PUBIC_STYLES.replace(
+  '"shaved / no pubic hair" -> pubic: "none"',
+  '"shaved" -> pubic: "shaved", "waxed / brazilian wax / lasered" -> pubic: "waxed", "no pubic hair / naturally hairless" -> pubic: "none", "waxed or shaved, growing back / stubbly" -> pubic: "regrowth"',
+).replace(
+  /^ {2}- "pubic": .*$/m,
+  '  - "pubic": "full" (bushy/thick/untamed)|"natural" (untrimmed)|"trimmed" (cropped/neat)|"triangle" (shaped bikini triangle)|"landingStrip" (narrow vertical strip)|"regrowth" (waxed/shaved slowly growing back or light stubble)|"shaved" (freshly razor-shaved)|"waxed" (smooth brazilian wax/waxed/lasered; never from nationality)|"none" (naturally hairless/bare).',
 );
 
 /** Static system instructions for structured figure anatomy extraction. */

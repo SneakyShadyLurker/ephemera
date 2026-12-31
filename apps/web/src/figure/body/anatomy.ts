@@ -139,9 +139,9 @@ export class Anatomy {
         this.belly[v] = smooth(0.88, 0.97, y) * (1 - smooth(1.12, 1.2, y)) * smooth(-0.02, 0.06, z);
       }
       if (z > 0 && !limb && N[3 * v + 2]! > -0.2) {
-        const dx = Math.max(0, x - 0.1) / 0.106;
-        const dy = (y - 1.24) / (y > 1.24 ? 0.155 : 0.12);
-        this.breast[v] = 1 - smooth(0.82, 1, Math.sqrt(dx * dx + dy * dy));
+        const dx = Math.max(0, x - 0.1) / 0.11;
+        const dy = (y - 1.24) / (y > 1.24 ? 0.162 : 0.12);
+        this.breast[v] = 1 - smooth(0.78, 1, Math.sqrt(dx * dx + dy * dy));
       }
     }
     const bQuads: number[] = [];
@@ -498,7 +498,7 @@ function chestSection({ shape, upperFullness, ptosis }: BreastProfile) {
   const section = CHEST[shape];
   const slope =
     shape === "augmented"
-      ? smooth(1.34, 0.91, upperFullness)
+      ? smooth(1.26, 0.88, upperFullness)
       : shape === "relaxed"
         ? smooth(0.94, 0.36, ptosis)
         : 0;
@@ -600,8 +600,8 @@ export function breasts(
     loadScale[side === 1 ? 0 : 1] = stress;
     const mobile = 1 - 1 / (stress * stress);
     const round = dome * smooth(90, 300, sideMl) * (1 - mobile);
-    const radX = rootX * (1 - 0.07 * round);
-    const radY = rootY * (1 - 0.07 * round);
+    const radX = rootX * (1 - 0.035 * round);
+    const radY = rootY * (1 - 0.015 * round);
     // Once the free radius exceeds the template chest width,
     // the draped rim needs to leave the wall more normally or it can
     // sweep right across the next column before clearing the ribs.
@@ -632,11 +632,11 @@ export function breasts(
     );
     const outerReach = radX * (1.025 + 0.1 * splay + 0.06 * Math.max(0, spacing));
     const upperSpan =
-      1.13 + 0.15 * (upperFullness - 1) + mix(0.07 * round, 0.38 * (1.45 - morph.firmness), drape);
+      1.16 + 0.16 * (upperFullness - 1) + mix(0.24 * round, 0.38 * (1.45 - morph.firmness), drape);
     const lowerSpan = 0.953 + 0.19 * (lowerFullness - 1) - 0.06 * drape;
     const apexShiftU = splay * 0.13 * radX;
     const apexShiftY =
-      (profile.offset + 0.074 * round - 0.035 * ptosis - 0.07 * drape * (1 - ptosis)) *
+      (profile.offset + 0.025 * round - 0.035 * ptosis - 0.07 * drape * (1 - ptosis)) *
       radY *
       (1 - 0.55 * suspension);
     // Fit a hemisphere of the requested volume. Turn it in this side's
@@ -742,19 +742,28 @@ export function breasts(
       const returnMedial = smooth(0.24, 0.77, -xNorm) * smooth(0.5, 0.06, spacing);
       let dxOut = dxBase - (side * (0.43 + 0.12 * drape) * returnMedial * dzOut) / stress;
       if (round > 0) {
-        // The equator falls at 70% of the root radius. Past it the
-        // surface curves back under the pole before blending into skin.
-        const sweep = 2.25;
+        // Round the lower, medial and lateral poles cleanly while letting the
+        // superior pole flow tangentially out of the infraclavicular chest wall
+        // without curling backward past 90 degrees into a bolted-on shelf.
+        const upperPole = smooth(-0.18, 0.62, yNorm);
+        const sweep = mix(2.08, 1.38, upperPole);
         const theta = sweep * r;
         const arcScale = (r > 0 ? Math.sin(theta) / r : sweep) * (1 - 0.12 * taper * (1 - r2));
         const east = side * (equator * arcScale * xNorm * width + apexShiftU - medial);
-        const north = tall * arcScale * yNorm * pole ** 0.18 + apexShiftY;
+        // Temper superior upward ballooning above the root so the upper curve
+        // descends smoothly toward the nipple instead of overhanging upward.
+        const northGain = 1 - 0.32 * upperPole * smooth(0.15, 0.85, r);
+        const north = tall * arcScale * yNorm * pole ** 0.18 * northGain + apexShiftY;
         const crown = cap * depthScale * Math.cos(theta) * fullness;
-        const join = round * smooth(1, 0.5, r);
+        // Fade spherical cap dominance smoothly along the upper slope and medial
+        // rim so the gradual chest-wall section curve controls the transition.
+        const upperBlend = 1 - 0.78 * upperPole * smooth(0.24, 0.82, r);
+        const medialBlend = 1 - 0.35 * smooth(0.45, 0.92, -xNorm) * smooth(0.35, 0.85, r);
+        const join = round * smooth(1, 0.45, r) * upperBlend * medialBlend;
         const front = crown * Math.cos(pitch) - north * outY;
         dxOut = mix(dxOut, (east * Math.cos(yaw) + front * Math.sin(yaw) - dx) / cap, join);
         dyOut = mix(dyOut, (north * Math.cos(pitch) + crown * outY - dy) / cap, join);
-        const depth = 0.29 * cap + front * Math.cos(yaw) - east * Math.sin(yaw) - dz;
+        const depth = 0.25 * cap + front * Math.cos(yaw) - east * Math.sin(yaw) - dz;
         const floor = 0.1 * dzOut;
         const curve = depth / cap;
         const capDepth = 0.5 * (curve + floor + Math.hypot(curve - floor, 0.24 * dzOut));
@@ -785,8 +794,9 @@ export function breasts(
         );
       }
       const tether = smooth(sternalHalf, sternalHalf + sternalRamp, Math.abs(T[v3]!));
-      const fascia = axillaryFascia(Math.abs(T[v3]!), T[v3 + 1]!, T[v3 + 2]!);
-      const axillary = smooth(0.025, 0.104, T[v3 + 2]!) * (1 - fascia);
+      const fascia =
+        axillaryFascia(Math.abs(T[v3]!), T[v3 + 1]!, T[v3 + 2]!) * smooth(0.082, 0.044, T[v3 + 2]!);
+      const axillary = smooth(0.018, 0.074, T[v3 + 2]!) * (1 - fascia);
       const mask = tether * anatomy.breast[v]! * axillary;
       const dxOut = direction[v3]!;
       const dyOut = direction[v3 + 1]!;

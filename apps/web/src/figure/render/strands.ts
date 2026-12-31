@@ -118,6 +118,8 @@ export interface HairMeshes extends Seen {
   sieve: Sieve | null;
   /** Conservative local-space bounding box for exact frustum culling of off-screen hair sieves. */
   bounds: THREE.Box3;
+  /** Uploads updated static strand positions in place and refreshes bounds (used on pelvic state switches). */
+  updatePositions?: () => void;
   /** Logical visibility controlled by clothing state (e.g. pubic hair hidden when clothed). */
   enabled: boolean;
   /** Updates logical enabled state and applies visibility cleanly with frustum culling. */
@@ -130,24 +132,45 @@ export interface HairMeshes extends Seen {
   dispose: () => void;
 }
 
-/** Conservative local-space AABB of explicit CPU strands (`at` packed xyz+u). */
-function strandsBounds(at: Float32Array): THREE.Box3 {
+/** Conservative local-space AABB of explicit CPU strands (`at` packed xyz+u), skipping inactive zero-width strands. */
+function strandsBounds(at: Float32Array, own?: Float32Array, points?: number): THREE.Box3 {
   let minX = Infinity;
   let minY = Infinity;
   let minZ = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
   let maxZ = -Infinity;
-  for (let i = 0; i < at.length; i += 4) {
-    const x = at[i]!;
-    const y = at[i + 1]!;
-    const z = at[i + 2]!;
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z;
-    if (z > maxZ) maxZ = z;
+  if (own !== undefined && points !== undefined) {
+    const stride = 4 * points;
+    const count = own.length / 4;
+    for (let s = 0; s < count; s++) {
+      if (own[4 * s + 3]! <= 0) continue;
+      const base = s * stride;
+      for (let p = 0; p < points; p++) {
+        const i = base + 4 * p;
+        const x = at[i]!;
+        const y = at[i + 1]!;
+        const z = at[i + 2]!;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z;
+        if (z > maxZ) maxZ = z;
+      }
+    }
+  } else {
+    for (let i = 0; i < at.length; i += 4) {
+      const x = at[i]!;
+      const y = at[i + 1]!;
+      const z = at[i + 2]!;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z;
+      if (z > maxZ) maxZ = z;
+    }
   }
   if (!Number.isFinite(minX)) return new THREE.Box3();
   const pad = 0.015;
@@ -266,6 +289,7 @@ function buildHairMeshes(
   dispose: () => void,
   displace?: (strand: N) => N,
   scalp?: HairDynamics,
+  subpixelMinKeep = 0,
 ): HairMeshes {
   const at = storage(atAttr, "vec4").toReadOnly();
   const open = storage(sheltering.open, "uint").toReadOnly();
@@ -275,6 +299,7 @@ function buildHairMeshes(
   const each = uniform(points, "uint");
   const widthScale = uniform(1);
   const active = uniform(count, "uint");
+  const softMinKeep = uniform(subpixelMinKeep);
   const read = (strand: N, i: N) => at.element(strand.mul(int(each)).add(i));
   const openAt = (strand: N, i: N) => openness(open.element(strand.mul(int(each)).add(i)));
   const line = (strand: N, i: N) => {
@@ -307,9 +332,22 @@ function buildHairMeshes(
       .mul(scalp ? widthScale : 1)
       .toVar();
     const ratio = wide.div(pixelWidth).toVar();
+    // Coverage-preserving sub-pixel thinning for dense short body/pubic hair: keep every drawn
+    // strand >= 0.96 px wide so curves stay silky and continuous (never stippled into dots),
+    // while deterministically thinning strand density as hair falls below pixel width at full-body view.
+    const keepBody = softMinKeep
+      .greaterThan(0)
+      .select(
+        fract(mine.x.mul(37.17)).lessThan(ratio.div(0.72).clamp(softMinKeep, 1)),
+        float(1).greaterThan(0),
+      );
+    const bodyDrawn = mine.w
+      .greaterThan(0)
+      .and(keepBody)
+      .select(max(wide, pixelWidth.mul(softMinKeep.greaterThan(0).select(0.96, 0.72))), float(0));
     const drawn = scalp
       ? strand.lessThan(active).select(wide.add(pixelWidth), float(0))
-      : max(wide, pixelWidth.mul(0.72));
+      : bodyDrawn;
     const across = normalize(cross(tangent, toEye));
     return {
       corner: here.xyz.add(across.mul(side).mul(drawn).mul(0.5)),
@@ -323,7 +361,7 @@ function buildHairMeshes(
    * at `max(ratio, 1)` pixels wide (`offset < max(width, 1) && lot < width` in `solid`) so
    * hardware early-Z / TBDR HSR runs without fragment `discard()`.
    */
-  const solidCorner = (strand: N, i0: N, end: N, side: N) =>
+  const solidCorner = (scalpStyle: NonNullable<typeof scalp>, strand: N, i0: N, end: N, side: N) =>
     Fn(() => {
       const s = int(strand).toVar();
       const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz.toVar();
@@ -334,16 +372,16 @@ function buildHairMeshes(
         .div(float(each.sub(1)))
         .toVar();
       const threshAt = (along: N) =>
-        baseThresh.add(max(smoothstep(scalp!.rootFade, 0, along).mul(0.26), clipped));
+        baseThresh.add(max(smoothstep(scalpStyle.rootFade, 0, along).mul(0.26), clipped));
       const sampleEnd = (idx: N) => {
         const { here, tangent } = line(s, idx);
         const toEye = eye.sub(here.xyz).toVar();
         const pixelWidth = toEye.length().mul(pixel).toVar();
         const u = float(idx).mul(invSegs);
-        const taper = smoothstep(1, scalp!.taperAt, u).mul(0.58).add(0.42);
+        const taper = smoothstep(1, scalpStyle.taperAt, u).mul(0.58).add(0.42);
         const wide = mine.w
           .mul(taper)
-          .mul(mix(0.6, 1, smoothstep(0, scalp!.rootFade, here.w)))
+          .mul(mix(0.6, 1, smoothstep(0, scalpStyle.rootFade, here.w)))
           .mul(widthScale)
           .toVar();
         const ratio = wide.div(pixelWidth).toVar();
@@ -582,7 +620,7 @@ function buildHairMeshes(
     const strand = piece.div(each);
     const i0 = int(piece.mod(each));
     const cornerPos = scalp
-      ? solidCorner(strand, i0, sieve.end, sieve.side)
+      ? solidCorner(scalp, strand, i0, sieve.end, sieve.side)
       : ribbon(strand, i0.add(int(sieve.end)), sieve.side, 1).corner;
     const mat = countedMaterial(
       cornerPos,
@@ -682,11 +720,15 @@ export function hairMeshes(
   dye: Dye,
   pixel: Uniform<number>,
   counting: Counting | null,
-  { drive, skull }: { drive?: FacialDrive; skull?: Grid | undefined } = {},
+  {
+    drive,
+    skull,
+    subpixelMinKeep = 0,
+  }: { drive?: FacialDrive; skull?: Grid | undefined; subpixelMinKeep?: number } = {},
 ): HairMeshes {
   const at = new THREE.StorageBufferAttribute(strands.at, 4);
   const own = new THREE.StorageBufferAttribute(strands.own, 4);
-  const bounds = strandsBounds(strands.at);
+  const bounds = strandsBounds(strands.at, strands.own, strands.points);
   const sheltering = shelter(renderer, at, own, strands.count, strands.points, bounds, skull);
   let motion: THREE.StorageBufferAttribute | undefined;
   let displace: ((strand: N) => N) | undefined;
@@ -698,7 +740,7 @@ export function hairMeshes(
       return facialOffset(offsets, int(strand).mul(FACIAL_ACTIONS), drive);
     };
   }
-  return buildHairMeshes(
+  const meshes = buildHairMeshes(
     strands.count,
     strands.points,
     at,
@@ -714,7 +756,16 @@ export function hairMeshes(
       motion?.dispose();
     },
     displace,
+    undefined,
+    subpixelMinKeep,
   );
+  meshes.updatePositions = () => {
+    at.needsUpdate = true;
+    own.needsUpdate = true;
+    bounds.copy(strandsBounds(strands.at, strands.own, strands.points));
+    if (motion) bounds.expandByScalar(0.012);
+  };
+  return meshes;
 }
 
 /** Fit, solve and draw all scalp styles through one buffer and one pose clock. */

@@ -38,6 +38,7 @@ import {
   figureExtractInstructionsV4,
   figureExtractInstructionsV5,
   figureExtractInstructionsV6,
+  figureExtractInstructionsV7,
 } from "./prompt.ts";
 import {
   bodySkinDenialSource,
@@ -67,6 +68,8 @@ import {
   type FigureSpec,
   FRECKLE_ZONES,
   NIPPLE_SHAPES,
+  PUBIC_LABELS,
+  PUBIC_STYLES,
   type Rgb,
   TAN_LINES,
   VULVA_SHAPES,
@@ -254,6 +257,7 @@ export function figureSource(
     storedHash === appearanceHash ||
     (storedHash !== undefined &&
       ([
+        figureExtractInstructionsV7,
         figureExtractInstructionsV6,
         figureExtractInstructionsV5,
         figureExtractInstructionsV4,
@@ -475,7 +479,7 @@ const figureSpecDataSchema = z.strictObject({
   hair: hairSchema,
   beard: z.enum(["none", "stubble", "moustache", "goatee", "short", "full"]),
   cleanShaven: z.literal(true).exactOptional(),
-  pubic: z.enum(["natural", "trimmed", "none"]),
+  pubic: z.enum(PUBIC_STYLES),
   intimate: intimateSchema,
 });
 type FigureSpecData = z.infer<typeof figureSpecDataSchema>;
@@ -544,7 +548,7 @@ export const figureUserOverridesSchema = z.strictObject({
       scars: finite(0, 1).exactOptional(),
     })
     .exactOptional(),
-  pubic: z.enum(["natural", "trimmed", "none"]).exactOptional(),
+  pubic: z.enum(PUBIC_STYLES).exactOptional(),
   beard: z.enum(["none", "stubble", "moustache", "goatee", "short", "full"]).exactOptional(),
   intimate: z
     .strictObject({
@@ -901,7 +905,7 @@ const figureExtractSubjectSchema = z.strictObject({
   eyes: extractedEyesSchema.exactOptional(),
   hair: extractedHairSchema.exactOptional(),
   beard: z.enum(["none", "stubble", "moustache", "goatee", "short", "full"]).exactOptional(),
-  pubic: z.enum(["natural", "trimmed", "none"]).exactOptional(),
+  pubic: z.enum(PUBIC_STYLES).exactOptional(),
   intimate: extractedIntimateSchema.exactOptional(),
 });
 export type FigureExtractSubject = z.infer<typeof figureExtractSubjectSchema>;
@@ -1157,7 +1161,7 @@ export function clampFigureExtractAnswer(value: unknown): unknown {
       eyes,
       hair,
       beard: clampEnum(raw.beard, ["none", "stubble", "moustache", "goatee", "short", "full"]),
-      pubic: clampEnum(raw.pubic, ["natural", "trimmed", "none"]),
+      pubic: clampEnum(raw.pubic, PUBIC_STYLES),
       intimate,
     });
     return item === undefined ? [] : [item];
@@ -1166,8 +1170,6 @@ export function clampFigureExtractAnswer(value: unknown): unknown {
 }
 
 /* ---------- Deterministic Profile Resolution & User Override Merging ---------- */
-
-const PUBIC_LABEL = { natural: "Natural", trimmed: "Trimmed", none: "No pubic hair" } as const;
 
 function upsertFact(
   facts: FigureFact[],
@@ -1545,7 +1547,7 @@ function applyUserOverrides(
       "user",
     );
   }
-  if (overrides.pubic !== undefined) upsertFact(nextFacts, "grooming", PUBIC_LABEL[pubic], "user");
+  if (overrides.pubic !== undefined) upsertFact(nextFacts, "grooming", PUBIC_LABELS[pubic], "user");
   return {
     spec: {
       ...spec,
@@ -1601,6 +1603,8 @@ export function resolveFigureSubject(input: {
   extracted?: FigureExtractSubject | undefined;
   /** Reusing an extraction from a matching sheet under a previous prompt. */
   legacyExtraction?: boolean;
+  /** Reusing a pre-v13 extraction whose coarse 3-value pubic bucket may need specific-style promotion. */
+  legacyPubicExtraction?: boolean;
   prior?: FigureSubjectProfile | undefined;
   /** User-locked overrides (`undefined` preserves `prior.overrides`; `null` explicitly clears overrides). */
   overrides?: FigureUserOverrides | null | undefined;
@@ -1609,7 +1613,7 @@ export function resolveFigureSubject(input: {
   newSeed?: (() => number) | undefined;
 }): FigureSubjectProfile {
   const { entry, prior } = input;
-  const extracted =
+  let extracted =
     input.legacyExtraction && input.extracted
       ? restoreClippedMeasurements(entry.anchor, input.extracted)
       : input.extracted;
@@ -1787,8 +1791,29 @@ export function resolveFigureSubject(input: {
       }
     }
 
+    // Pre-v13 prompts only supported three pubic buckets ("none", "trimmed", "natural").
+    // Promote ONLY when explicitly reusing a legacy extraction (never a fresh current-prompt
+    // extraction that merely shares an older `prior` for seed/override identity).
+    const localGroomingCard = facts.find((f) => f.key === "grooming")?.from === "card";
+    const legacyPubicPromoted =
+      (input.legacyPubicExtraction === true || input.legacyExtraction === true) &&
+      localGroomingCard &&
+      ((extracted.pubic === "none" &&
+        (spec.pubic === "shaved" ||
+          spec.pubic === "waxed" ||
+          spec.pubic === "regrowth" ||
+          spec.pubic === "triangle" ||
+          spec.pubic === "landingStrip")) ||
+        (extracted.pubic === "trimmed" &&
+          (spec.pubic === "triangle" ||
+            spec.pubic === "landingStrip" ||
+            spec.pubic === "regrowth")) ||
+        (extracted.pubic === "natural" && spec.pubic === "full"));
+    if (legacyPubicPromoted) {
+      extracted = { ...extracted, pubic: spec.pubic };
+    }
     const pubic = extracted.pubic ?? spec.pubic;
-    if (extracted.pubic !== undefined) upsertFact(facts, "grooming", PUBIC_LABEL[pubic], "card");
+    if (extracted.pubic !== undefined) upsertFact(facts, "grooming", PUBIC_LABELS[pubic], "card");
 
     const penisErectLen = extracted.intimate?.penis?.erectLength ?? spec.intimate.penis.erectLength;
     const penisErectGirth = extracted.intimate?.penis?.erectGirth ?? spec.intimate.penis.erectGirth;
@@ -1991,6 +2016,7 @@ export function rebindProfileToSheet(
         extracted: prior.extracted,
         appearance: source?.appearance,
         legacyExtraction: source?.legacyExtraction ?? legacyHash,
+        legacyPubicExtraction: prior.version < 13 || legacyHash,
         prior,
         overrides: prior.overrides,
         newSeed: () => prior.seed,

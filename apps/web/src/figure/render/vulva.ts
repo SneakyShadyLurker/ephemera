@@ -312,6 +312,157 @@ export function joinVulva(bed: VulvaBed, r: N, displaced: N, bare: N): void {
   );
 }
 
+/**
+ * Exact CPU mirror of `joinVulva` in standing pose (`mount = I`, `bare = 1`).
+ * Writes the `(dx, dy, dz)` surface offset for a rest-template point `(rx, ry, rz)` at
+ * displaced standing position `(px, py, pz)` into `out`, and returns `true` when the body
+ * backing is tucked underneath `pelvis.shown` (where outer-majora strands own the surface).
+ */
+export function joinVulvaPoint(
+  bed: VulvaBed,
+  rx: number,
+  ry: number,
+  rz: number,
+  px: number,
+  py: number,
+  pz: number,
+  out: [number, number, number],
+): boolean {
+  out[0] = 0;
+  out[1] = 0;
+  out[2] = 0;
+  if (Math.abs(rx) >= THIGH_BAND || ry <= THIGH_BASE || ry >= 0.91 || rz <= -0.055 || rz >= 0.17) {
+    return false;
+  }
+  const scale = bed.chart.value.y;
+  const midX = bed.chart.value.x;
+  const x = rx * scale;
+  const t = (0.145 - (rz + (ry - 0.77) * SLOPE)) / 0.112;
+  const u = clamp(t, 0, 1) * ROWS;
+  const i = Math.min(ROWS - 1, Math.floor(u));
+  const frac = u - i;
+  const rows = bed.rows.array;
+  const i0 = 4 * i;
+  const i1 = 4 * (i + 1);
+  const rowX = mix(rows[i0]!, rows[i1]!, frac);
+  const rowY = mix(rows[i0 + 1]!, rows[i1 + 1]!, frac);
+  const rowZ = mix(rows[i0 + 2]!, rows[i1 + 2]!, frac);
+  const rowW = mix(rows[i0 + 3]!, rows[i1 + 3]!, frac);
+
+  const edge = Math.abs(x) - rowW;
+  const apron = mix(scale * 0.033, 0.017, smooth(0.015, 0.47, t));
+  const support =
+    smooth(-0.362, 0.188, t) *
+    smooth(1.162, 0.928, t) *
+    smooth(-0.051, -0.017, rz) *
+    smooth(0.735, 0.762, ry) *
+    smooth(0.91, 0.89, ry) *
+    smooth(mix(apron, 0.021, smooth(0.65, 0.89, t)), 0.0015, edge);
+
+  let buried = false;
+  if (support > 0) {
+    const d = Math.max(edge, -0.0012);
+    const fall = (d * rowX) / (Math.max(d * 190, d * -800) + 1);
+    const bedWidth = rowW * mix(0.34, 1, smooth(0, 0.38, rowX));
+    const distance = Math.sqrt(x * x + 0.0007 * 0.0007) - 0.0007;
+    const roll =
+      smooth(-0.00168, -0.00505, distance - bedWidth) *
+        rowX *
+        smooth(0.055, 0.18, rowX) *
+        0.042 *
+        scale +
+      fall;
+
+    const placeX = x + midX;
+    const placeY = rowY;
+    const placeZ = rowZ;
+    const m = bed.opening.value.elements;
+    const locX = m[0]! * placeX + m[4]! * placeY + m[8]! * placeZ + m[12]!;
+    const locZ = m[2]! * placeX + m[6]! * placeY + m[10]! * placeZ + m[14]!;
+    const locLen = Math.hypot(locX, locZ);
+    const inset = smooth(2.15, 0.94, locLen) * smooth(-0.001, -0.004, edge) * 0.068 * scale;
+    const flare = Math.max(edge, 0);
+    const arc =
+      ((flare * flare) / (flare * 3 + 0.078)) * (smooth(0.39, 0.19, t) + smooth(0.79, 0.95, t));
+    const tuck = roll + inset + arc;
+
+    const fwdScale = Math.min(t, 0) * (-ROWS / 16);
+    const fwdY = (rows[1]! - rows[4 * 16 + 1]!) * fwdScale;
+    const fwdZ = (rows[2]! - rows[4 * 16 + 2]!) * fwdScale;
+    const behind = Math.max(t - 1, 0) * -0.112 * scale;
+    const targetX = placeX;
+    const targetY = placeY + tuck + fwdY;
+    const targetZ = placeZ - tuck * SLOPE + fwdZ + behind;
+
+    const deltaX = targetX - px;
+    const deltaY = targetY - py;
+    const deltaZ = targetZ - pz;
+    const front = smooth(0.227, -0.164, t);
+    const outside = smooth(0.001, 0.021, edge) * (smooth(0.45, 0.167, t) + smooth(0.766, 0.932, t));
+    const rear = smooth(0.912, 1.15, t);
+    const axial = deltaZ + deltaY * SLOPE;
+    const follow = Math.max(front, outside, rear);
+    const keep = (deltaY - axial * (SLOPE / (1 + SLOPE * SLOPE)) * smooth(0.5, 0.23, t)) * follow;
+
+    out[0] = (deltaX - deltaX * follow) * support;
+    out[1] = (deltaY - keep) * support;
+    out[2] = (deltaZ + keep * SLOPE) * support;
+    // Body skin inside the recessed backing (under `pelvis.shown`) is covered by `growMajoraPubic`.
+    buried = t > 0.14 && t < 0.92 && edge < -0.0005 && (roll - fall > 0.0004 || inset > 0.0004);
+  }
+
+  // Exact CPU mirror of standing `thighContact` (runs even when `support === 0`).
+  const ax = Math.abs(rx);
+  if (ry < 0.797 && ax > 0.004 && support < 1) {
+    const liveX = px + out[0];
+    const liveY = py + out[1];
+    const liveZ = pz + out[2];
+    const alongLive = liveZ + liveY * SLOPE;
+    const frontAlong = rows[2]! + rows[1]! * SLOPE;
+    const backAlong = rows[4 * ROWS + 2]! + rows[4 * ROWS + 1]! * SLOPE;
+    const span = frontAlong - backAlong;
+    if (Math.abs(span) > 1e-9) {
+      const tc = (frontAlong - alongLive) / span;
+      const guess = Math.min(ROWS, Math.max(0, Math.floor(clamp(tc, 0, 1) * ROWS)));
+      const guessAlong = rows[4 * guess + 2]! + rows[4 * guess + 1]! * SLOPE;
+      const corrected = guess + ((guessAlong - alongLive) * ROWS) / span;
+      const at = clamp(corrected, 0, ROWS);
+      const ci = Math.min(ROWS - 1, Math.floor(at));
+      const cf = at - ci;
+      const r0 = 4 * ci;
+      const r1 = 4 * (ci + 1);
+      const cRowY = mix(rows[r0 + 1]!, rows[r1 + 1]!, cf);
+      const b0 = 4 * (ci + CONTACT);
+      const b1 = 4 * (ci + 1 + CONTACT);
+      const bx = mix(rows[b0]!, rows[b1]!, cf);
+      const by = mix(rows[b0 + 1]!, rows[b1 + 1]!, cf);
+      const bz = mix(rows[b0 + 2]!, rows[b1 + 2]!, cf);
+      const bw = mix(rows[b0 + 3]!, rows[b1 + 3]!, cf);
+      const depth = (liveY - cRowY) / scale;
+      const side = rx < 0 ? -1 : 1;
+      const radius = mix(bz, bx, side * 0.5 + 0.5);
+      const gap = (liveX - midX) * side - radius;
+      const reach = Math.max((cRowY - Math.min(by, bw)) / scale, 0.011);
+      const load = Math.max(scale * 0.0058 - gap, 0);
+      const travel = (load * load) / (load + scale * 0.0047);
+      const free =
+        smooth(0.004, 0.011, ax) *
+        smooth(THIGH_BAND, 0.049, ax) *
+        smooth(THIGH_BASE, 0.691, ry) *
+        smooth(0.797, 0.77, ry) *
+        smooth(-0.055, -0.024, rz) *
+        smooth(0.17, 0.136, rz) *
+        smooth(1, 0.6, support) *
+        smooth(0.042, 0.254, tc) *
+        smooth(1.109, 0.913, tc) *
+        smooth(-0.026, -0.003, depth + reach) *
+        smooth(0.032, 0.008, depth);
+      out[0] += travel * side * free;
+    }
+  }
+  return buried;
+}
+
 type Vulva = FigureSpec["intimate"]["vulva"];
 type Put = (column: number, x: number, height: number, slide?: number) => void;
 

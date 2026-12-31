@@ -55,6 +55,7 @@ import {
   type FigureSpec,
   type FigureSubject,
   type FreckleZones,
+  PUBIC_LABELS,
   type Rgb,
   type TanLines,
 } from "./spec.ts";
@@ -1919,88 +1920,313 @@ function readBeard(text: string, hair = false): FigureBeard | undefined {
   return best ?? (clean ? "none" : undefined);
 }
 
-const HAIR_CLAUSE = /\b(?:pubic|hair|pubes|bush|patch|triangle|mound|mons|strip|grooming)\b/i;
+const HAIR_CLAUSE =
+  /\b(?:hair|pubes|bush|patch|triangle|strip|runway|bikini[- ]?(?:trim(?:med)?|wax(?:ed|ing)?)|regrowth|regrowing|regrown|growing\s+(?:back|in)|(?:few|couple|several)\s+days['’]?\s+(?:of\s+)?growth|short\s+growth|stubble|stubbly|grooming|brazilian\s+(?:wax(?:ed|ing)?|bikini\s+wax|grooming|bare|smooth)|hollywood\s+wax|waxed|shaved|shaven)\b/i;
+const SKIN_MARK_WORD = /\b(?:scars?|tattoos?|piercings?|moles?|birthmarks?)\b/i;
+const EXPLICIT_HAIR_NOUN =
+  /\b(?:hair|pubes|bush|patch|triangle|strip|runway|regrowth|stubble|grooming)\b/i;
+const PUBIC_SCOPE_ANCHOR =
+  /\b(?:pubic|pubes|bush|bikini[- ]?line|bikini\s+trim|landing\s+strip|brazilian\s+(?:wax(?:ed|ing)?|bikini\s+wax|grooming|bare|smooth)|hollywood\s+wax|mons(?:\s+pubis)?|pubic\s+mound|vulva|pussy|vagina|labia|crotch|groin|genitals?|penis|cock|scrotum)\b/i;
+const NON_PUBIC_SCOPE_BREAK =
+  /\b(?:neck|throat|nape|collarbone|beard|jaw|jawline|chin|mustache|moustache|goatee|sideburns?|head|scalp|skull|crown|forehead|temples?|face|facial|mouth|upper\s+lip|lower\s+lip|cheeks?|eyebrows?|brows?|eyelashes?|lashes?|ears?|nose|chest|pectorals?|breasts?|nipples?|sternum|legs?|thighs?|calves|shins?|knees?|ankles?|feet|foot|toes?|arms?|forearms?|wrists?|elbows?|hands?|fingers?|armpits?|underarms?|axilla|(?<!growing\s+)back|shoulders?|haircut|eyes?|lips?|nails?|teeth|torso|abdomen|belly|stomach|navel|waist|hips?|buttocks?|butt|ass|arse|glutes?|she|he|they)\b/i;
+const GROOMING_CONTINUATION =
+  /\b(?:regrowth|regrowing|regrown|growing\s+(?:back|in)|stubble|stubbly|prickly|(?:few|couple|several)\s+days['’]?\s+(?:of\s+)?growth|short\s+growth|sparse\s+regrowth|landing\s+strip|runway|strip|triangle|bikini[- ]?trim(?:med)?|bushy|untamed|overgrown|shaved|shaven|waxed|lasered|depilated|sugared|hairless|trimmed|cropped|manicured|unshaven|unshaved|untrimmed)\b/i;
 const NON_HAIR_ANATOMY =
-  /\b(?:skin|shaft|cock|penis|balls|scrotum|testes|lips|labia|vulva|clit|pussy|glans|head|tip|length|girth|size|inch(?:es)?|cm|placeholder)\b/i;
+  /\b(?:skin|mons(?:\s+pubis)?|mound|groin|crotch|scars?|tattoos?|piercings?|moles?|birthmarks?|marks?|shaft|cock|penis|balls|scrotum|testes|lips|labia|vulva|clit|pussy|glans|head|tip|length|girth|size|inch(?:es)?|cm|placeholder)\b/i;
 
-const PUBIC_LABEL: Record<FigurePubic, string> = {
-  natural: "Natural",
-  trimmed: "Trimmed",
-  none: "No pubic hair",
-};
-
-const NEGATED_TERM =
-  "(?:(?:clean[- ]?|neatly\\s+)?(?:shaved|shaven|waxed|bare|hairless|depilated|bald|trimmed|cropped|manicured))";
-const NEGATED_GROOMING = new RegExp(
-  `\\b(?:not|never|no longer|neither)\\s+${NEGATED_TERM}(?:(?:\\s*,\\s*${NEGATED_TERM})*\\s*,?\\s+(?:or|nor)\\s+${NEGATED_TERM})*\\b`,
-  "gi",
+// Up to 3 generic modifier words (excluding clause/conjunction delimiters) so denied styles with
+// arbitrary adjectives ("no visible stubble", "no neat landing strip", "not clean-shaven",
+// "not thick pubic hair") strip cleanly while preserving bare "no pubic hair" / "no bush" for "none".
+const NEGATED_WORD =
+  "(?:(?!\\b(?:and|or|nor|but|with|now|instead|only|still|yet|not|no|never|without|neither|except|leaving|into)\\b)[a-z]+(?:-[a-z]+)?)";
+const NEGATED_VERB =
+  "(?:(?:have|has|had|keep|keeps|kept|wear|wears|grow|grows|sport|sports|leave|leaves)\\s+)?";
+const NEGATED_PREFIX = `(?:(?:an?|the|any|some)\\s+)?(?:${NEGATED_WORD}\\s+){0,3}`;
+const FULL_HAIR_PHRASE =
+  "(?:full|thick|heavy|dense|lush|wild|untamed|unruly|overgrown|abundant)\\s+(?:pubic\\s+)?(?:bush|hair|pubes|patch)";
+const OF_HAIR_SUFFIX = "(?:\\s+of\\s+(?:[a-z]+(?:-[a-z]+)?\\s+){0,3}(?:pubic\\s+)?(?:hair|pubes))?";
+const NEGATED_TERM_CORE = `(?:(?:clean[- ]?|razor[- ]?)?shav(?:ed|en)|waxed|lasered|laser[- ]?removed|laser\\s+hair\\s+removal|bare|hairless|depilated|sugared|bald|trimmed|cropped|well[- ]?groomed|manicured|regrowing|regrown|growing\\s+(?:back|in)|stubbly|prickly|bushy|untamed|unruly|overgrown|very\\s+hairy|${FULL_HAIR_PHRASE}|landing\\s+strip|pubic\\s+mohawk|postage\\s+stamp|bikini[- ]?trim(?:med)?|bermuda\\s+(?:triangle|trim)|heart[- ]?shaped\\s+(?:(?:pubic\\s+)?(?:patch|bush|hair|pubes)|pubic)|brazilian(?:\\s+(?:wax(?:ed|ing)?|bikini\\s+wax|grooming))?|hollywood\\s+wax|triangle${OF_HAIR_SUFFIX}|strip${OF_HAIR_SUFFIX}|runway|stubble|regrowth|fuzz)`;
+const NEGATED_INTO_SHAPE = `(?:\\s+into\\s+(?:(?:an?|the)\\s+)?(?:${NEGATED_WORD}\\s+){0,3}(?:landing\\s+strip|vertical\\s+strip|strip|runway|triangle|patch)${OF_HAIR_SUFFIX})?`;
+const NEGATED_TERM_SINGLE = new RegExp(
+  `^${NEGATED_PREFIX}${NEGATED_TERM_CORE}${NEGATED_INTO_SHAPE}\\b`,
+  "i",
 );
+const NEGATED_STRIP_SINGLE = new RegExp(
+  `^${NEGATED_PREFIX}(?:${NEGATED_TERM_CORE}|full|thick|heavy|dense|lush|wild|smooth|neat(?:ly)?|short|groomed|shaped|natural)${NEGATED_INTO_SHAPE}\\b`,
+  "i",
+);
+const NEGATED_STYLE_SINGLE = new RegExp(
+  `^${NEGATED_PREFIX}(?:stubble|regrowth|fuzz|(?:few|couple|several)\\s+days['’]?\\s+(?:of\\s+)?growth|short\\s+growth|${FULL_HAIR_PHRASE}|landing\\s+strip|pubic\\s+mohawk|postage\\s+stamp|vertical\\s+strip|strip${OF_HAIR_SUFFIX}|runway|triangle${OF_HAIR_SUFFIX}|bikini[- ]?trim|bermuda\\s+(?:triangle|trim)|brazilian(?:\\s+(?:wax(?:ing)?|bikini\\s+wax))?|hollywood\\s+wax|patch)\\b`,
+  "i",
+);
+const NEGATED_OPEN = new RegExp(`\\b(?:not|never|no longer|neither)\\s+${NEGATED_VERB}`, "gi");
+const NEGATED_NOUN_OPEN = /\b(?:no|without|zero|free\s+of|minus)\s+/gi;
+const NEGATED_OR_CONJ = /^\s*,?\s+(?:or|nor)\s+/i;
+const NEGATED_NOUN_CONJ = /^\s*,?\s+(?:or|nor|and)\s+/i;
 
 /**
- * Reads pubic grooming from the `genitals` field while stripping negated
- * grooming terms (including coordinated "or"/"nor" lists) before matching
- * positive keywords and scoping ambiguous adjectives ("smooth", "short", "thick")
- * to hair clauses.
+ * Strips negated grooming phrases and arbitrarily long comma-separated lists closed by `or`/`nor`
+ * (or `and` for `no`/`without` nouns) using an advancing cursor in O(N) time. A comma list is
+ * committed only when its closing conjunction matches, so `"not shaved, neatly trimmed"` removes
+ * only `"not shaved"`.
  */
-function readPubic(raw: string): { pubic: FigurePubic; stated: boolean } {
-  const text = raw.trim();
-  if (text === "") return { pubic: "natural", stated: false };
+function stripNegatedLists(
+  input: string,
+  openRe: RegExp,
+  termRe: RegExp,
+  conjRe: RegExp,
+): { text: string; matched: boolean } {
+  let out = "";
+  let emitFrom = 0;
+  let scanFrom = 0;
+  let matched = false;
+  for (;;) {
+    openRe.lastIndex = scanFrom;
+    const open = openRe.exec(input);
+    if (open === null) break;
+    const start = open.index;
+    const afterOpen = start + open[0].length;
+    const first = termRe.exec(input.slice(afterOpen));
+    if (first === null) {
+      scanFrom = afterOpen;
+      continue;
+    }
+    matched = true;
+    let end = afterOpen + first[0].length;
+    let probe = end;
+    for (let step = 0; step < 32; step++) {
+      const rest = input.slice(probe);
+      const conj = conjRe.exec(rest);
+      if (conj !== null) {
+        const nextTerm = termRe.exec(rest.slice(conj[0].length));
+        if (nextTerm !== null) {
+          end = probe + conj[0].length + nextTerm[0].length;
+          probe = end;
+          continue;
+        }
+        break;
+      }
+      const comma = /^\s*,\s*/.exec(rest);
+      if (comma !== null) {
+        const nextTerm = termRe.exec(rest.slice(comma[0].length));
+        if (nextTerm !== null) {
+          probe += comma[0].length + nextTerm[0].length;
+          continue;
+        }
+      }
+      break;
+    }
+    out += `${input.slice(emitFrom, start)} `;
+    emitFrom = end;
+    scanFrom = end;
+  }
+  if (!matched) return { text: input, matched: false };
+  return { text: out + input.slice(emitFrom), matched: true };
+}
 
-  const hadNegation = NEGATED_GROOMING.test(text);
-  NEGATED_GROOMING.lastIndex = 0;
+/** Splits text into sentences and then clauses, preserving pubic scope across adjoining grooming qualifiers. */
+function scopedClauses(cleaned: string, requirePubicScope: boolean): string[] {
+  if (!requirePubicScope) {
+    return clauses(cleaned)
+      .map((c) => c.trim())
+      .filter((c) => c !== "");
+  }
+  const kept: string[] = [];
+  for (const sentence of cleaned.split(/[.!?;\n]+/)) {
+    const parts = clauses(sentence)
+      .map((c) => c.trim())
+      .filter((c) => c !== "");
+    let inScope = false;
+    for (const part of parts) {
+      if (PUBIC_SCOPE_ANCHOR.test(part)) {
+        kept.push(part);
+        inScope = true;
+      } else if (inScope) {
+        if (NON_PUBIC_SCOPE_BREAK.test(part)) {
+          inScope = false;
+        } else if (GROOMING_CONTINUATION.test(part)) {
+          kept.push(part);
+        } else {
+          inScope = false;
+        }
+      }
+    }
+  }
+  return kept;
+}
 
-  // Strip negated grooming tokens and coordinated "or"/"nor" lists before classification so
-  // "not shaved or trimmed", "not trimmed or shaved", and "not clean shaven" never hit positive
-  // removal/trimming branches, while a separate positive clause ("not shaved, neatly trimmed") wins.
-  const cleaned = text.replace(NEGATED_GROOMING, " ");
-  const list = clauses(cleaned)
-    .map((c) => c.trim())
-    .filter((c) => c !== "");
+/**
+ * Reads pubic grooming from the `genitals` field (and strictly pubic-scoped clauses of
+ * `appearance` when `genitals` leaves grooming unstated) while stripping negated grooming
+ * terms before matching positive keywords and scoping ambiguous adjectives to hair clauses.
+ */
+function readPubic(raw: string, appearance = ""): { pubic: FigurePubic; stated: boolean } {
+  const classify = (
+    input: string,
+    requirePubicScope: boolean,
+  ): { pubic: FigurePubic; stated: boolean } => {
+    const text = input.trim();
+    if (text === "") return { pubic: "natural", stated: false };
 
-  const inspect = (subset: readonly string[], allowAmbiguous: boolean): FigurePubic | undefined => {
-    for (const clause of subset) {
+    // Expand common negative contractions (straight and curly apostrophes) before negation
+    // detection and stripping so "isn't thick or dense" / "isn’t short" match identically to "is not".
+    const normalized = text
+      .replace(
+        /\b(is|are|was|were|do|does|did|has|have|had|would|could|should)n['’]t\b/gi,
+        "$1 not",
+      )
+      .replace(/\b(?:won|can|ain)['’]t\b/gi, "not")
+      .replace(/\bcannot\b/gi, "can not");
+
+    const hadUnambiguousNegation =
+      !requirePubicScope &&
+      (stripNegatedLists(normalized, NEGATED_OPEN, NEGATED_TERM_SINGLE, NEGATED_OR_CONJ).matched ||
+        stripNegatedLists(normalized, NEGATED_NOUN_OPEN, NEGATED_STYLE_SINGLE, NEGATED_NOUN_CONJ)
+          .matched);
+
+    // Strip negated grooming phrases and coordinated lists ("not shaved or trimmed",
+    // "not shaved into a triangle", "not shaved, waxed, trimmed, cropped, lasered or stubbly",
+    // "Her pubic hair isn't thick or dense.") before positive classification, while preserving
+    // "no pubic hair" / "no bush" for the bare "none" rule.
+    const afterVerbs = stripNegatedLists(
+      normalized,
+      NEGATED_OPEN,
+      NEGATED_STRIP_SINGLE,
+      NEGATED_OR_CONJ,
+    ).text;
+    const cleaned = stripNegatedLists(
+      afterVerbs,
+      NEGATED_NOUN_OPEN,
+      NEGATED_STYLE_SINGLE,
+      NEGATED_NOUN_CONJ,
+    ).text;
+    const hadNegation = hadUnambiguousNegation;
+    const list = scopedClauses(cleaned, requirePubicScope);
+    if (list.length === 0) {
+      return hadNegation ? { pubic: "natural", stated: true } : { pubic: "natural", stated: false };
+    }
+
+    const inspect = (
+      subset: readonly string[],
+      allowAmbiguous: boolean,
+    ): FigurePubic | undefined => {
+      if (subset.length === 0) return undefined;
+      const any = (pattern: RegExp) => subset.some((clause) => pattern.test(clause));
+      // 1. Slow regrowth / stubbly growth after waxing or shaving (wins across clauses over "waxed, growing back").
       if (
-        /\b(?:no|without|lacks?|zero|devoid of|free of)\s+(?:pubic\s+)?(?:hair|pubes|bush)\b/i.test(
-          clause,
+        any(
+          /\b(?:regrowth|regrowing|regrown|growing\s+(?:back|in)|stubble|stubbly|prickly|(?:few|couple|several)\s+days['’]?\s+(?:of\s+)?growth|short\s+growth|sparse\s+regrowth)\b/i,
+        )
+      ) {
+        return "regrowth";
+      }
+      // 2. Sculpted styles (wins across clauses over removal verbs like "shaved into/with a triangle" or "shaved with a strip").
+      if (
+        any(
+          /\b(?:landing\s+strip|runway|vertical\s+strip|(?:thin|narrow|small|neat)\s+strip|strip\s+of\s+(?:[a-z]+(?:-[a-z]+)?\s+){0,3}(?:pubic\s+)?(?:hair|pubes)|(?:into|leaving|except\s+for|with|as)\s+(?:an?\s+|the\s+)?(?:(?:vertical|thin|narrow|small|neat|trimmed|little|dark|black|brown|blonde?|red|auburn|ginger|short|soft|sparse|thick)\s+){0,3}strip|pubic\s+mohawk|postage\s+stamp)\b/i,
         ) ||
-        /\b(?:clean[- ]?shaven|shaved|shaven|hairless|waxed|brazilian|depilated)\b/i.test(clause)
+        any(
+          /^(?:(?:just|only|except(?:\s+for)?|leaving|into)\s+)?(?:an?\s+|the\s+)?(?:(?:vertical|thin|narrow|small|neat|trimmed|little|dark|black|brown|blonde?|red|auburn|ginger|short|soft|sparse|thick)\s+){0,3}strip$/i,
+        )
+      ) {
+        return "landingStrip";
+      }
+      if (
+        any(
+          /\b(?:(?:inverted|neat|small|tiny|shaped|trimmed|classic|groomed)\s+triangle|triangle\s+of\s+(?:[a-z]+(?:-[a-z]+)?\s+){0,3}(?:pubic\s+)?(?:hair|pubes)|(?:into|leaving|except\s+for|with|as)\s+(?:an?\s+|the\s+)?(?:(?:inverted|neat|small|tiny|shaped|trimmed|classic|groomed|little|narrow|thin|dark|black|brown|blonde?|red|auburn|ginger|short|soft|sparse|thick)\s+){0,3}triangle|bikini[- ]?trim(?:med)?|bikini[- ]?line\s+(?:trimmed|waxed|shaved|groomed|neat)|bermuda\s+(?:triangle|trim)|heart[- ]?shaped\s+(?:pubic|patch|bush|hair)|shaped\s+(?:patch|pubic))\b/i,
+        ) ||
+        any(
+          /^(?:(?:just|only|except(?:\s+for)?|leaving|into)\s+)?(?:an?\s+|the\s+)?(?:(?:inverted|neat|small|tiny|shaped|trimmed|classic|groomed|little|narrow|thin|dark|black|brown|blonde?|red|auburn|ginger|short|soft|sparse|thick)\s+){0,3}triangle$/i,
+        )
+      ) {
+        return "triangle";
+      }
+      // 3. Full / lush / bushy growth.
+      if (
+        any(
+          /\b(?:bushy|(?:full|thick|heavy|dense|lush|wild|untamed|unruly|overgrown|abundant)\s+(?:pubic\s+)?(?:bush|hair|pubes|patch)|untamed|overgrown|very\s+hairy)\b/i,
+        )
+      ) {
+        return "full";
+      }
+      // 4. Shaved vs waxed vs naturally hairless/bare.
+      if (any(/\b(?:clean[- ]?shaven|razor[- ]?shaved|freshly\s+shaved|shaved|shaven)\b/i)) {
+        return "shaved";
+      }
+      // Require explicit grooming context for "Brazilian" (or exact whole-field "brazilian" in genitals)
+      // so nationality strings like "Brazilian by birth" or "Brazilian, born in Rio" never classify as waxed.
+      const brazilianWax =
+        /\b(?:waxed|brazilian\s+(?:wax(?:ed|ing)?|bikini\s+wax|grooming|bare|smooth|shave|shaved|laser)|hollywood\s+wax|lasered|laser\s+hair\s+removal|laser[- ]?removed|depilated|sugared)\b/i;
+      if (any(brazilianWax) || (!requirePubicScope && /^brazilian$/i.test(text))) {
+        return "waxed";
+      }
+      if (
+        any(
+          /\b(?:no|without|lacks?|zero|devoid\s+of|free\s+of)\s+(?:pubic\s+)?(?:hair|pubes|bush)\b/i,
+        ) ||
+        any(/\b(?:naturally\s+hairless|completely\s+hairless|hairless)\b/i) ||
+        any(
+          /\b(?:bald|bare)\s+(?:mons(?:\s+pubis)?|pubic\s+mound|mound|pubic\s+(?:area|region)|groin|crotch)\b/i,
+        ) ||
+        any(
+          /\b(?:mons(?:\s+pubis)?|pubic\s+mound|mound|groin|crotch)\s+(?:(?:is|are)\s+(?:kept\s+)?|kept\s+|stays?\s+)(?:(?:completely|totally|entirely|naturally|smoothly|cleanly)\s+)?(?:bald|bare)\b/i,
+        )
       ) {
         return "none";
       }
-      if (/\b(?:trimmed|landing strip|cropped|well-?groomed|manicured)\b/i.test(clause)) {
+      // 5. Trimmed / cropped.
+      if (any(/\b(?:trimmed|cropped|well[- ]?groomed|manicured)\b/i)) {
         return "trimmed";
       }
-      if (/\b(?:bushy|hairy|unshaven|untrimmed)\b/i.test(clause)) return "natural";
+      // 6. Natural / untrimmed / unshaven.
+      if (any(/\b(?:hairy|unshaven|unshaved|untrimmed)\b/i)) return "natural";
+      // 7. Ambiguous words allowed only inside hair-scoped or standalone grooming clauses.
       if (allowAmbiguous) {
-        if (/\b(?:bare|smooth|bald)\b/i.test(clause)) return "none";
-        if (/\b(?:neat(?:ly)?|short|groomed)\b/i.test(clause)) return "trimmed";
-        if (/\b(?:natural|full|thick|dense|wild)\b/i.test(clause)) return "natural";
+        if (any(/\btriangle\b/i)) return "triangle";
+        if (any(/\bstrip\b/i)) return "landingStrip";
+        if (any(/\b(?:full|thick|dense|wild|lush)\b/i)) return "full";
+        if (any(/\b(?:bare|smooth|bald)\b/i)) return "none";
+        if (any(/\b(?:neat(?:ly)?|short|groomed|shaped)\b/i)) return "trimmed";
+        if (any(/\bnatural\b/i)) return "natural";
       }
+      return undefined;
+    };
+
+    // 1. Evaluate unambiguous priority rules across ALL retained clauses first so regrowth/shape
+    //    qualifiers in adjacent continuations ("shaved with a few days of growth", "shaved with a strip")
+    //    always outrank earlier removal verbs.
+    const unambiguous = inspect(list, false);
+    if (unambiguous !== undefined) return { pubic: unambiguous, stated: true };
+
+    // 2. Ambiguous grooming adjectives scoped strictly to hair/grooming clauses (excluding
+    //    skin-mark clauses like "a short bikini-line scar" unless an explicit hair noun is present).
+    const fromHairClause = inspect(
+      list.filter(
+        (c) => HAIR_CLAUSE.test(c) && (!SKIN_MARK_WORD.test(c) || EXPLICIT_HAIR_NOUN.test(c)),
+      ),
+      true,
+    );
+    if (fromHairClause !== undefined) return { pubic: fromHairClause, stated: true };
+
+    // 3. Standalone grooming-only description with no unrelated anatomy nouns.
+    if (!requirePubicScope && !NON_HAIR_ANATOMY.test(cleaned)) {
+      const standalone = inspect(list, true);
+      if (standalone !== undefined) return { pubic: standalone, stated: true };
     }
-    return undefined;
+
+    // 4. Fallback when only a negation ("not shaved", "not waxed", "not shaved or trimmed") was stated.
+    if (hadNegation) return { pubic: "natural", stated: true };
+
+    return { pubic: "natural", stated: false };
   };
 
-  // 1. Positive hair-scoped clauses first (highest specificity).
-  const fromHairClause = inspect(
-    list.filter((c) => HAIR_CLAUSE.test(c)),
-    true,
-  );
-  if (fromHairClause !== undefined) return { pubic: fromHairClause, stated: true };
-
-  // 2. Unambiguous positive grooming words anywhere else in the field.
-  const unambiguous = inspect(list, false);
-  if (unambiguous !== undefined) return { pubic: unambiguous, stated: true };
-
-  // 3. Standalone grooming-only description with no unrelated anatomy nouns.
-  if (!NON_HAIR_ANATOMY.test(cleaned)) {
-    const standalone = inspect(list, true);
-    if (standalone !== undefined) return { pubic: standalone, stated: true };
+  const fromGenitals = classify(raw, false);
+  if (fromGenitals.stated) return fromGenitals;
+  if (appearance !== "") {
+    const fromAppearance = classify(appearance, true);
+    if (fromAppearance.stated) return fromAppearance;
   }
-
-  // 4. Fallback when only a negation ("not shaved", "not waxed", "not shaved or trimmed") was stated.
-  if (hadNegation) return { pubic: "natural", stated: true };
-
-  return { pubic: "natural", stated: false };
+  return fromGenitals;
 }
 
 const LOCAL_NIPPLE_NOUN =
@@ -2958,8 +3184,8 @@ export function readFigure(
     eyes !== undefined,
   );
   fact("hair", anchor.hair === "" ? "Typical for the person" : anchor.hair, anchor.hair !== "");
-  const { pubic, stated: pubicStated } = readPubic(anchor.genitals);
-  fact("grooming", PUBIC_LABEL[pubic], pubicStated);
+  const { pubic, stated: pubicStated } = readPubic(anchor.genitals, appearance);
+  fact("grooming", PUBIC_LABELS[pubic], pubicStated);
 
   const activity =
     edits?.activity ?? direct.activity ?? extracted?.activity ?? build.activity ?? 1.4;

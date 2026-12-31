@@ -2,13 +2,20 @@ import type { FigureSpec } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { BodyModel } from "../body/model.ts";
+import {
+  growMajoraPubic,
+  growPubic,
+  resnapMajoraPubic,
+  resnapMonsPubic,
+  snapPubicToSurface,
+} from "../body/pubic.ts";
 import { atOnce } from "../body/work.ts";
 import { Engine, type Shape } from "../sim/engine.ts";
 import { anchorOnSurface, CURVY, MAN, shippedModel, specOf, wardrobe } from "../testing.ts";
 import { createMalePelvis, SHAFT_RINGS, SHAFT_SEGS } from "./anatomy.ts";
 import { attachmentFrame, createNipples, NIPPLE_RINGS, NIPPLE_SEGS } from "./nipples.ts";
 import { buildMeshTopology, type MeshTopology, OFFSET_MASK } from "./surface.ts";
-import { createFemalePelvis, vulvaBed } from "./vulva.ts";
+import { createFemalePelvis, joinVulvaPoint, VULVA_UV_SCALE, vulvaBed } from "./vulva.ts";
 
 let model: BodyModel;
 let body: (spec: FigureSpec) => Shape;
@@ -347,5 +354,69 @@ describe("the attached anatomy", () => {
       }
       expect(hits).toBeGreaterThan(0);
     }
+  });
+
+  it("re-anchors outer-majora pubic roots and includes standing thigh contact in joinVulvaPoint", () => {
+    const { skin } = body(CURVY);
+    const bed = vulvaBed(new THREE.Matrix4());
+    const rig = createFemalePelvis(model, skin, CURVY, "relaxed", material, bed);
+    const majora = growMajoraPubic(rig.shown.geometry, "natural", CURVY.seed, VULVA_UV_SCALE);
+    expect(majora).not.toBeNull();
+    rig.update("aroused");
+    resnapMajoraPubic(majora!, rig.shown.geometry);
+    const pos = rig.shown.geometry.getAttribute("position").array;
+    const norm = rig.shown.geometry.getAttribute("normal").array;
+    for (let k = 0; k < majora!.count; k++) {
+      const a = majora!.triVerts[3 * k]!;
+      const b = majora!.triVerts[3 * k + 1]!;
+      const c = majora!.triVerts[3 * k + 2]!;
+      const u = majora!.bary[2 * k]!;
+      const v = majora!.bary[2 * k + 1]!;
+      const w0 = 1 - u - v;
+      const sx = w0 * pos[3 * a]! + u * pos[3 * b]! + v * pos[3 * c]!;
+      const sy = w0 * pos[3 * a + 1]! + u * pos[3 * b + 1]! + v * pos[3 * c + 1]!;
+      const sz = w0 * pos[3 * a + 2]! + u * pos[3 * b + 2]! + v * pos[3 * c + 2]!;
+      const nx = w0 * norm[3 * a]! + u * norm[3 * b]! + v * norm[3 * c]!;
+      const ny = w0 * norm[3 * a + 1]! + u * norm[3 * b + 1]! + v * norm[3 * c + 1]!;
+      const nz = w0 * norm[3 * a + 2]! + u * norm[3 * b + 2]! + v * norm[3 * c + 2]!;
+      const inv = 1 / Math.hypot(nx, ny, nz);
+      const o = 4 * k * majora!.points;
+      const dist =
+        (majora!.at[o]! - sx) * nx * inv +
+        (majora!.at[o + 1]! - sy) * ny * inv +
+        (majora!.at[o + 2]! - sz) * nz * inv;
+      expect(dist).toBeCloseTo(0.00022, 6);
+    }
+    // Standing thigh-contact band (`support === 0` outside the vulva apron) still applies lateral contact travel.
+    const delta: [number, number, number] = [0, 0, 0];
+    joinVulvaPoint(bed, 0.036, 0.77, 0.075, 0.012, 0.77, 0.075, delta);
+    expect(delta[0]).toBeGreaterThan(0);
+
+    // State changes recompute active/buried mons root membership in place and restore on reversal.
+    const deform = (
+      rx: number,
+      ry: number,
+      rz: number,
+      px: number,
+      py: number,
+      pz: number,
+      out: [number, number, number],
+    ) => joinVulvaPoint(bed, rx, ry, rz, px, py, pz, out);
+    rig.update("relaxed");
+    const baseMons = atOnce(
+      growPubic(model, skin, "full", "female", CURVY.intimate.vulva, CURVY.seed),
+    );
+    expect(baseMons).not.toBeNull();
+    const snapped = snapPubicToSurface(baseMons!, deform);
+    expect(snapped).not.toBeNull();
+    const relaxedCount = snapped!.activeCount;
+    rig.update("aroused");
+    const arousedCount = resnapMonsPubic(baseMons!, snapped!, deform);
+    const freshAroused = snapPubicToSurface(baseMons!, deform);
+    expect(arousedCount).toBe(freshAroused!.activeCount);
+    expect(snapped!.own).toEqual(freshAroused!.own);
+    expect(snapped!.at).toEqual(freshAroused!.at);
+    rig.update("relaxed");
+    expect(resnapMonsPubic(baseMons!, snapped!, deform)).toBe(relaxedCount);
   });
 });

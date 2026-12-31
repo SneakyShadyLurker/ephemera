@@ -10,6 +10,7 @@ import faceHdUrl from "../assets/face-hd.avif";
 import intimateUrl from "../assets/intimate.avif";
 import irisUrl from "../assets/iris.avif";
 import poresUrl from "../assets/pores.avif";
+import pubicUrl from "../assets/pubic.avif";
 import socksUrl from "../assets/socks.avif";
 import tintUrl from "../assets/tint.avif";
 import vulvaUrl from "../assets/vulva.avif";
@@ -96,8 +97,12 @@ export interface Look extends Relief {
   hairline: Uniform<THREE.Vector4>;
   /** 0 clean-shaven, 1 dense stubble. */
   stubble: Uniform<number>;
-  /** 0 shaved, 0.55 trimmed, 1 natural pubic hair density. */
-  pubicDensity: Uniform<number>;
+  /** Pubic grooming silhouette `(topY, topHalfW, botHalfW, edgeCrispness)`. */
+  pubicGeom: Uniform<THREE.Vector4>;
+  /** Pubic dermal shading `(bedShadow, stubbleDots, regrowthMicro, shaveIrritation)`. */
+  pubicLook: Uniform<THREE.Vector4>;
+  /** Pubic surface finish `(follicleRelief, waxedSatin, outerGroomed, trailAmount)`. */
+  pubicExtra: Uniform<THREE.Vector4>;
   /** Pigment and warmth of the left and right areolar charts. */
   nippleTone: Uniform<THREE.Vector4>;
   /** Intimate pelvic skin hyperpigmentation shift relative to phenotype baseline (-0.6 to +0.9). */
@@ -124,6 +129,8 @@ export interface Scans {
   intimate: THREE.Texture;
   /** 2-panel 4K canonical vulva atlas: left [0..0.5] micro-relief+cavity, right [0.5..1] melanin/vascular/moisture. */
   vulva: THREE.Texture;
+  /** 4-layer 2048x2048 pelvic/mons/pubic modular atlas (L0 follicle relief, L1 roots/regrowth/clump, L2 imperfections/sheen, L3 vellus/vasc/tension). */
+  pubic: THREE.DataArrayTexture;
   iris: THREE.Texture;
 }
 
@@ -230,6 +237,7 @@ const SCANS: Record<keyof Scans, readonly [url: string, wrap: Wrap]> = {
   areola: [areolaUrl, { ...single, anisotropy: 8 }],
   intimate: [intimateUrl, tiled],
   vulva: [vulvaUrl, { ...single, anisotropy: 8 }],
+  pubic: [pubicUrl, { s: THREE.RepeatWrapping, anisotropy: 4, grid: [2, 2] }],
   iris: [irisUrl, single],
 };
 
@@ -438,6 +446,282 @@ const TINT0_PITCH = 1 / 0.213; // Melanin, reticular capillaries and body hair.
 const TINT1_PITCH = 1 / 0.257; // Perifollicular stipple and dry/sebum roughness breakup.
 const BODY0_PITCH = 1 / 0.241; // Freckles, lentigines and pinpoint angiomas.
 const BODY1_PITCH = 1 / 0.347; // Sparse moles, blemishes and healed micro-scars.
+const PUBIC_PITCH = 1 / 0.082; // 82 mm modular 2K pelvic/mons tile (40 um/texel).
+
+/**
+ * Shared modular pelvic/mons/pubic shader evaluated identically on both the main body skin
+ * and the outer keratinized labia majora of the attached female vulva mesh so shaved pores,
+ * emerging curved regrowth, hair-bed grounding, waxed satin sheen, and subtle bikini-line
+ * imperfections flow seamlessly across the body-to-vulva join.
+ */
+function evalPubicSkin(
+  pubicMap: THREE.DataArrayTexture,
+  look: Look,
+  r: N,
+  across: N,
+  down: N,
+  poseSlope: (gradient: N) => N,
+  gate: N,
+  hairExclusion: N,
+) {
+  const hairCov = float(0).toVar();
+  const subShadow = float(0).toVar();
+  const melDelta = float(0).toVar();
+  const bloodDelta = float(0).toVar();
+  const cavDelta = float(0).toVar();
+  const roughDelta = float(0).toVar();
+  const coatDelta = float(0).toVar();
+  const vellusDelta = float(0).toVar();
+  const bump = vec3(0).toVar();
+  const pubicHairCol = vec3(0.05).toVar();
+
+  const side = abs(r.x);
+  If(
+    gate
+      .greaterThan(0.002)
+      .and(r.y.greaterThan(0.722))
+      .and(r.y.lessThan(0.962))
+      .and(r.z.greaterThan(0.014))
+      .and(side.lessThan(0.138)),
+    () => {
+      // Biologically calibrated pubic melanin (matches 3D pubic strands in figure.ts 1:1).
+      const scalpLuma = look.hair.dot(vec3(0.2126, 0.7152, 0.0722));
+      const darken = mix(float(0.92), float(0.76), smoothstep(0.18, 0.58, scalpLuma));
+      pubicHairCol.assign(look.hair.mul(darken).clamp(0.014, 0.62));
+      const pubicLuma = pubicHairCol.dot(vec3(0.2126, 0.7152, 0.0722));
+      const hairDarkness = smoothstep(0.48, 0.03, pubicLuma).toVar();
+
+      // Single isometric curved frontal-to-inferior projection along the mons & majora contour
+      // (zero triplanar double-follicle ghosting, downward-pointing regrowth orientation).
+      const seedOff = look.seed.xy.mul(vec2(0.37, 0.53));
+      const proj = (v: N) => vec2(v.x, v.y.mul(-0.86).sub(v.z.mul(0.51))).mul(PUBIC_PITCH);
+      const uv = proj(r).add(seedOff).toVar();
+      const du = proj(across).toVar();
+      const dv = proj(down).toVar();
+
+      const p0 = texture(pubicMap, uv).depth(int(0)).grad(du, dv).xyz.toVar();
+      const p1 = texture(pubicMap, uv).depth(int(1)).grad(du, dv).xyz.toVar();
+      const p2 = texture(pubicMap, uv).depth(int(2)).grad(du, dv).xyz.toVar();
+      const p3 = texture(pubicMap, uv).depth(int(3)).grad(du, dv).xyz.toVar();
+
+      // Broad pelvic/mons/inguinal skin envelope (subtle mottling, micro-vascularity, tension, vellus).
+      const pelvicRegion = smoothstep(0.136, 0.068, side)
+        .mul(smoothstep(0.724, 0.758, r.y))
+        .mul(smoothstep(0.952, 0.882, r.y))
+        .mul(smoothstep(0.016, 0.065, r.z))
+        .mul(gate)
+        .toVar();
+
+      // Hard inguinal V-crease guard (matches `body/pubic.ts` 1:1) so shaved shadow, regrowth
+      // and follicles stay strictly inside the mons & outer labia majora (zero inner-thigh spill).
+      const ingT = r.y.sub(0.752).div(0.165).clamp(0, 1);
+      const ingX = mix(float(0.026), float(0.112), ingT);
+      const ingKeep = smoothstep(ingX.add(0.002), ingX.sub(0.012).max(0.012), side).toVar();
+
+      // Anatomical genital clearance (clears inner vulvar cleft or penile root smoothly).
+      const pubClear = mix(
+        smoothstep(0.019, 0.03, sqrt(sq(side).add(sq(r.y.sub(0.802))))),
+        hairExclusion.mul(0.96).oneMinus(),
+        look.femalePelvis,
+      )
+        .mul(ingKeep)
+        .toVar();
+
+      // Full natural anatomical follicle zone (used for waxed smooth satin & groomed bikini flanks).
+      const natTop = mix(float(0.872), float(0.858), look.femalePelvis)
+        .add(
+          cos(
+            side
+              .div(0.058)
+              .clamp(0, 1)
+              .mul(Math.PI * 0.5),
+          ).mul(0.009),
+        )
+        .sub(sq(side.div(0.062)).mul(0.005));
+      const natBot = mix(float(0.784), float(0.744), look.femalePelvis);
+      const natTy = smoothstep(natBot, natTop.sub(0.008), r.y);
+      const natHalf = mix(
+        float(0.03),
+        mix(float(0.06), float(0.056), look.femalePelvis),
+        natTy,
+      ).mul(float(1).sub(smoothstep(natTop.sub(0.022), natTop.add(0.008), r.y).mul(0.22)));
+      const baseArea = smoothstep(natHalf.add(0.022), natHalf.sub(0.018).max(0), side)
+        .mul(smoothstep(natBot.sub(0.008), natBot.add(0.014), r.y))
+        .mul(smoothstep(natTop.add(0.024), natTop.sub(0.022), r.y))
+        .mul(smoothstep(0.02, 0.07, r.z))
+        .mul(pubClear)
+        .mul(gate)
+        .toVar();
+
+      // Current style silhouette matched 1:1 to `body/pubic.ts`.
+      const topYBase = look.pubicGeom.x;
+      const topHalfW = look.pubicGeom.y;
+      const botHalfW = look.pubicGeom.z;
+      const crisp = look.pubicGeom.w;
+      const isStrip = smoothstep(0.02, 0.014, topHalfW);
+      const majoraCover = smoothstep(0.011, 0.029, botHalfW);
+      const styleBot = mix(
+        float(0.784),
+        mix(float(0.744), float(0.79), isStrip.max(majoraCover.oneMinus().mul(0.65))),
+        look.femalePelvis,
+      );
+      const arch = cos(
+        side
+          .div(topHalfW.max(0.018))
+          .clamp(0, 1)
+          .mul(Math.PI * 0.5),
+      )
+        .mul(mix(float(0.01), float(0.0025), crisp))
+        .sub(sq(side.div(topHalfW.max(0.025))).mul(mix(float(0.0055), float(0.001), crisp)));
+      const styleTop = topYBase.add(arch).toVar();
+      const sTy = smoothstep(styleBot, styleTop.sub(0.006), r.y);
+      const sHalf = mix(botHalfW, topHalfW, sTy)
+        .mul(
+          float(1).sub(
+            smoothstep(styleTop.sub(0.022), styleTop.add(0.006), r.y).mul(
+              mix(float(0.22), float(0.04), crisp),
+            ),
+          ),
+        )
+        .toVar();
+      const latF = mix(float(0.022), float(0.0038), crisp);
+      const topF = mix(float(0.025), float(0.0055), crisp);
+      const botF = mix(float(0.014), float(0.0065), isStrip);
+      const mainStyle = smoothstep(sHalf.add(latF), sHalf.sub(latF.mul(0.85)).max(0), side)
+        .mul(smoothstep(styleBot.sub(botF.mul(0.5)), styleBot.add(botF), r.y))
+        .mul(smoothstep(styleTop.add(topF), styleTop.sub(topF), r.y))
+        .mul(smoothstep(0.02, 0.07, r.z));
+      const trailAmt = look.pubicExtra.w;
+      const trail = trailAmt
+        .mul(0.32)
+        .mul(smoothstep(0.017, 0.002, side))
+        .mul(smoothstep(0.955, topYBase.sub(0.005), r.y))
+        .mul(smoothstep(topYBase.sub(0.02), topYBase.add(0.012), r.y))
+        .mul(smoothstep(0.105, 0.132, r.z));
+      const belowComm = smoothstep(0.794, 0.778, r.y).mul(look.femalePelvis);
+      const lowerFade = mix(float(1), majoraCover, belowComm);
+      const styleArea = mainStyle
+        .add(trail)
+        .clamp(0, 1)
+        .mul(pubClear)
+        .mul(lowerFade)
+        .mul(gate)
+        .toVar();
+
+      // Groomed outer bikini flanks on sculpted styles (`triangle`, `landingStrip`).
+      const outerGroomed = look.pubicExtra.z;
+      const groomedFlanks = baseArea.sub(styleArea).max(0).mul(outerGroomed).toVar();
+      const activeFollicleZone = max(styleArea, groomedFlanks).toVar();
+
+      const bedShadow = look.pubicLook.x;
+      const stubbleDots = look.pubicLook.y;
+      const regrowthMicro = look.pubicLook.z;
+      const shaveIrrit = look.pubicLook.w;
+      const follicleRelief = look.pubicExtra.x;
+      const waxedSatin = look.pubicExtra.y;
+
+      // Gentle organic density variation from Layer 1 B (no blotchy leopard clouds).
+      const clump = mix(float(0.78), float(1.12), p1.z).toVar();
+
+      // Mip-preserving contrast lift keeps crisp 0.24 mm shaved follicles & micro-regrowth legible
+      // from macro close-up to mid-range views without washing out under trilinear mip filtering.
+      const sharpDot = max(p1.x, smoothstep(0.03, 0.3, p1.x).mul(0.68)).toVar();
+      const sharpReg = max(p1.y, smoothstep(0.025, 0.3, p1.y).mul(0.76)).toVar();
+
+      // Crisp co-registered shaved root pips + curved emerging micro-regrowth + clean follicular
+      // shading under dense hair (smooth subtle bed darkening without spotted orange smudges).
+      const dotCov = sharpDot.mul(stubbleDots).mul(mix(float(0.42), float(0.84), hairDarkness));
+      const regCov = sharpReg.mul(regrowthMicro).mul(0.9);
+      const bedDots = sharpDot.mul(bedShadow).mul(mix(float(0.24), float(0.46), hairDarkness));
+      const innerCov = max(max(dotCov, regCov), bedDots).mul(styleArea).mul(clump);
+      // Shaved/groomed outer bikini flanks retain faint residual follicular pores.
+      const flankCov = sharpDot
+        .mul(0.32)
+        .mul(groomedFlanks)
+        .mul(clump)
+        .mul(mix(float(0.32), float(0.78), hairDarkness));
+      // Whisper-fine silky transitional vellus along bikini border, lower belly & upper inner thighs.
+      const vellusBorder = p3.x
+        .mul(pelvicRegion)
+        .mul(styleArea.mul(0.8).oneMinus())
+        .mul(mix(float(0.08), float(0.18), hairDarkness));
+      hairCov.assign(max(max(innerCov, flankCov), vellusBorder).clamp(0, 0.92));
+
+      // Smooth sub-dermal root shadow on freshly shaved skin, light regrowth, and soft ambient
+      // hair-bed grounding beneath dense styles (zero blotches, calibrated across Fitzpatrick I-VI).
+      subShadow.assign(
+        stubbleDots
+          .mul(0.34)
+          .add(regrowthMicro.mul(0.1))
+          .add(bedShadow.mul(0.22))
+          .mul(hairDarkness.mul(0.72).add(0.28))
+          .mul(styleArea)
+          .mul(clump)
+          .mul(mix(float(1), float(0.55), look.tone)),
+      );
+
+      // Subtle natural pelvic imperfections:
+      // - Post-shave / regrowth perifollicular micro-erythema (fair/medium rose, deep warm umber).
+      // - Delicate pelvic/inguinal melanin mottling (L2.G) & subtle capillary warmth (L3.G).
+      const irritZone = max(styleArea.mul(outerGroomed.oneMinus()), groomedFlanks);
+      const irrit = p2.x.mul(shaveIrrit).mul(irritZone).toVar();
+      const pelvicMottle = p2.y
+        .sub(0.5)
+        .mul(pelvicRegion)
+        .mul(mix(float(0.048), float(0.13), look.tone));
+      const pelvicVasc = p3.y
+        .sub(0.48)
+        .mul(pelvicRegion)
+        .mul(mix(float(0.11), float(0.04), look.tone));
+      melDelta.assign(pelvicMottle.add(irrit.mul(mix(float(0.012), float(0.11), look.tone))));
+      bloodDelta.assign(pelvicVasc.add(irrit.mul(mix(float(0.19), float(0.03), look.tone))));
+
+      // Co-registered 40 um follicle ostia relief + subtle mons Langer's grain & tension lines.
+      const reliefGain = activeFollicleZone
+        .mul(follicleRelief)
+        .mul(0.64)
+        .add(baseArea.mul(waxedSatin).mul(0.14))
+        .add(pelvicRegion.mul(0.18))
+        .toVar();
+      const dU = p0.x.sub(0.5).mul(2);
+      const dV = p0.y.sub(0.5).mul(2);
+      bump.assign(poseSlope(vec3(dU, dV.mul(-0.86), dV.mul(-0.51))).mul(reliefGain));
+      cavDelta.assign(
+        p0.z
+          .sub(0.5)
+          .mul(activeFollicleZone.mul(follicleRelief).mul(0.62).add(pelvicRegion.mul(0.2)))
+          .add(p3.z.sub(0.5).mul(pelvicRegion).mul(0.22)),
+      );
+
+      // Surface satin luster breakup (velvety smooth waxed mons vs shaved follicular texture vs dense hair bed).
+      const satinZone = max(baseArea.mul(waxedSatin), groomedFlanks.mul(waxedSatin.max(0.45)));
+      const sheenVar = p2.z.sub(0.5);
+      roughDelta.assign(
+        satinZone
+          .mul(float(-0.052).sub(p2.z.mul(0.034)))
+          .add(styleArea.mul(bedShadow).mul(0.042))
+          .add(pelvicRegion.mul(sheenVar).mul(0.048)),
+      );
+      coatDelta.assign(
+        satinZone.mul(p2.z.mul(0.038).add(0.014)).sub(styleArea.mul(bedShadow).mul(0.03)),
+      );
+      vellusDelta.assign(p3.x.mul(pelvicRegion).mul(0.45));
+    },
+  );
+
+  return {
+    hairCov,
+    subShadow,
+    melDelta,
+    bloodDelta,
+    cavDelta,
+    roughDelta,
+    coatDelta,
+    vellusDelta,
+    bump,
+    pubicHairCol,
+  };
+}
 
 /** Continuous rest-space anatomical region weights shared by body and attached meshes:
  * - `back`: sebaceous upper/mid back, shoulders and outer glutes (Detail Layer 1)
@@ -1253,12 +1537,12 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .mul(smoothstep(-0.03, -0.075, r.z))
         .mul(0.1);
       const axillaFold = exp(
-        sq(axL.sub(0.168).div(0.032))
-          .add(sq(r.y.sub(1.298).div(0.032)))
+        sq(axL.sub(0.172).div(0.028))
+          .add(sq(r.y.sub(1.292).div(0.028)))
           .negate(),
       )
-        .mul(smoothstep(0.05, -0.015, r.z))
-        .mul(0.24);
+        .mul(smoothstep(0.028, -0.022, r.z))
+        .mul(0.22);
       landmarkOcc.assign(
         max(max(navelBowl, sternalNotch), max(max(spineFurrow, venusDimple), axillaFold))
           .mul(trunk)
@@ -1813,12 +2097,12 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
               .negate(),
           ).mul(smoothstep(0.03, -0.02, r.z).mul(0.7).add(0.3));
           const axilla = exp(
-            sq(axR.sub(0.168).div(0.038))
-              .add(sq(r.y.sub(1.298).div(0.036)))
+            sq(axR.sub(0.172).div(0.032))
+              .add(sq(r.y.sub(1.292).div(0.032)))
               .negate(),
           )
-            .mul(smoothstep(0.04, -0.015, r.z))
-            .mul(0.62);
+            .mul(smoothstep(0.024, -0.022, r.z))
+            .mul(0.56);
           jointPigment.assign(max(elbow, axilla));
         }).Else(() => {
           If(r.y.greaterThan(0.64).and(r.y.lessThan(1.08)).and(trunk.greaterThan(0.1)), () => {
@@ -1898,6 +2182,19 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         bodyScar.mul(mix(float(0.14), float(0.38), look.tone)),
       );
 
+      // Dedicated modular 4K pelvic/mons/pubic atlas: follicle ostia, shaved shadow, regrowth,
+      // waxed satin luster, and natural bikini-line skin imperfections across Fitzpatrick I-VI.
+      const pub = evalPubicSkin(
+        scans.pubic,
+        look,
+        r,
+        across,
+        down,
+        site.poseSlope,
+        bareMask.mul(trunk),
+        hairExclusion,
+      );
+
       const finish = skinFinish(look, cavity, exposed, slow, flake, roughBreak);
       microOcc.assign(finish.specOcc);
       settled.ambient.assign(mix(finish.visibility(openness, groove), 1, cover));
@@ -1906,6 +2203,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .add(faceMel.mul(mix(1.35, 2.2, look.tone)))
         .add(areolaMel)
         .add(pelvicMel)
+        .add(pub.melDelta)
         .add(inframammary.mul(mix(0.14, 0.28, look.tone)))
         .add(jointPigment.mul(mix(0.13, 0.34, look.tone)))
         .add(freckly.mul(look.tone.mul(0.42).add(1.05)))
@@ -1954,6 +2252,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .add(coldAcralFlush)
         .add(labiaShade.mul(mix(0.16, 0.07, look.tone)))
         .add(paZone.mul(mix(0.16, 0.07, look.tone)))
+        .add(pub.bloodDelta)
         .add(paint.z.mul(0.14))
         // Physiological capillary blanching / slight paling when skin is pulled taut under tension.
         .mul(skinStretch.mul(0.24).add(crest.mul(0.18)).oneMinus())
@@ -2022,46 +2321,9 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         shaved.assign(beardArea(r).mul(lips.oneMinus()).mul(look.female.oneMinus()));
       });
 
-      const pubArea = float(0).toVar();
-      If(
-        bareMask
-          .greaterThan(0)
-          .and(look.pubicDensity.greaterThan(0))
-          .and(trunk.greaterThan(0))
-          .and(r.y.greaterThan(0.75))
-          .and(r.y.lessThan(0.9))
-          .and(r.z.greaterThan(0.045))
-          .and(side.lessThan(0.085)),
-        () => {
-          const pubTop = mix(float(0.862), float(0.848), look.femalePelvis).sub(
-            sq(side.div(0.065)).mul(0.01),
-          );
-          const pubBot = mix(float(0.786), float(0.77), look.femalePelvis);
-          const pubHalf = mix(
-            float(0.022),
-            float(0.056),
-            smoothstep(pubBot, pubTop.sub(0.01), r.y),
-          );
-          const pubClear = mix(
-            smoothstep(0.017, 0.026, sqrt(sq(side).add(sq(r.y.sub(0.802))))),
-            hairExclusion.mul(0.95).oneMinus(),
-            look.femalePelvis,
-          );
-          pubArea.assign(
-            smoothstep(pubHalf.add(0.02), pubHalf.sub(0.022), side)
-              .mul(smoothstep(pubBot.sub(0.008), pubBot.add(0.016), r.y))
-              .mul(smoothstep(pubTop.add(0.022), pubTop.sub(0.024), r.y))
-              .mul(smoothstep(0.045, 0.095, r.z))
-              .mul(trunk)
-              .mul(pubClear)
-              .mul(look.pubicDensity)
-              .mul(bareMask),
-          );
-        },
-      );
       // Two-layer exact 2x2x2 Worley follicles (16 cells total vs 54 in 2x 3x3x3 MaterialX Worley).
       const edge = rooted.mul(rooted.oneMinus());
-      const follicle = where(max(max(shaved, pubArea), edge), () =>
+      const follicle = where(max(shaved, edge), () =>
         max(
           smoothstep(0.26, 0.11, worley2x2x2(r.mul(1450))),
           smoothstep(0.24, 0.1, worley2x2x2(r.mul(2250).add(4.7))).mul(0.78),
@@ -2071,7 +2333,6 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const hairLuma = look.hair.dot(vec3(0.2126, 0.7152, 0.0722));
       const hairDarkness = smoothstep(0.32, 0.03, hairLuma);
       const subDermalShadow = shaved.mul(look.stubble.mul(0.15).add(0.02)).mul(hairDarkness);
-      const pubRoot = pubArea.mul(follicle.mul(0.55).add(0.18)).mul(0.11);
       // Pale roots colour the skin far less than dark ones.
       const scalp = rooted
         .mul(0.92)
@@ -2103,8 +2364,8 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const bodyVellus = max(regions.limb.mul(0.42), regions.back.mul(0.32))
         .mul(exposed)
         .mul(float(0.32).add(bodyHairAmt.mul(0.68)));
-      vellus.addAssign(downy.mul(1.35).add(bodyVellus));
-      const covered = max(max(brow.mul(0.38), pubRoot), max(max(stubbleDots, scalp), downy));
+      vellus.addAssign(downy.mul(1.35).add(bodyVellus).add(pub.vellusDelta));
+      const covered = max(brow.mul(0.38), max(max(stubbleDots, scalp), downy));
 
       const human = skinColour(melanin, blood, look.undertone);
       const grey = human.dot(vec3(0.3, 0.55, 0.15));
@@ -2175,6 +2436,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             .add(arCav.mul(0.68))
             .add(fineTone.mul(0.86))
             .add(paTex.z.sub(0.5).mul(paZone).mul(0.55))
+            .add(pub.cavDelta)
             .sub(striae.mul(0.085))
             .sub(lashTightline.mul(0.52))
             .sub(lipSeam.mul(0.58))
@@ -2189,9 +2451,25 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           ),
         )
         .mul(mix(vec3(1), vec3(0.78, 0.8, 0.84), subDermalShadow))
+        .mul(
+          mix(
+            vec3(1),
+            mix(vec3(0.68, 0.71, 0.78), vec3(0.8, 0.78, 0.76), look.tone),
+            pub.subShadow,
+          ),
+        )
         .mul(clothShadow.mul(-0.18).add(1))
         .toVar();
-      const haired = mix(bare, look.hair.mul(0.82).add(bare.mul(0.08)), covered.clamp()).toVar();
+      const hairedBase = mix(
+        bare,
+        look.hair.mul(0.82).add(bare.mul(0.08)),
+        covered.clamp(),
+      ).toVar();
+      const haired = mix(
+        hairedBase,
+        pub.pubicHairCol.mul(0.86).add(hairedBase.mul(0.08)),
+        pub.hairCov.clamp(),
+      ).toVar();
 
       // Nails, dorsal finger creases, and subtle palm flexion lines (evaluated only on hands).
       colour.assign(haired);
@@ -2309,6 +2587,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           .mul(look.age.mul(0.22).add(0.95))
           .add(areolaBump)
           .add(paBump)
+          .add(pub.bump)
           .add(gooseBump)
           .add(stubbleBump)
           .add(strainWrinkleBump)
@@ -2345,6 +2624,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .sub(montCrown.mul(0.018))
         .add(montMoat.mul(0.014))
         .add(jointPigment.mul(0.052))
+        .add(pub.roughDelta)
         .sub(skinStretch.mul(0.048))
         .add(skinCompress.mul(0.055))
         .toVar();
@@ -2374,6 +2654,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           .add(wetRim.mul(0.56))
           .add(skinStretch.mul(0.032))
           .add(arousalFlush.mul(0.18))
+          .add(pub.coatDelta)
           .max(0)
           .mul(dry.mul(0.46).oneMinus())
           .mul(toneCoatAtten),
@@ -2568,6 +2849,11 @@ export function attachedSkinMaterial(
     let moistFilm: N = float(0);
     let moistBreakup: N = float(0.5);
     let vulvaDry: N = float(0);
+    let vulvaPubCov: N = float(0);
+    let vulvaPubSubShadow: N = float(0);
+    let vulvaPubHairCol: N = vec3(0.05);
+    let vulvaPubRough: N = float(0);
+    let vulvaPubCoat: N = float(0);
     let coldTint: N = float(0);
     let darkMul: N = float(0);
     let nail: N = float(0);
@@ -2752,15 +3038,47 @@ export function attachedSkinMaterial(
         .mul(mix(float(1), float(0.18), glansZone))
         .mul(local)
         .toVar();
+      // Seamless continuation of modular 4K pelvic/pubic follicles, shaved shadow, regrowth and
+      // waxed satin luster onto the anterior commissure & outer keratinized labia majora domes,
+      // matched 1:1 to `growMajoraPubic` so inner sulcus, minora, mucosa, and perineum stay clear.
+      const vU = uv.x.mul(invScale);
+      const vV = uv.y.mul(invScale);
+      const sExt = vU.lessThan(0.5).select(float(0.34).sub(vU), vU.sub(0.66)).div(0.32).clamp(0, 1);
+      const belowHood = smoothstep(0.22, 0.3, vV);
+      const outerDome = smoothstep(0.74, 0.84, sExt);
+      const innerCleftExcl = belowHood.mul(outerDome.oneMinus()).toVar();
+      const outerHairGate = mucosal
+        .oneMinus()
+        .mul(crepeZone.oneMinus())
+        .mul(smoothstep(0.76, 0.5, vV))
+        .toVar();
+      const vulvaPub = evalPubicSkin(
+        scans.pubic,
+        look,
+        r,
+        across,
+        down,
+        site.poseSlope,
+        outerHairGate,
+        innerCleftExcl,
+      );
+      vulvaPubCov = vulvaPub.hairCov;
+      vulvaPubSubShadow = vulvaPub.subShadow;
+      vulvaPubHairCol = vulvaPub.pubicHairCol;
+      vulvaPubRough = vulvaPub.roughDelta;
+      vulvaPubCoat = vulvaPub.coatDelta;
+
       extraBump = tanU
         .mul(vNorm.x.sub(0.5).mul(2))
         .add(tanV.mul(float(0.5).sub(vNorm.y).mul(2)))
-        .mul(reliefGain);
+        .mul(reliefGain)
+        .add(vulvaPub.bump);
       extraCavity = vNorm.z
         .sub(0.5)
         .mul(mix(float(0.32), float(0.88), crepeZone).add(mucosal.mul(0.42)))
         .mul(glansZone.mul(0.75).oneMinus())
-        .mul(local);
+        .mul(local)
+        .add(vulvaPub.cavDelta);
 
       // Fade body skin pore grain (detail.avif) off smooth mucosa & clitoral glans while keeping 1.0 at join.
       bodyMicroScale = mix(
@@ -2779,9 +3097,9 @@ export function attachedSkinMaterial(
         .max(0.08);
       // Organic high-res mottled pigment variation on labia/hood/majora (strictly 1.0 at join).
       const mottlePig = mix(float(1), vPhys.x.mul(0.72).add(0.64), local);
-      const outerMel = baseMel.add(
-        marginPig.mul(mix(labialGain, regionalGain, join)).mul(mottlePig),
-      );
+      const outerMel = baseMel
+        .add(marginPig.mul(mix(labialGain, regionalGain, join)).mul(mottlePig))
+        .add(vulvaPub.melDelta);
 
       // Non-keratinized mucosa inside Hart's line has significantly lower melanin across ALL
       // Fitzpatrick I-VI skin tones while keeping glans harmoniously warm on deep skin.
@@ -2827,6 +3145,7 @@ export function attachedSkinMaterial(
         .add(mucosalBlood)
         .add(glansBlood)
         .add(arousalBlood)
+        .add(vulvaPub.bloodDelta)
         .sub(coldVasoconstrict)
         .max(0.04)
         .toVar();
@@ -2955,8 +3274,20 @@ export function attachedSkinMaterial(
           .max(0.05),
       );
 
-    // Toenails & cuticle folds (kind === "foot").
-    colour = bare;
+    // Toenails & cuticle folds (kind === "foot"), plus outer-majora pubic follicle shading.
+    colour = isFemaleVulva
+      ? mix(
+          bare.mul(
+            mix(
+              vec3(1),
+              mix(vec3(0.68, 0.71, 0.78), vec3(0.8, 0.78, 0.76), look.tone),
+              vulvaPubSubShadow,
+            ),
+          ),
+          vulvaPubHairCol.mul(0.86).add(bare.mul(0.08)),
+          vulvaPubCov.clamp(),
+        )
+      : bare;
     if (!isPelvis && !isNipple) {
       const nailVar = float(0).toVar();
       // The joint lies just behind the cuticle in each toe's own chart.
@@ -2995,6 +3326,7 @@ export function attachedSkinMaterial(
             .add(vulvaDry.mul(0.088))
             .add(rugaeAmt.mul(0.055))
             .add(matteCrepe.mul(0.11))
+            .add(vulvaPubRough)
             .sub(moistFilm.mul(0.14))
             .sub(glansLike.mul(0.06))
         : finish.roughness
@@ -3041,7 +3373,7 @@ export function attachedSkinMaterial(
         : mix(look.tone.mul(0.35).oneMinus(), float(0.85), mucosa.mul(0.7));
     const skinCoat = (
       isFemaleVulva
-        ? finish.coat.mul(matteCrepe.mul(0.68).oneMinus()).add(wetness)
+        ? finish.coat.mul(matteCrepe.mul(0.68).oneMinus()).add(vulvaPubCoat).add(wetness)
         : finish.coat.add(wetness)
     )
       .max(0)

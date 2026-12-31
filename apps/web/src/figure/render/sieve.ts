@@ -366,60 +366,67 @@ export class Sieve {
             };
           })()
         : null;
-      const aProj = project(first, width, filter, shift);
-      const a = aProj.pos.toVar();
-      const aReach = aProj.reach.toVar();
-      const aSolid = solidEnd ? solidEnd(page, aProj.along, a.w) : null;
-      const aRatio = aSolid ? aSolid.ratio : float(0).toVar();
-      const aThresh = aSolid ? aSolid.thresh : float(0).toVar();
-      Loop(
-        { start: uint(0), end: min(uint(32), each.sub(1).sub(page)), type: "uint", condition: "<" },
-        ({ i }: { i: N }) => {
-          const bProj = project(first.add(i).add(1), width, filter, shift);
-          const b = bProj.pos.toVar();
-          const bReach = bProj.reach.toVar();
-          const bSolid = solidEnd ? solidEnd(page.add(i).add(1), bProj.along, b.w) : null;
-          const wantsSolid =
-            aSolid && bSolid
-              ? max(aRatio, bSolid.ratio).greaterThan(min(aThresh, bSolid.thresh)).toVar()
-              : bool(true).toVar();
-          const needsHiZ = isVeil ? wantsSolid.or(isVeil) : wantsSolid;
-          If(needsHiZ, () => {
-            const seen = bool(true).toVar();
-            const away = min(a.w, b.w).toVar();
-            // What reaches behind the eye has no place in the picture to look at.
-            If(away.greaterThan(0.05), () => {
-              const reach = max(aReach, bReach).toVar();
-              seen.assign(depths.shows(a, b, reach));
-            });
-            If(seen, () => {
-              const piece = first.add(i);
-              If(wantsSolid, () => {
-                const bit = uint(1).shiftLeft(i).toVar();
-                const known = before.bitAnd(bit).notEqual(0).and(strand.lessThan(this.retained));
-                after.assign(after.bitOr(bit));
-                If(known, () => {
-                  list.element(atomicAdd(draws.element(1), uint(1))).assign(piece);
-                }).Else(() => {
-                  const slot = atomicAdd(draws.element(6), uint(1));
-                  list.element(lastPiece.sub(slot)).assign(piece);
-                });
+      If(width.greaterThan(0), () => {
+        const aProj = project(first, width, filter, shift);
+        const a = aProj.pos.toVar();
+        const aReach = aProj.reach.toVar();
+        const aSolid = solidEnd ? solidEnd(page, aProj.along, a.w) : null;
+        const aRatio = aSolid ? aSolid.ratio : float(0).toVar();
+        const aThresh = aSolid ? aSolid.thresh : float(0).toVar();
+        Loop(
+          {
+            start: uint(0),
+            end: min(uint(32), each.sub(1).sub(page)),
+            type: "uint",
+            condition: "<",
+          },
+          ({ i }: { i: N }) => {
+            const bProj = project(first.add(i).add(1), width, filter, shift);
+            const b = bProj.pos.toVar();
+            const bReach = bProj.reach.toVar();
+            const bSolid = solidEnd ? solidEnd(page.add(i).add(1), bProj.along, b.w) : null;
+            const wantsSolid =
+              aSolid && bSolid
+                ? max(aRatio, bSolid.ratio).greaterThan(min(aThresh, bSolid.thresh)).toVar()
+                : bool(true).toVar();
+            const needsHiZ = isVeil ? wantsSolid.or(isVeil) : wantsSolid;
+            If(needsHiZ, () => {
+              const seen = bool(true).toVar();
+              const away = min(a.w, b.w).toVar();
+              // What reaches behind the eye has no place in the picture to look at.
+              If(away.greaterThan(0.05), () => {
+                const reach = max(aReach, bReach).toVar();
+                seen.assign(depths.shows(a, b, reach));
               });
-              if (isVeil && veilMask) {
-                If(isVeil, () => {
-                  veilMask.assign(veilMask.bitOr(uint(1).shiftLeft(i)));
+              If(seen, () => {
+                const piece = first.add(i);
+                If(wantsSolid, () => {
+                  const bit = uint(1).shiftLeft(i).toVar();
+                  const known = before.bitAnd(bit).notEqual(0).and(strand.lessThan(this.retained));
+                  after.assign(after.bitOr(bit));
+                  If(known, () => {
+                    list.element(atomicAdd(draws.element(1), uint(1))).assign(piece);
+                  }).Else(() => {
+                    const slot = atomicAdd(draws.element(6), uint(1));
+                    list.element(lastPiece.sub(slot)).assign(piece);
+                  });
                 });
-              }
+                if (isVeil && veilMask) {
+                  If(isVeil, () => {
+                    veilMask.assign(veilMask.bitOr(uint(1).shiftLeft(i)));
+                  });
+                }
+              });
             });
-          });
-          a.assign(b);
-          aReach.assign(bReach);
-          if (bSolid) {
-            aRatio.assign(bSolid.ratio);
-            aThresh.assign(bSolid.thresh);
-          }
-        },
-      );
+            a.assign(b);
+            aReach.assign(bReach);
+            if (bSolid) {
+              aRatio.assign(bSolid.ratio);
+              aThresh.assign(bSolid.thresh);
+            }
+          },
+        );
+      });
       marks.element(instanceIndex).assign(after);
       if (isVeil && veilMask && veilMasksBuf && veilStep) {
         If(isVeil, () => {

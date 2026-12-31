@@ -80,11 +80,17 @@ function supportAxilla(
     const rz = rest[i + 2]! - rest[c + 2]!;
     const ux = (x - T[c]!) * scale;
     const uz = (z - T[c + 2]!) * scale;
-    // Keep the fold open front to back. Restoring the scan's full
-    // lateral span below the crease would carve into the hanging arm.
-    bindings[p] = ux - rx;
+    // Keep the fold open front to back everywhere inside the axilla, but
+    // confine open-arm lateral (X) restoration to the deep posterior armpit
+    // recess where the lowered arm can fold across the chest lip. On the
+    // anterior chest/shoulder wall and upper deltoid, lowering the arm
+    // legitimately narrows X relative to the axillary anchor, so restoring
+    // open-arm X offsets there pulls skin medially and carves a vertical
+    // crease along the inner mask edge.
+    const deepRear = smooth(0.025, -0.02, z) * smooth(1.345, 1.295, y);
+    bindings[p] = (ux - rx) * deepRear;
     bindings[p + 1] = center;
-    bindings[p + 2] = uz - rz;
+    bindings[p + 2] = (uz - rz) * smooth(0.075, 0.025, z);
     bindings[p + 3] = w;
     // The center's own correction is zero. Limit the vector as a whole
     // with a smooth transition so it cannot make a ridge in the skin.
@@ -443,8 +449,8 @@ export function contactSlope(
       total += weight * lever;
       moment += weight * at;
     }
-    if (left >= right) return clamp(0, right, left);
-    slope = step ? moment / total : (left + right) * 0.5;
+    if (left >= right) return clamp(clamp(0, right, left), -1, 1);
+    slope = clamp(step ? moment / total : (left + right) * 0.5, -1, 1);
   }
   return slope;
 }

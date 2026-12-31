@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readFigure } from "../figure/read.ts";
 import { readMemoryCastLine } from "../memory/cast.ts";
 import { castSheetEntrySchema } from "./register.ts";
 import { upgradeCastDetails, upgradeCastEntries, upgradeCastLine } from "./upgrade.ts";
@@ -22,6 +23,41 @@ describe("the body's one text as a field per part", () => {
       "full breasts, a little uneven, and a scar, shaved pussy",
       { breasts: "full breasts, a little uneven, and a scar", genitals: "shaved pussy" },
     ],
+    ["full breasts, hairless buttocks", { breasts: "full breasts", ass: "hairless buttocks" }],
+    [
+      "full breasts and a hairless, round ass",
+      { breasts: "full breasts", ass: "a hairless, round ass" },
+    ],
+    [
+      "full breasts and hairless, round buttocks",
+      { breasts: "full breasts", ass: "hairless, round buttocks" },
+    ],
+    [
+      "flat chest and naturally hairless, round buttocks",
+      { breasts: "flat chest", ass: "naturally hairless, round buttocks" },
+    ],
+    [
+      "waxed, full breasts, round ass",
+      { genitals: "waxed", breasts: "full breasts", ass: "round ass" },
+    ],
+    [
+      "full breasts, a short, trimmed strip and a round ass",
+      { breasts: "full breasts", genitals: "a short, trimmed strip", ass: "a round ass" },
+    ],
+    [
+      "uncut penis, hairless groin, a round ass",
+      { genitals: "uncut penis, hairless groin", ass: "a round ass" },
+    ],
+    [
+      "uncut penis, hairless crotch, a round ass",
+      { genitals: "uncut penis, hairless crotch", ass: "a round ass" },
+    ],
+    [
+      "full breasts, a landing strip, round ass",
+      { breasts: "full breasts", genitals: "a landing strip", ass: "round ass" },
+    ],
+    ["full breasts, Brazilian by birth", { breasts: "full breasts, Brazilian by birth" }],
+    ["hairless chest", { breasts: "hairless chest" }],
     ["volle Brüste, rasiert", { genitals: "volle Brüste, rasiert" }],
     ["", {}],
   ])("cuts %j where another part begins", (intimate, parts) => {
@@ -38,6 +74,51 @@ describe("the body's one text as a field per part", () => {
     ).toEqual({ ...halves, taboos: "pain." });
     const plain = { fetishes: "praise" };
     expect(upgradeCastDetails(plain)).toBe(plain);
+  });
+
+  it("preserves grooming and unrelated measurements through legacy migration into readFigure", () => {
+    const anchorOf = (intimate: string) => ({
+      anchor: {
+        name: "Test",
+        gender: "male" as const,
+        age: "28",
+        height: "",
+        weight: "",
+        build: "",
+        ethnicity: "",
+        skin: "",
+        face: "",
+        eyes: "",
+        hair: "",
+        experience: "",
+        relationship: "",
+        personality: "",
+        fetishes: "",
+        taboos: "",
+        breasts: "",
+        genitals: "",
+        ass: "",
+        ...(upgradeCastDetails({ intimate }) as Record<string, string>),
+      },
+    });
+    const base = readFigure(anchorOf("flat chest, dark regrowth and a round ass"), 42);
+    const modified = readFigure(anchorOf("flat chest, a short, dark regrowth and a round ass"), 42);
+    expect(modified.pubic).toBe("regrowth");
+    expect(modified.intimate.penis.erectLength).toBeCloseTo(base.intimate.penis.erectLength, 6);
+    expect(modified.intimate.penis.erectGirth).toBeCloseTo(base.intimate.penis.erectGirth, 6);
+    const strip = readFigure(anchorOf("flat chest, a short, trimmed strip and a round ass"), 42);
+    expect(strip.pubic).toBe("landingStrip");
+    expect(strip.intimate.penis.erectLength).toBeCloseTo(base.intimate.penis.erectLength, 6);
+    const amp = readFigure(anchorOf("flat chest, a short & thick regrowth and a round ass"), 42);
+    expect(amp.pubic).toBe("regrowth");
+    expect(amp.intimate.penis.erectLength).toBeCloseTo(base.intimate.penis.erectLength, 6);
+    const scar = readFigure(anchorOf("flat chest, a short groin scar and a round ass"), 42);
+    expect(scar.pubic).toBe("natural");
+    expect(scar.intimate.penis.erectLength).toBeCloseTo(base.intimate.penis.erectLength, 6);
+    const cmScar = readFigure(anchorOf("flat chest, a 7 cm groin scar and a round ass"), 42);
+    expect(cmScar.intimate.penis.erectLength).toBeCloseTo(base.intimate.penis.erectLength, 6);
+    const groin = readFigure(anchorOf("uncut penis, hairless groin, a round ass"), 42);
+    expect(groin.pubic).toBe("none");
   });
 
   it("loses no word and lengthens no part, whatever the text", () => {

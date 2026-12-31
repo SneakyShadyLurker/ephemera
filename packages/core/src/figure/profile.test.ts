@@ -436,6 +436,51 @@ describe("a saved figure", () => {
     expect(profile.subjects).toEqual([current]);
     expect(current.version).toBe(FIGURE_PROFILE_VERSION);
     expect(rebindProfileToSheet(profile, [entry]).changed).toBe(false);
+
+    // Promoting a pre-v13 subject with a coarse legacy pubic extraction ("none" / "trimmed")
+    // adopts the card's more specific explicit style and keeps it across later unrelated edits,
+    // while a fresh extraction sharing a v12 prior for identity is never overwritten.
+    for (const [genitals, expected] of [
+      ["freshly shaved", "shaved"],
+      ["shaved into a triangle", "triangle"],
+      ["shaved except for a landing strip", "landingStrip"],
+    ] as const) {
+      const styledEntry = entryOf(2, "Nadia", { genitals });
+      const v12Row = {
+        ...resolveFigureSubject({
+          entry: styledEntry,
+          extracted: { name: "Nadia", pubic: "none" },
+        }),
+        version: 12,
+      };
+      const { profile: promoted } = rebindProfileToSheet(profileOf([v12Row]), [styledEntry]);
+      expect(promoted.subjects[0]?.spec.pubic, genitals).toBe(expected);
+      expect(promoted.subjects[0]?.extracted?.pubic, genitals).toBe(expected);
+      const afterUnrelatedEdit = resolveFigureSubject({
+        entry: styledEntry,
+        extracted: promoted.subjects[0]?.extracted,
+        prior: promoted.subjects[0],
+        overrides: { height: 170 },
+      });
+      expect(afterUnrelatedEdit.spec.pubic, genitals).toBe(expected);
+    }
+    const changedEntry = entryOf(2, "Nadia", {
+      genitals: "Previously waxed, now naturally hairless",
+    });
+    const v12Prior = {
+      ...resolveFigureSubject({
+        entry: entryOf(2, "Nadia", { genitals: "waxed" }),
+        extracted: { name: "Nadia", pubic: "none" },
+      }),
+      version: 12,
+    };
+    const freshAfterChange = resolveFigureSubject({
+      entry: changedEntry,
+      extracted: { name: "Nadia", pubic: "none" },
+      prior: v12Prior,
+    });
+    expect(freshAfterChange.spec.pubic).toBe("none");
+    expect(freshAfterChange.extracted?.pubic).toBe("none");
   });
 
   it("keeps an edit an absolute value or a shift, as it was when it was made", () => {
