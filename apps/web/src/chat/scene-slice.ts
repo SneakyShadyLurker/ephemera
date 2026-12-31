@@ -115,7 +115,7 @@ export interface ScenePassage {
 }
 
 /** Someone of the cast to portray: `notes` is what the player knows of them (`castPersonNotes`). */
-export interface ScenePerson {
+interface ScenePerson {
   entryId: string;
   name: string;
   notes: string;

@@ -17,6 +17,7 @@ import {
   REQUEST_TIMEOUT,
   type ReportLine,
   type StoredWorkflow,
+  type settingsResponseSchema,
   stripEphemeraKey,
   titleOf,
   utf8Bytes,
@@ -31,7 +32,6 @@ import {
   withoutMeta,
   withoutUndefined,
   workflowCreateSchema,
-  type workflowDeleteResponseSchema,
   workflowGraphReplaceSchema,
   workflowInspectSchema,
   workflowPatchSchema,
@@ -551,7 +551,7 @@ export function createWorkflowsApi(store: WorkflowStoreFor, deps: WorkflowsDeps)
       return c.json(
         {
           settings: shown(c.var.user.stores.settings.get(), deps.catalogFor(c)),
-        } satisfies z.input<typeof workflowDeleteResponseSchema>,
+        } satisfies z.input<typeof settingsResponseSchema>,
         200,
       );
     });

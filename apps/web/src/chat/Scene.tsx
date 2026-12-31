@@ -308,7 +308,7 @@ export function useScene(id: string, near: boolean): SceneProps | null {
   };
 }
 
-export interface SceneProps {
+interface SceneProps {
   id: string;
   run: SceneRun;
   caption: string;
@@ -480,7 +480,7 @@ const busyWith = (run: SceneRun) => run.status === "running";
  * A picture over the column's frame, whatever the frame holds: the art fills
  * it, and a try still without one speaks from a small plate at its foot.
  */
-export function SceneInFrame({
+function SceneInFrame({
   scene,
   placeRef,
 }: {

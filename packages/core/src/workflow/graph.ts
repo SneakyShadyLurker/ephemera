@@ -47,7 +47,7 @@ export const WORKFLOW_LIMITS = {
 /** Printable text with no Unicode control characters. */
 export const NO_CONTROL_CHARS = /^[^\p{Cc}]+$/u;
 
-export const WORKFLOW_FORMATS = ["api", "ui"] as const;
+const WORKFLOW_FORMATS = ["api", "ui"] as const;
 export const workflowFormatSchema = z.enum(WORKFLOW_FORMATS);
 export type WorkflowFormat = z.infer<typeof workflowFormatSchema>;
 
@@ -93,7 +93,7 @@ export const classTypeSchema = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/);
 const nestedKeySchema = safeKey(/^[^\p{Cc}]{1,128}$/u);
 
 /** One input value: a bounded JSON value, which a link `[nodeId, slot]` is too. */
-export const inputValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
+const inputValueSchema: z.ZodType<JsonValue> = z.lazy(() =>
   z.union([
     z.string().max(WORKFLOW_LIMITS.stringLength),
     z.number(),

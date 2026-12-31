@@ -26,9 +26,9 @@ export const SDXL_OBJECT_INFO: Record<string, unknown> = sdxlObjectInfo;
 export const SDXL_CHECKPOINT = "sdxl-base.safetensors";
 
 /** The stock export's positive prompt, in both formats. */
-export const SDXL_PROMPT = "a lighthouse at dusk";
+const SDXL_PROMPT = "a lighthouse at dusk";
 
-export type WorkflowUpload = UploadFile;
+type WorkflowUpload = UploadFile;
 
 const upload = (name: string, source: unknown): WorkflowUpload => jsonUpload(name, source, true);
 
@@ -61,8 +61,7 @@ function uiWorkflow(prompt: string): UiWorkflow {
 }
 
 /** The clean case: one saver, every place found. */
-export const cleanUiFile = (prompt = SDXL_PROMPT, name = "sdxl-basic.json") =>
-  upload(name, uiWorkflow(prompt));
+export const cleanUiFile = (prompt = SDXL_PROMPT) => upload("sdxl-basic.json", uiWorkflow(prompt));
 
 /** The title of the second saver in `twoSaverUiFile`. */
 export const SECOND_SAVER = "Save for print";
@@ -71,7 +70,7 @@ export const SECOND_SAVER = "Save for print";
  * The clean workflow with a second SaveImage (node 9) on the decoded image,
  * so the image output is the owner's choice.
  */
-export function twoSaverUiFile(name = "sdxl-two-savers.json"): WorkflowUpload {
+export function twoSaverUiFile(): WorkflowUpload {
   const workflow = uiWorkflow(SDXL_PROMPT);
   const saver = workflow.nodes.find((node) => node.type === "SaveImage");
   const decode = workflow.nodes.find((node) => node.type === "VAEDecode");
@@ -93,14 +92,14 @@ export function twoSaverUiFile(name = "sdxl-two-savers.json"): WorkflowUpload {
   workflow.links.push([link, decode.id, 0, second.id, 0, "IMAGE"]);
   workflow.last_node_id = second.id;
   workflow.last_link_id = link;
-  return upload(name, workflow);
+  return upload("sdxl-two-savers.json", workflow);
 }
 
 /** The API export, its positive prompt holding `prompt`. */
-export function apiFile(prompt = SDXL_PROMPT, name = "sdxl-basic.api.json"): WorkflowUpload {
+export function apiFile(prompt = SDXL_PROMPT): WorkflowUpload {
   const graph = structuredClone(sdxlApi);
   graph["2"].inputs.text = prompt;
-  return upload(name, graph);
+  return upload("sdxl-basic.api.json", graph);
 }
 
 /** The import panel, named by its heading: "Import a workflow" or "Replace the file of <name>". */
@@ -147,8 +146,8 @@ export async function openImport(page: Page, file: WorkflowUpload): Promise<Loca
  * The clean UI file imported and saved as `name` from Settings, already
  * open: the panel closes and the row is listed under Yours, ready.
  */
-export async function importWorkflow(page: Page, name: string, file = cleanUiFile()) {
-  const panel = await openImport(page, file);
+export async function importWorkflow(page: Page, name: string) {
+  const panel = await openImport(page, cleanUiFile());
   await expect(panel.getByRole("status")).toHaveText("Every node and model file is there.");
   await panel.getByRole("textbox", { name: "Name", exact: true }).fill(name);
   await panel.getByRole("button", { name: "Save workflow", exact: true }).click();
