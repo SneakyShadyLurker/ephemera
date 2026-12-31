@@ -14,7 +14,6 @@ import {
   type ReworkEvent,
   type ReworkField,
   type ReworkPlacement,
-  type ReworkProblem,
   type ReworkRequest,
   readChanges,
   reworkCardSchema,
@@ -22,7 +21,6 @@ import {
 import { createStore } from "zustand/vanilla";
 import { effortOf } from "../creator/art-slice.ts";
 import { SignedOut } from "../signin/signin.ts";
-import { clearWordDiffs } from "./tracked.ts";
 
 /*
  * AI Rework's session (PRINCIPLES.md 1): the owner's request, the model's
@@ -136,8 +134,6 @@ export interface ReworkState {
   parsedUpTo: number;
   /** Every change read, in arrival order. */
   changes: ReviewChange[];
-  /** Closed blocks that could not be read at all. */
-  malformed: number;
   /** The model's summary, once the answer is complete. */
   summary: string | null;
   /**
@@ -151,8 +147,6 @@ export interface ReworkState {
    */
   failure: ReworkErrorCode | Refused | "stream" | null;
   retryAfterS: number | null;
-  /** What is wrong with a complete answer as a whole. */
-  problems: ReworkProblem[];
   /** Set when Apply refused the accepted changes; cleared by the next decision. */
   applyProblem: ApplyProblem | null;
   /** After Apply, until Done, another rework or leaving the sheet. */
@@ -208,23 +202,16 @@ interface ReworkDeps {
   signedIn?: () => boolean;
   /** Told whether the model is writing, for the navigation lamp's pace. */
   writing?: (writing: boolean) => void;
-  /**
-   * Forgets the tab's word diffs when the run's drafts are dropped. A store
-   * among several (the collection's cards) leaves that to its owner, so one
-   * card starting does not cost the open reviews their diffs.
-   */
-  clearWordDiffs?: () => void;
 }
 
-/** While the model works or its changes are under review, the sheet takes no edits. */
 /**
  * A run as its surfaces show it: everything but the answer's raw text and
  * reading position, which change with every streamed delta.
  */
-export type ReworkView = Omit<ReworkState, "answer" | "parsedUpTo" | "malformed">;
-export const reworkView = ({ answer, parsedUpTo, malformed, ...view }: ReworkState): ReworkView =>
-  view;
+export type ReworkView = Omit<ReworkState, "answer" | "parsedUpTo">;
+export const reworkView = ({ answer, parsedUpTo, ...view }: ReworkState): ReworkView => view;
 
+/** While the model works or its changes are under review, the sheet takes no edits. */
 export const isLocked = (state: Pick<ReworkState, "phase">): boolean =>
   state.phase === "working" || state.phase === "waiting" || state.phase === "review";
 
@@ -315,12 +302,10 @@ type Run = Pick<
   | "answer"
   | "parsedUpTo"
   | "changes"
-  | "malformed"
   | "summary"
   | "ended"
   | "failure"
   | "retryAfterS"
-  | "problems"
   | "applyProblem"
   | "applied"
 >;
@@ -332,12 +317,10 @@ const NO_RUN: Run = {
   answer: "",
   parsedUpTo: 0,
   changes: [],
-  malformed: 0,
   summary: null,
   ended: null,
   failure: null,
   retryAfterS: null,
-  problems: [],
   applyProblem: null,
   applied: null,
 };
@@ -354,7 +337,6 @@ const EMPTY: Run &
 
 export function createReworkStore(deps: ReworkDeps) {
   const signedIn = deps.signedIn ?? (() => true);
-  const forgetDiffs = deps.clearWordDiffs ?? clearWordDiffs;
 
   const store = createStore<ReworkState>()((set, get) => {
     let controller: AbortController | undefined;
@@ -370,7 +352,6 @@ export function createReworkStore(deps: ReworkDeps) {
       controller = undefined;
       sent = undefined;
       raw = [];
-      forgetDiffs();
       return get().epoch + 1;
     };
 
@@ -395,7 +376,6 @@ export function createReworkStore(deps: ReworkDeps) {
         });
         return {
           parsedUpTo: read.next,
-          malformed: state.malformed + read.malformed,
           changes: [...state.changes, ...fresh],
         };
       });
@@ -427,12 +407,9 @@ export function createReworkStore(deps: ReworkDeps) {
             readNew(base);
           } else if (event.type === "reset" || event.type === "error") {
             const discard = event.type === "reset" || event.code === "upstream_refused";
-            if (discard) {
-              raw = [];
-              forgetDiffs();
-            }
+            if (discard) raw = [];
             set({
-              ...(discard ? { answer: "", parsedUpTo: 0, changes: [], malformed: 0 } : {}),
+              ...(discard ? { answer: "", parsedUpTo: 0, changes: [] } : {}),
               ...(event.type === "error"
                 ? {
                     phase: "review" as const,
@@ -453,7 +430,6 @@ export function createReworkStore(deps: ReworkDeps) {
             set({
               phase: "review",
               ...(cut ? { ended: "failed", failure: "stream" } : { ended: "complete" }),
-              problems: event.problems,
               summary,
             });
           }

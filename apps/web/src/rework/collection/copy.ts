@@ -44,7 +44,7 @@ export const FAILURE: Record<CardFailure, string> = {
 };
 
 /** A row's status: its words, whether they report a failure, and whether the card is being read. */
-export interface RowStatus {
+interface RowStatus {
   text: string;
   failure: boolean;
   reading: boolean;
@@ -113,7 +113,7 @@ export function runSummary(
 }
 
 /** What the dock says: its line, quiet counts beside it, what it announces, and whether it is a failure. */
-export interface DockLine {
+interface DockLine {
   line: string;
   meta: string | null;
   announce: string;

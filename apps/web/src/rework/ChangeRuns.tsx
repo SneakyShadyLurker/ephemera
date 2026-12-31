@@ -1,14 +1,14 @@
-import { Fragment, type ReactNode, useRef } from "react";
+import { type ReactNode, useRef } from "react";
 import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { DisclosureChevron, SUMMARY_LINE } from "@/components/ui/disclosure";
 import { cn } from "@/lib/cn";
 import { COMPACT_LABEL } from "@/sheet/fields.ts";
-import type { Run, Segment } from "./tracked.ts";
+import type { Segment } from "./tracked.ts";
 
 /*
- * One change as the review shows it in its field: the word diff, the
- * model's reason and the owner's decision. Model output reaches
+ * One change as the review shows it in its field: the passage it
+ * replaces, its replacement, the model's reason and the owner's decision. Model output reaches
  * the DOM only as text nodes (PRINCIPLES.md 3): no Markdown, no HTML.
  */
 
@@ -64,36 +64,6 @@ export function Inserted({
     </span>
   );
 }
-
-/**
- * A hair of space where struck and inserted words meet. Its own element, as
- * a margin on the insertion would repeat on every line it wraps to.
- */
-const Gap = () => <span aria-hidden className="inline-block w-1" />;
-
-/** A word diff as text: kept runs plain, struck and inserted runs marked. */
-export function Runs({ runs }: { runs: readonly Run[] }) {
-  return runs.map((run, index) => {
-    // Runs of one diff never reorder, so their place is their identity.
-    const key = `${index}:${run.kind}`;
-    if (run.kind === "del") return <Deleted key={key} text={run.text} />;
-    if (run.kind === "ins") {
-      return runs[index - 1]?.kind === "del" ? (
-        <Fragment key={key}>
-          <Gap />
-          <Inserted text={run.text} />
-        </Fragment>
-      ) : (
-        <Inserted key={key} text={run.text} />
-      );
-    }
-    return <span key={key}>{run.text}</span>;
-  });
-}
-
-/** Whether a change only adds: rejecting it folds it away rather than swapping emphasis. */
-const isPureInsertion = (runs: readonly Run[]): boolean =>
-  runs.length > 0 && runs.every((run) => run.kind === "ins");
 
 /**
  * The reason and the decision for a change: under it, or for a change in
@@ -214,7 +184,8 @@ export function ChangeRuns({
   decision: Decision;
   children?: ReactNode;
 }) {
-  const pure = isPureInsertion(change.runs);
+  // A change that only adds folds away when rejected rather than swapping emphasis.
+  const pure = change.find === "" && change.replace !== "";
   const rejected = decision === "rejected";
   const longRemoved = change.find.length > 160 || /[\r\n]/.test(change.find);
   return (
