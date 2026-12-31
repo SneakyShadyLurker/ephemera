@@ -19,6 +19,4 @@ export function noteBuild(response: Response): void {
 }
 
 /** Whether a response named another build than this tab's. */
-export const behindServer = (): boolean => behind.getState();
-
 export const useBehindServer = (): boolean => useStore(behind);

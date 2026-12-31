@@ -1,7 +1,7 @@
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 
-export type InFlightSource = "creator" | "sheet-art" | "rework" | "collection";
+type InFlightSource = "creator" | "sheet-art" | "rework" | "collection";
 
 /**
  * Presentation-only in-flight registry for non-chat background work (creator,
