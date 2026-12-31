@@ -153,6 +153,7 @@ export const FACE_REGIONS = [
 ] as const;
 export type FaceTrait = (typeof FACE_REGIONS)[number][1][number][0];
 export type FaceValues = Partial<Record<FaceTrait, number>>;
+export type FaceVariation = { readonly masks: number[]; readonly weight: number };
 export const FACE_TRAITS: readonly FaceTrait[] = FACE_REGIONS.flatMap(([, items]) =>
   items.map(([name]) => name),
 );
@@ -180,14 +181,23 @@ export const isFaceShift = (face: FaceValues, key: FaceTrait, portrait = false) 
     ? isFaceShape(key)
     : face[key] === undefined && (MEASURED_FACE_TRAITS as readonly FaceTrait[]).includes(key);
 
+function detail(h: number) {
+  h = Math.imul(h ^ (h >>> 16), 0x7feb352d);
+  h = Math.imul(h ^ (h >>> 15), 0x846ca68b);
+  h ^= h >>> 16;
+  return ((h & 1023) + ((h >>> 10) & 1023) + ((h >>> 20) & 1023)) / 1023 - 1.5;
+}
+
 /** One stable stream per detail. Adding or locking a feature never rerolls the others.
  * Named measurements are handled by the model solve. Marks require evidence. */
 export function faceValues({
   face,
   seed,
+  faceVariation,
 }: {
   face: Readonly<FaceValues>;
   seed: number;
+  faceVariation?: FaceVariation;
 }): Record<FaceTrait, number> {
   const values = {} as Record<FaceTrait, number>;
   for (const trait of FACE_TRAITS) {
@@ -207,10 +217,17 @@ export function faceValues({
     }
     let h = seed ^ 0x64d12ca1;
     for (let i = 0; i < trait.length; i++) h = Math.imul(h ^ trait.charCodeAt(i), 16777619);
-    h = Math.imul(h ^ (h >>> 16), 0x7feb352d);
-    h = Math.imul(h ^ (h >>> 15), 0x846ca68b);
-    h ^= h >>> 16;
-    const variation = ((h & 1023) + ((h >>> 10) & 1023) + ((h >>> 20) & 1023)) / 1023 - 1.5;
+    let variation = detail(h);
+    if (faceVariation && (isFaceShape(trait) || trait.startsWith("brow"))) {
+      // Share the variation between this person and the individual draw
+      // within each reference. Keep the same variance and original bounds.
+      // No reference dictates a particular brow, eyelid or lip contour.
+      const { masks, weight } = faceVariation;
+      const share = 0.8 * Math.min(weight, 1 / masks.length);
+      variation *= Math.sqrt(1 - masks.length * share ** 2);
+      for (const mask of masks) variation += share * detail(h ^ mask);
+      variation = Math.max(-1.5, Math.min(1.5, variation));
+    }
     values[trait] = variation * (trait.endsWith("Balance") || trait === "noseBend" ? 0.78 : 1.26);
   }
   return values;

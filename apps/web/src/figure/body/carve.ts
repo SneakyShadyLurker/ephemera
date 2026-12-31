@@ -13,12 +13,10 @@ const weight = (x: number, y: number) => Math.exp(-x * x - y * y);
  */
 export function sculpt(
   model: BodyModel,
-  person: Features,
+  f: Readonly<Record<FaceTrait, number>>,
   delta: Float32Array,
-  only?: ReadonlySet<FaceTrait>,
+  editsOnly = false,
 ) {
-  const f = faceValues(person);
-  if (only) for (const key of Object.keys(f) as FaceTrait[]) if (!only.has(key)) f[key] = 0;
   const {
     template,
     facial: { vertices, lining },
@@ -95,7 +93,8 @@ export function sculpt(
         f.noseBend * 1.65 * weight(x / 15, (y - 1574) / 16) * nasal +
         f.tipWidth * 0.255 * x * tip * nasal;
       dy += f.nostrilTilt * (1.05 * wing - 0.52 * rimN);
-      dz += f.wingThickness * (0.78 * wing - 0.42 * rimN) + (only ? 0 : 0.34 * wing - 0.28 * rimN);
+      dz +=
+        f.wingThickness * (0.78 * wing - 0.42 * rimN) + (editsOnly ? 0 : 0.34 * wing - 0.28 * rimN);
       // The distal wing stays pinned horizontally. The control affects
       // rim thickness and nasal depth, never the stated horizontal span.
       if (y < 1576 && a > 12 && z > 124)

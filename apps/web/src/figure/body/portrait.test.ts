@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
-import { emptyCastAnchor, profileToFigureSpec, resolveFigureSubject } from "@ephemera/core";
+import {
+  emptyCastAnchor,
+  FACE_TRAITS,
+  faceValues,
+  isFaceShape,
+  profileToFigureSpec,
+  resolveFigureSubject,
+} from "@ephemera/core";
 import { beforeAll, describe, expect, it } from "vitest";
 import { Engine, type Shape } from "../sim/engine.ts";
 import { shippedModel, specOf } from "../testing.ts";
@@ -31,6 +38,61 @@ beforeAll(() => {
 });
 
 describe("GNM face detail", () => {
+  it("shifts open landmarks on the same head and blends mixed references", () => {
+    const width = (ethnicity: string) => {
+      const { faceReference } = specOf({ ethnicity });
+      // Isolate the survey from the existing group shapes and body fit.
+      const { skin } = atOnce(engine.build({ ...original, faceReference: faceReference! }));
+      const points = projectPortrait68(engine.model, skin);
+      return points[35]![0] - points[31]![0];
+    };
+    const nordic = width("Swedish"),
+      east = width("Japanese");
+    const mixed = width("Swedish and Japanese");
+    expect(east - nordic).toBeGreaterThan(0.3);
+    expect(mixed).toBeGreaterThan(nordic);
+    expect(mixed).toBeLessThan(east);
+
+    // Measure the effect of just the nasal target on each generated head.
+    // Missing data must not pull the uncovered share towards the mean.
+    const movement = (ethnicity: string) => {
+      const { faceReference, ...base } = specOf({ ethnicity });
+      const neutral = face.shape(base);
+      const adjusted = face.shape({
+        ...base,
+        faceReference: { noseWidth: faceReference!.noseWidth! },
+      });
+      return adjusted.reduce((peak, v, i) => Math.max(peak, Math.abs(v - neutral[i]!)), 0);
+    };
+    expect(movement("Haitian and French") / movement("French")).toBeCloseTo(0.5, 2);
+  }, 15000);
+
+  it("separates nearby references on one seed and gives the card the final proportions", () => {
+    const contour = (ethnicity: string, description = "") =>
+      projectPortrait68(
+        engine.model,
+        anotherFace({ ...specOf({ ethnicity, face: description }), seed: 987 }),
+      );
+    for (const [a, b] of [
+      ["European", "Eastern European"],
+      ["South American", "Latin American"],
+      ["Southeast Asian", "Vietnamese"],
+      ["West African", "Central African"],
+      ["Nordic", "Baltic"],
+    ] as const) {
+      const difference = deviation(contour(a), contour(b));
+      expect(difference).toBeGreaterThan(1);
+      expect(difference).toBeLessThan(5);
+    }
+    for (const name of ["German", "Japanese"]) {
+      const length = (shape: string) => {
+        const points = contour(name, shape);
+        return points[8]![1] - points[27]![1];
+      };
+      expect(length("long face") - length("short face")).toBeGreaterThan(4);
+    }
+  });
+
   it("locks an unstated measurement at the sampled shape and nudges it in either direction", () => {
     const entry = {
       id: "11111111-1111-4111-8111-111111111111",
@@ -56,7 +118,31 @@ describe("GNM face detail", () => {
     expect(sample(0, 0).every((v, i) => v === narrow[i])).toBe(true);
     expect(width(sample(0, -0.1))).toBeLessThan(width(narrow));
     expect(width(sample(1, 0.1))).toBeGreaterThan(width(wide));
+    const surveyed = { ...entry, anchor: { ...entry.anchor, ethnicity: "Japanese" } };
+    const base = resolveFigureSubject({ entry: surveyed, newSeed: () => 987 });
+    const spec = profileToFigureSpec(base);
+    const { eyeWidth, noseProjection } = faceValues(spec);
+    const locked = resolveFigureSubject({
+      entry: surveyed,
+      prior: base,
+      overrides: { face: { eyeWidth, noseProjection } },
+    });
+    expect(atOnce(engine.build(profileToFigureSpec(locked))).skin).toEqual(
+      atOnce(engine.build(spec)).skin,
+    );
   }, 15000);
+
+  it("keeps moving a broad jaw through the upper range without narrowing a stated nose", () => {
+    const subject = { ...specOf({ ethnicity: "Japanese", face: "wide nose" }), seed: 987 };
+    const contour = (jawWidth: number) =>
+      projectPortrait68(engine.model, anotherFace({ ...subject, faceLocks: { jawWidth } }));
+    const inner = contour(1);
+    const outer = contour(2.5);
+    const jaw = (p: Contour) => p[13]![0] - p[3]![0];
+    const nose = (p: Contour) => p[35]![0] - p[31]![0];
+    expect(jaw(outer) - jaw(inner)).toBeGreaterThan(1);
+    expect(Math.abs(nose(outer) - nose(contour(0)))).toBeLessThan(0.5);
+  });
 
   it("keeps deterministic offsets for the conditional identity model across descriptions", () => {
     // Include two descriptions of the same seed and a different seed.
@@ -79,6 +165,28 @@ describe("GNM face detail", () => {
     expect(portrait(other)).toBe(
       "a0cdd8cdc470bb96b74be00c97126a24b27f7260da5608bd9d70a32a3b1a8f08",
     );
+  });
+
+  it("keeps simultaneous shape extremes visible without pulling individual features out of place", () => {
+    const entry = {
+      id: "11111111-1111-4111-8111-111111111111",
+      role: "principal" as const,
+      aka: [],
+      anchor: { ...emptyCastAnchor("Pat", "female"), age: "30", ethnicity: "Slovak" },
+    };
+    const base = resolveFigureSubject({ entry, newSeed: () => 371 });
+    const extremes = Object.fromEntries(
+      FACE_TRAITS.filter(isFaceShape).map((key, i) => [key, i % 2 ? -2.5 : 2.5]),
+    );
+    const edited = resolveFigureSubject({ entry, prior: base, overrides: { face: extremes } });
+    const a = face.shape(profileToFigureSpec(base));
+    const b = face.shape(profileToFigureSpec(edited));
+    const distances = Array.from(engine.model.facial.vertices, (v) => {
+      const d = (k: number) => 1000 * (b[3 * v + k]! - a[3 * v + k]!);
+      return Math.hypot(d(0), d(1), d(2));
+    });
+    expect(Math.max(...distances)).toBeLessThan(8);
+    expect(Math.hypot(...distances) / Math.sqrt(distances.length)).toBeGreaterThan(1);
   });
 
   it("keeps all 100 modes, with deterministic fine relief off the lids and lips", () => {
@@ -142,10 +250,10 @@ function framed(p: Projection): Projection {
   return image;
 }
 
-function anotherFace() {
+function anotherFace(person = other) {
   const target = standing.skin.slice();
   const a = face.shape(original);
-  const b = face.shape(other);
+  const b = face.shape(person);
   for (let i = 0; i < engine.model.n; i++)
     for (let k = 0; k < 3; k++) target[4 * i + k]! += b[3 * i + k]! - a[3 * i + k]!;
   return target;
@@ -190,6 +298,13 @@ describe("local portrait fitting", () => {
     marks.leftEye = marks.rightEye;
     const same = atOnce(work);
     expect(same.skin).toEqual(standing.skin);
+    const withReference = {
+      ...original,
+      faceGroups: { black: 1, white: 0, middleEastern: 0, asian: 0 },
+      faceVariation: { masks: [1234], weight: 1 },
+      faceReference: { jawWidth: 1, eyeSpacing: -1 },
+    };
+    expect(atOnce(engine.build(withReference, p)).skin).toEqual(standing.skin);
   });
 
   it("reconstructs withheld GNM landmarks despite a low-confidence outlier", () => {

@@ -289,7 +289,7 @@ export class Engine {
     for (const P of [skin, core]) for (let i = 1; i < P.length; i += 3) P[i]! -= floor;
     const beforeHead = volume(skin, model.skinQuads);
     // A portrait takes its adjustments after registration, exactly once.
-    const face = this.faces.shape(person, portrait?.kind === "gnm" ? undefined : person.faceLocks);
+    const face = this.faces.shape(person, portrait?.kind);
     for (const v of model.facial.vertices) {
       const blend = headFade(model.template[3 * v + 1]!);
       for (let i = 3 * v; i < 3 * v + 3; i++) {

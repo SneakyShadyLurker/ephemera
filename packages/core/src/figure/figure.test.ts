@@ -8,6 +8,7 @@ import {
   mergeFigureChanges,
   notebookFigureChanges,
 } from "./developments.ts";
+import type { FaceAxis } from "./face-references.ts";
 import { cardHasFigures, cupOf, readAppearance, readFigure } from "./read.ts";
 import type { FigureSpec } from "./spec.ts";
 
@@ -780,6 +781,105 @@ describe("the looks", () => {
     expect(drawn({ ethnicity: "American" }).groups.white).toBe(1);
   });
 
+  it("blends only the subject's references without turning them into stated features", () => {
+    const ref = (ethnicity: string) => drawn({ ethnicity }).faceReference;
+    const value = (ethnicity: string, axis: FaceAxis) => {
+      const n = ref(ethnicity)?.[axis];
+      if (n === undefined) throw new Error(`Missing ${axis} for ${ethnicity}`);
+      return n;
+    };
+    const nordic = drawn({ ethnicity: "Swedish" });
+    const blend = ref("Swedish-Finnish and Japanese American");
+    expect(nordic.face).toEqual({});
+    expect(from(nordic, "face")).toBe("estimate");
+    expect(nordic.faceReference?.faceWidth).toBeUndefined();
+    expect(blend?.faceWidth).toBeCloseTo(value("Japanese", "faceWidth") / 2);
+    expect(blend?.noseWidth).toBeCloseTo(
+      (value("Japanese", "noseWidth") + value("Swedish", "noseWidth")) / 2,
+    );
+    expect(value("Latvian", "noseHeight")).toBeGreaterThan(value("Swedish", "noseHeight"));
+    expect(value("Russian", "eyeWidth")).toBeCloseTo((34.5 - 31) / 2);
+    expect(value("Spanish", "noseHeight")).toBeCloseTo((54.7 - 51.6) / 4);
+    expect(ref("Spanish")?.faceWidth).toBeUndefined();
+    expect(value("West Asian", "eyeWidth")).toBeCloseTo((31.8 - 31) / 2);
+    expect(drawn({ ethnicity: "West Asian" }, "male").faceReference?.eyeWidth).toBeCloseTo(
+      (32.5 - 32) / 2,
+    );
+    expect(ref("Japanese-American")).toEqual(ref("Japanese"));
+    expect(ref("South East Asian")).toEqual(ref("Southeast Asian"));
+    expect(value("African American", "noseWidth")).toBeGreaterThan(0);
+    for (const [mixed, source] of [
+      ["Haitian and French", "French"],
+      ["Tibetan and Japanese", "Japanese"],
+      ["Tibetan-Japanese", "Japanese"],
+      ["Hmong Vietnamese", "Vietnamese"],
+      ["Bosnian / Swedish", "Swedish"],
+      ["Black British", "British"],
+      ["White South African", "South African"],
+      ["Japanese-Mapuche", "Japanese"],
+    ] as const) {
+      expect(value(mixed, "noseWidth")).toBeCloseTo(value(source, "noseWidth") / 2);
+    }
+    expect(ref("Taiwanese")).toEqual(ref("East Asian"));
+    for (const [region, local] of [
+      ["Central African", "Angolan"],
+      ["West Asian", "Kurdish"],
+      ["Iranian", "Iranian West Asian"],
+      ["Central Asian", "Uzbek"],
+      ["Spanish", "Southern European, Spanish"],
+      ["Russian", "Eastern European / Russian"],
+      ["Southern European", "Mediterranean"],
+      ["Italian", "Mediterranean, Italian"],
+      ["Italian", "White, Italian"],
+      ["Spanish", "Caucasian (Spanish)"],
+      ["Moroccan", "Mediterranean, Moroccan"],
+      ["Egyptian", "Middle Eastern (Egyptian)"],
+      ["Lithuanian", "Eastern European (Lithuanian)"],
+      ["Japanese, American", "American, Japanese"],
+      ["Southern European", "Maltese"],
+      ["Norwegian", "Caucasian, Norwegian"],
+      ["Nigerian", "Black, Nigerian"],
+      ["Nigerian", "African (Nigerian)"],
+      ["Japanese", "Asian, Japanese"],
+      ["Japanese", "East Asian / Japanese"],
+      ["Colombian", "Latina (Colombian)"],
+      ["Afro-Caribbean", "African Caribbean"],
+      ["Singaporean Chinese", "Chinese"],
+      ["Ukrainian-Russian", "Ukrainian and Russian"],
+      ["Filipino-Vietnamese", "Filipino and Vietnamese"],
+      ["Kurdish-Yemeni", "Kurdish and Yemeni"],
+      ["Egyptian", "Egyptian Arab"],
+      ["Latin American", "Hispanic"],
+    ] as const) {
+      const a = drawn({ ethnicity: region });
+      const b = drawn({ ethnicity: local });
+      expect(a.faceGroups ?? a.groups).toEqual(b.faceGroups ?? b.groups);
+      expect(a.faceReference).toEqual(b.faceReference);
+      expect(a.faceVariation).toEqual(b.faceVariation);
+    }
+    for (const ethnicity of ["Dominican and Haitian", "Haitian-Dominican"]) {
+      const both = drawn({ ethnicity });
+      expect(both.faceGroups ?? both.groups).toEqual(both.groups);
+      expect(both.faceReference).toBeUndefined();
+      expect(value(`${ethnicity}, French`, "noseWidth")).toBeCloseTo(
+        value("French", "noseWidth") / 3,
+      );
+    }
+    const extracted = readFigure(person({ ethnicity: "Angolan" }), 12, { groups: { asian: 1 } });
+    expect(extracted.faceGroups ?? extracted.groups).toMatchObject({ asian: 1 });
+    const stated = readFigure(person({ ethnicity: "Japanese", face: "long nose" }), 12, {
+      face: { noseWidth: 0, eyeWidth: 1 },
+    });
+    expect(stated.faceReference?.jawWidth).toBeDefined();
+    for (const axis of ["noseWidth", "noseHeight", "noseProjection", "eyeWidth"] as const)
+      expect(stated.faceReference?.[axis]).toBeUndefined();
+    for (const ethnicity of ["", "Martian", "West Indian", "American Indian"]) {
+      expect(
+        drawn({ ethnicity, name: "Kenya", skin: "dark", face: "Japanese nose" }).faceReference,
+      ).toBeUndefined();
+    }
+  });
+
   it("gives an adjective to the noun beside it alone", () => {
     const { face } = drawn({
       face: "oval face, small upturned nose, full lips",
@@ -843,6 +943,133 @@ describe("the looks", () => {
     );
     expect(features.face.faceLength).toBeGreaterThan(0);
     expect(features.face.jawWidth).toBeGreaterThan(0);
+    const outline = drawn({ face: "a diamond-shaped, broad jaw, full beard" }).face;
+    expect(outline.cheekbones).toBeGreaterThan(0);
+    expect(outline.chinWidth).toBeLessThan(0);
+    expect(outline.jawWidth).toBeGreaterThan(0);
+    expect(outline.faceWidth).toBeUndefined();
+    const listed = drawn({
+      face: "long, straight nose, full, pouty lips, square, strong jaw",
+    }).face;
+    expect(listed).toMatchObject({ noseLength: 1.6, noseWidth: -1.3, lips: 1.8, jawWidth: 1.6 });
+    expect(listed.faceWidth).toBeUndefined();
+    expect(listed.faceLength).toBeUndefined();
+    expect(listed.chinWidth).toBeUndefined();
+    expect(drawn({ face: "long, narrow, upturned nose" }).face).toMatchObject({
+      noseLength: 1.6,
+      noseWidth: -1.3,
+      noseTilt: 1.9,
+    });
+    const description =
+      "a long but straight nose, strong, narrow jaw, small, dark mole above her lip, full lips";
+    for (const fit of [
+      drawn({ face: description }),
+      readFigure(person({}), 12, undefined, description),
+    ]) {
+      expect(fit.face).toEqual({
+        noseWidth: -1.3,
+        noseLength: 1.6,
+        jawWidth: -1.3,
+        lips: 1.8,
+        beautyMark: 1.45,
+      });
+      expect(fit.faceMark?.[1]).toBe(1547);
+    }
+    expect(drawn({ face: "round, small nose, small, faded scar on the chin" }).face).toEqual({
+      ...drawn({ face: "round face, small nose" }).face,
+      scar: 1.45,
+    });
+    const modifiers = "a very long, high-bridged, narrow nose, heart-shaped, full lips";
+    for (const fit of [
+      drawn({ ethnicity: "Japanese", face: modifiers }),
+      readFigure(person({ ethnicity: "Japanese" }), 12, undefined, modifiers),
+    ]) {
+      expect(fit.face).toEqual({
+        noseLength: 2.16,
+        noseBridge: 1.5,
+        noseWidth: -1.3,
+        cupidsBow: 1.45,
+        lips: 1.8,
+      });
+      expect(fit.faceReference?.noseHeight).toBeUndefined();
+    }
+    for (const face of [
+      "round, wire-rimmed glasses",
+      "round, thin, wire-rimmed glasses",
+      "oval, wire-rimmed glasses",
+      "round, wire-rimmed glasses perched on her nose",
+      "thin, metal frames resting on her nose",
+      "a small, silver nose ring",
+      "a small nose piercing",
+      "a short, trimmed beard along his jaw",
+      "long, dark hair framing her face",
+    ])
+      expect(drawn({ face }).face, face).toEqual({});
+    const eyes = "wide-set piercing blue eyes";
+    const jaw = "strong stubble-covered jaw";
+    const background = { ethnicity: "Latvian" };
+    for (const fit of [
+      drawn({ ...background, eyes, face: jaw }),
+      readFigure(person(background), 12, undefined, `${eyes}, ${jaw}`),
+    ]) {
+      expect(fit.face).toEqual({ eyeSpacing: 1.5, jawWidth: 1.6 });
+      expect(fit.faceReference?.eyeSpacing).toBeUndefined();
+    }
+    const anchor = person({ face: "oval face, small upturned nose, full lips" }).anchor;
+    expect(readAppearance(anchor, "a small, upturned nose").anchor.face).toBe(anchor.face);
+    expect(drawn({ face: "glasses perched on a narrow nose" }).face).toEqual({ noseWidth: -1.3 });
+    expect(drawn({ face: "a very long, straight nose under his glasses" }).face).toEqual({
+      noseLength: 2.16,
+      noseWidth: -1.3,
+    });
+    expect(drawn({ face: "wide set, large eyes" }).face).toEqual(
+      drawn({ face: "wide-set, large eyes" }).face,
+    );
+    expect(drawn({ face: "long, narrow, and upturned nose" }).face).toEqual(
+      drawn({ face: "long, narrow, upturned nose" }).face,
+    );
+    const trailing = "jaw is strong but narrow, nose is long, narrow and upturned";
+    const punctuated = "her jaw is strong, but narrow, her nose is long, narrow, and upturned";
+    for (const fit of [
+      drawn({ face: trailing }),
+      readFigure(person({}), 12, undefined, trailing),
+      drawn({ face: punctuated }),
+      readFigure(person({}), 12, undefined, punctuated),
+    ]) {
+      expect(fit.face).toMatchObject({
+        jawWidth: -1.3,
+        noseLength: 1.6,
+        noseWidth: -1.3,
+        noseTilt: 1.9,
+      });
+    }
+    expect(
+      drawn({ face: "a mole, small and dark, above her lip, very full, pouty lips" }).face,
+    ).toEqual({ beautyMark: 1.45, lips: 2.43, lipProjection: 1.45 });
+    const paired = drawn({
+      face: "small, flat nose, small and full lips, strong, pointed chin, strong, narrow jaw",
+    }).face;
+    expect(paired).toMatchObject({
+      noseWidth: 1.8,
+      noseLength: -1.5,
+      lips: 1.8,
+      mouthWidth: -1.3,
+      chinWidth: -1.7,
+      chinProjection: 1.5,
+      jawWidth: -1.3,
+    });
+    expect(
+      readFigure(
+        person({ ethnicity: "Thai" }),
+        12,
+        { face: { noseWidth: 2 } },
+        "A rectangular face with a narrow nose.",
+      ).face,
+    ).toMatchObject({
+      faceLength: 1,
+      jawWidth: 1.7,
+      noseWidth: -1.3,
+    });
   });
 
   it("separates eye spacing, hair length and skin detail from adjacent features", () => {

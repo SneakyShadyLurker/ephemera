@@ -114,8 +114,19 @@ const HAIR_END =
 // out, while "never hides her freckles" describes a visible feature.
 const DENIED_MARK =
   /\b(?:no|not|never|neither|nor|without|lacks?|free of|devoid of|(?:does|do|did|is|has|have)(?:n['’]t| not))\b(?:[ \t]+(?:ha(?:s|ve|d)|shows?|bears?|gets?|develops?))?(?:[ \t]+(?:an?|the|any|single|visible|facial|other|obvious|noticeable|small|large|tiny|dark|light|faint|prominent|signs? of|trace of|hint of)){0,4}[ \t]+$/i;
-const SKIN_MARK =
-  /\b(?:scars?|scarred|moles?|beauty[- ](?:spots?|marks?)|spots?|birthmarks?|acne|pimples?|blemish(?:ed|es)?|freckle[sd]?)\b/gi;
+const ACCESSORY =
+  /\b(?:rings?|studs?|piercings?|barbells?|shields?|clamps?|pasties|covers?|tattoos?|chains?|belts?|jewell?ery|hoops?|earrings?)\b/;
+const WORN_ON_FEATURE = new RegExp(String.raw`^(?:[^\S\r\n]|-)+${ACCESSORY.source}`);
+export const FACE_ITEM = new RegExp(
+  String.raw`${ACCESSORY.source}|\b(?:(?:eye|sun)?glasses|spectacles|frames|framed by|goggles|mask|pendants?|necklace|beard|stubble|goatee|mou?stache|hair|bangs|fringe)\b`,
+  "i",
+);
+export const SKIN_MARK_NOUN =
+  /\b(?:scars?|moles?|beauty[- ](?:spots?|marks?)|spots?|birthmarks?|acne|pimples?|blemish(?:es)?|freckles?)\b/i;
+const SKIN_MARK = new RegExp(
+  String.raw`${SKIN_MARK_NOUN.source}|\b(?:scarred|blemished|freckled)\b`,
+  "gi",
+);
 const NEXT_MARK =
   /^[ \t]*(?:(,)[ \t]*|,?[ \t]*(?:and|or|nor)[ \t]+)(?:(?:any|visible|facial|other|obvious|noticeable|small|large|dark|prominent|signs? of)[ \t]+)*$/i;
 
@@ -181,9 +192,9 @@ function describes(field: Field, noun: string, word: string): boolean {
       );
     case "eyes":
       if (firstOf(word, EYE_WORDS)) return true;
-      return facial(noun, word);
+      return describesFace(noun, word);
     case "face":
-      return facial(noun, word);
+      return describesFace(noun, word);
     case "skin":
       return (
         firstOf(word, TONE_WORDS) !== undefined ||
@@ -204,11 +215,31 @@ function describes(field: Field, noun: string, word: string): boolean {
   }
 }
 
-function facial(noun: string, word: string): boolean {
+/** A comma before a conjunction separates the same two adjectives once. */
+export const faceList = (text: string) => text.replace(/,[ \t]*(?=(?:and|but)\b)/gi, " ");
+
+/** Detached adjectives can share a noun. Require each whole word to
+ * describe it, so "long-haired" cannot supply a nose length. */
+export function faceModifier(subject: string, text: string): boolean {
+  const words = text
+    .toLowerCase()
+    .replace(/^(?:a little|an?)\s+/, "")
+    .replace(/\s+(shaped|bridged|set)\b/g, "-$1")
+    .split(/\s+/)
+    .filter((word) => !DEGREE.test(word));
+  return words.length > 0 && words.every((word) => describesFace(subject, word, true));
+}
+
+export function describesFace(noun: string, word: string, whole = false): boolean {
+  const matches = (pattern: RegExp) => {
+    if (!whole) return pattern.test(word);
+    const match = pattern.exec(word)?.[0];
+    return match !== undefined && (match === word || word === `${match}-shaped`);
+  };
   return FACE_WORDS.some(
     (feature) =>
       feature.noun.test(noun) &&
-      feature.traits.some((trait) => firstOf(word, trait.words) !== undefined),
+      feature.traits.some((trait) => trait.words.some(([pattern]) => matches(pattern))),
   );
 }
 
@@ -221,6 +252,7 @@ export interface AppearanceCue {
 /** A partial colour match must not bring an unrelated hyphenated suffix into canon. */
 function compound(field: Field, noun: string, word: string) {
   return (
+    (field === "face" && faceModifier(noun, word)) ||
     (field === "ass" && /^(?:high|low)-set$/.test(word)) ||
     /^(?:(?:bell|pear|apple|oval|spoon|triangle|rectangle|diamond|heart|almond|v|cone|bullet)-shaped|inverted-triangle|(?:top|bottom)-hourglass|(?:close|deep|wide|narrow)-set|nipped-in|high-bridged|heavy-lidded|sun-kissed|dime-sized|silver-dollar|dinner-plate|low-profile|wide-based|soft-edged|barely-raised|pebble-hard|pencil-eraser|grade-i{1,3})$/.test(
       word,
@@ -353,9 +385,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
     const afterMatch = text.slice(m.index + m[0].length, m.index + m[0].length + 40);
     if (
       noncurrent(text, m.index) ||
-      /^(?:[^\S\r\n]|-)+(?:rings?|studs?|piercings?|barbells?|shields?|clamps?|pasties|covers?|tattoos?|chains?|belts?|jewell?ery)\b/.test(
-        afterMatch,
-      ) ||
+      WORN_ON_FEATURE.test(afterMatch) ||
       /\b(?:tattoo|photo(?:graph)?|picture|portrait|painting|print) (?:of|showing|depicting)\b[^,;.\n]*$/.test(
         before,
       ) ||
@@ -393,9 +423,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
     if (
       noncurrent(text, match.index) ||
       /\b(?:without|lacks?|no)\s+(?:[a-z-]+\s+){0,3}$/.test(before.split(/\band\b/).at(-1) ?? "") ||
-      /^(?:[^\S\r\n]|-)+(?:rings?|studs?|piercings?|barbells?|shields?|clamps?|pasties|covers?|tattoos?|chains?|belts?|jewell?ery)\b/.test(
-        after,
-      ) ||
+      WORN_ON_FEATURE.test(after) ||
       (noun === "bottom" && /^[- ](?:eyelids?|(?:eye)?lashes|teeth|tooth|half|of)\b/.test(after)) ||
       /^-(?:length|high|deep|level|long)\b/.test(after) ||
       (field === "hair" && /\b(?:pubic|body|facial|chest|arm|leg|underarm)\s+$/.test(before))
@@ -405,7 +433,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
       text
         .slice(Math.max(consumedThrough, match.index - 85), match.index)
         .match(/(?:\b[a-z]+(?:-[a-z]+)?,?[ \t]+){1,6}$/)?.[0]
-        .replaceAll(",", "") ?? "";
+        .replaceAll(",", field === "face" ? " and" : "") ?? "";
     const tail =
       after.match(/^(?::\s*|[ \t]+)(?:(?:is|are|looks?|sits?|runs?)\s+)?([a-z, \t-]+)/)?.[1] ?? "";
     const words: string[] = [];
@@ -413,7 +441,9 @@ export function appearanceCues(source: string): AppearanceCue[] {
     // different owner ("hips narrow and full thighs").
     const right: string[] = [];
     const rest = field === "hair" ? hairModifiers(tail) : tail.replace(/^an? /, "");
-    for (const piece of rest.split(/,|\band\b/).slice(0, 3)) {
+    const pieces =
+      field === "face" ? faceList(rest).split(/,|\b(?:and|but)\b/) : rest.split(/,|\band\b/);
+    for (const piece of pieces.slice(0, 3)) {
       const next = FEATURE.exec(piece);
       if (
         next &&
@@ -425,6 +455,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
         break;
       const local = piece.slice(0, next?.index).trim();
       if (!local) break;
+      if (field === "face" && right.length) right.push("and");
       right.push(...local.split(/\s+/));
       if (next) break;
     }
@@ -435,13 +466,25 @@ export function appearanceCues(source: string): AppearanceCue[] {
       const found: string[] = [];
       for (const word of tokens) {
         if (prefix && WHOLE.test(noun) && /^(?:young|adult|mature|older)$/.test(word)) continue;
+        // These describe the eyes or the surface of the jaw. They don't
+        // interrupt a measurement as a separate piercing or beard would.
+        if (
+          prefix &&
+          ((field === "eyes" && word === "piercing") ||
+            (field === "face" && /^(?:stubble|beard)-covered$/.test(word)))
+        )
+          continue;
         if (word.includes("-") && !compound(field, noun, word)) break;
         if (NEGATIVE.test(word)) {
           if (prefix) found.length = 0;
           break;
         }
-        if (PAIRED.test(word)) {
-          if (!found.length || !prefix) break;
+        if (PAIRED.test(word) || (field === "face" && word === "but")) {
+          if (!found.length || (!prefix && !(field === "face" && word === "and"))) break;
+          // Keep the boundary in "strong, narrow jaw" so the adjective
+          // next to the noun keeps priority when the reader fits the face.
+          if (field === "face" && (word === "and" || word === "but") && found.at(-1) !== "and")
+            found.push("and");
           continue;
         }
         if (field === "build" && !WHOLE.test(noun) && /^(?:smooth|pale|bare|tanned)$/.test(word))
@@ -459,6 +502,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
         if (!DEGREE.test(word) && !describes(field, noun, word)) break;
         found.push(word);
       }
+      if (found.at(-1) === "and") found.pop();
       const isNipNoun = field === "breasts" && NIPPLE_APPEARANCE_NOUN.test(noun);
       if (
         !found.some(
@@ -475,6 +519,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
       if (!prefix) {
         let cursor = 0;
         for (const word of found) {
+          if (field === "face" && word === "and") continue;
           const at = after.indexOf(word, cursor);
           if (at >= 0) cursor = at + word.length;
         }
@@ -529,7 +574,9 @@ export function withAppearanceCues(anchor: CastAnchor, cues: readonly Appearance
       .split(/[,;.]/)
       .some((part) => {
         const tokens = part.split(/[^a-z-]+/);
-        return phrase.split(" ").every((word) => tokens.includes(word));
+        return phrase
+          .split(" ")
+          .every((word) => (field === "face" && word === "and") || tokens.includes(word));
       });
     if (present) continue;
     const parts = current.split(/(\s*[,;.]\s*|\s+and\s+)/i);

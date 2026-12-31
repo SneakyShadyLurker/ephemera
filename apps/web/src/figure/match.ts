@@ -113,6 +113,9 @@ export function applyPortraitFace(
   const skin = allowed.skin && saved.skin ? saved.skin : undefined;
   const hair = allowed.hair && saved.hair ? saved.hair : undefined;
   const spec = { ...person.spec };
+  // The dental draw and the registered surface use the same original prior.
+  delete spec.faceGroups;
+  delete spec.faceVariation;
   const edits = person.profileSubject?.overrides;
   const faceLocks: FaceValues = {};
   const lockedTraits: FaceValues = {};

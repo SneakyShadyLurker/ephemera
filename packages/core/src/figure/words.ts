@@ -699,17 +699,26 @@ const MEASURES: readonly {
       },
       {
         trait: "faceLength",
-        words: [more("long|oblong|narrow|oval", 1), more("round|short|heart", -1)],
+        words: [
+          more("long|oblong|narrow|oval|rectang(?:le|ular)", 1),
+          more("round|short|heart", -1),
+        ],
       },
       {
         trait: "jawWidth",
         words: [
-          more("square|angular", 1.7),
-          more("heart|triangular|oval|delicate", -1.2),
+          more("square|angular|rectang(?:le|ular)|pear", 1.7),
+          more("heart|triangular|oval|delicate|diamond|v[- ]shaped", -1.2),
           more("round", 0.5),
         ],
       },
-      { trait: "chinWidth", words: [more("heart|triangular", -1.7), more("square", 1.4)] },
+      {
+        trait: "chinWidth",
+        words: [
+          more("heart|triangular|diamond|v[- ]shaped", -1.7),
+          more("square|rectang(?:le|ular)", 1.4),
+        ],
+      },
       { trait: "cheekbones", words: [more("heart|angular|sharp|diamond|sculpted", 1.2)] },
       {
         trait: "cheekFullness",
