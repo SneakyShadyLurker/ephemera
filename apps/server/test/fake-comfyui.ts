@@ -91,7 +91,7 @@ export interface FakeComfyuiOptions {
    */
   lateSubmit?: number;
   /** These cleanup requests answer 500 this many times before they succeed (Infinity: always). */
-  failing?: Partial<Record<"queueRead" | "history" | "free" | "release" | "renew", number>>;
+  failing?: Partial<Record<"queueRead" | "history" | "free" | "release", number>>;
   /**
    * A job input upload answers 500 (`refused`), or is stored and then its
    * answer is lost (`lost`), as a connection that drops after the worker took
@@ -572,7 +572,6 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
     const renewal = /^\/atelier\/v1\/jobs\/([\w-]+)\/renew$/.exec(path)?.[1];
     if (renewal !== undefined && request.method === "POST" && mode === "private") {
       if (!state.leases.has(renewal)) return new Response(null, { status: 404 });
-      if (fails("renew")) return failed();
       state.renewed.push(renewal);
       return Response.json({ ok: true });
     }

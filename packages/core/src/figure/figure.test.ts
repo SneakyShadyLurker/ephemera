@@ -68,13 +68,13 @@ describe("the age", () => {
  * could use, so this table is complete rather than short.
  */
 describe("adults only", () => {
-  const conflict = (looks: Looks, visible = "late twenties") =>
+  const conflict = (looks: Looks, visible = "late twenties", seen: Looks = {}) =>
     figureAgeConflict({
       ...person(looks),
       id: "one",
       role: "principal",
       aka: [],
-      known: { age: visible },
+      known: { age: visible, ...seen },
     });
 
   it("refuses an age that is missing, in doubt or under 18, stated or by sight", () => {
@@ -168,6 +168,8 @@ describe("adults only", () => {
   it("reads every look, not the build alone", () => {
     for (const field of ["height", "face", "eyes", "skin", "hair", "breasts"] as const)
       expect(conflict({ age: "19", [field]: "looks about 14" })).toBe(field);
+    // What the player sees of someone counts beside what the card says of them.
+    expect(conflict({ age: "19" }, "late twenties", { build: "looks about 14" })).toBe("build");
   });
 
   it("keeps an adult of 38 whose looks mention children, youth or numbers", () => {

@@ -205,10 +205,15 @@ describe("a plain ComfyUI", () => {
   });
 
   it("retries a failed cleanup and logs one that stays failed, by reason only", async () => {
-    const passing = setup({ failing: { history: 2, free: 2 } });
-    await passing.paint();
-    expect(passing.fake.clean()).toBe(true);
-    expect(passing.lines).toEqual([]);
+    const recovering = [
+      setup({ failing: { history: 2, free: 2 } }),
+      setup({ mode: "private", failing: { release: 2 } }),
+    ];
+    for (const passing of recovering) {
+      await passing.paint();
+      expect(passing.fake.clean()).toBe(true);
+      expect(passing.lines).toEqual([]);
+    }
 
     const failing = setup({ failing: { history: Number.POSITIVE_INFINITY } });
     await failing.paint();
@@ -230,7 +235,10 @@ describe("the private worker", () => {
     expect(imagesOf(await run.paint())).toEqual(images);
     const [id] = run.fake.state.prompts.keys();
     expect(run.fake.state.released).toEqual([id]);
-    expect(run.fake.state.controls.get(id ?? "")).toMatchObject({ executionTimeoutSeconds: 600 });
+    expect(run.fake.state.controls.get(id ?? "")).toMatchObject({
+      executionTimeoutSeconds: 600,
+      previews: false,
+    });
     expect(run.fake.state.sockets[0]).toMatchObject({
       url: expect.stringMatching(/^wss:\/\/comfy\.test:8188\/ws\?clientId=/),
       options: { headers: { Authorization: "Bearer secret" }, tls: { ca: "PEM" } },

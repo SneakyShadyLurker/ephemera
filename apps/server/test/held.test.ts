@@ -37,6 +37,7 @@ function setup(stopping?: AbortSignal) {
       response,
       write: (text: string) => void writer.write(encoder.encode(text)).catch(() => {}),
       close: () => void writer.close(),
+      breakOff: () => void writer.abort(),
     };
   };
   /** Reads on from `offset`: the response, or why there is none. */
@@ -113,6 +114,17 @@ describe("a held reply", () => {
     await closed;
     expect(stalled.stop).toHaveBeenCalledOnce();
     expect(uses).toEqual({ entered: 2, left: 2 });
+  });
+
+  it("is forgotten when its stream breaks off", async () => {
+    const { held, user, hold } = setup();
+    const reply = hold("a");
+    reply.write("one");
+    const cut = cutShort(reply.response);
+    reply.breakOff();
+    await cut;
+    expect(reply.stop).toHaveBeenCalledOnce();
+    expect(held.has(user, "a")).toBe(false);
   });
 
   it("is not begun when its release came first, which is remembered a while and once", async () => {

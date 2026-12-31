@@ -473,6 +473,20 @@ describe("how a card's greeting opens", () => {
     expect(seeds()).toBe(1);
   });
 
+  it("is read once for chats that ask while it is being read", async () => {
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    const { seed, seeds } = await opened([waving, waving, waving], {
+      ahead: true,
+      before: () => (calls++ === 0 ? Promise.resolve() : gate.promise),
+    });
+    const asked = [seed(), seed()];
+    await until(() => calls === 2);
+    gate.resolve();
+    for (const answered of await Promise.all(asked)) expect(answered).toHaveProperty("changes");
+    expect(seeds()).toBe(1);
+  });
+
   it("is never replaced by a slower reading over older lore", async () => {
     const gate = Promise.withResolvers<void>();
     let calls = 0;

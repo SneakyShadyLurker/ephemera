@@ -41,7 +41,7 @@
  * on each half of a swatch it scopes one to that half. Tokyo Night, the
  * default (core DEFAULT_PALETTE), needs no attribute, so its block comes
  * first and every later one overrides it. Every palette holds core's
- * CONTRAST_FLOORS in both schemes (styles.test.ts).
+ * CONTRAST_FLOORS in both schemes (palettes/derive.test.ts).
  */
 /* Tokyo Night: Day by day, Night by night, a blue accent. */
 :root,

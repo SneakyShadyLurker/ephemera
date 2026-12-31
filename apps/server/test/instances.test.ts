@@ -197,6 +197,18 @@ describe("a user's instance", () => {
     expect((await onDisk()).characters).toEqual(["Last"]);
   });
 
+  it("is kept while idle as long as its changes cannot be written", async () => {
+    let now = 0;
+    const { instances, disk, user } = registry({ ...IDLE, now: () => now });
+    user().stores.characters.create(blankCard("Unsaved"));
+    disk.failOn = () => true;
+    now += 2_000;
+    await until(() => lines.some((line) => line.includes("instance.flush")));
+    expect(instances.size).toBe(1);
+    await until(() => instances.size === 0);
+    expect((await onDisk()).characters).toEqual(["Unsaved"]);
+  });
+
   it("is written when the registry closes, which then opens no other", async () => {
     const { instances, user } = registry();
     user().stores.characters.create(blankCard("Unflushed"));

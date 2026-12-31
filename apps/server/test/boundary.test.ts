@@ -29,6 +29,7 @@ describe("the boundary", () => {
     ["the start of the key", { "X-Ephemera-Proxy-Key": config.proxyKey.slice(0, 20) }, 403],
     ["no user", { "Remote-User": undefined }, 403],
     ["a user that is a path", { "Remote-User": "../bob" }, 403],
+    ["a user that is the folder above", { "Remote-User": ".." }, 403],
     ["a user in capitals", { "Remote-User": "Owner" }, 403],
     ["a tab of another user", { "X-Ephemera-User": "someone-else" }, 412],
   ])("refuses %s on every path", async (_case, changes, expected) => {

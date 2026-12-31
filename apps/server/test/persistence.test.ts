@@ -93,11 +93,14 @@ describe("SQL migrations", () => {
       book: JSON.stringify(blankLorebook("Harbour")),
     });
     insert(client, "character_lorebooks", { character_id: id, lorebook_id: book, position: 0 });
-    insert(client, "prompt_presets", {
-      ...{ id: prompt, name: "Mine", ...times },
+    const preset = {
       blocks: JSON.stringify(defaultPromptPreset().blocks),
       formats: JSON.stringify({ continueNudge: "Go on.", impersonation: "Write." }),
-    });
+    };
+    insert(client, "prompt_presets", { id: prompt, name: "Mine", ...times, ...preset });
+    // Settings fall back to the newest preset, so a lost reference shows only beside a newer one.
+    const newer = { id: crypto.randomUUID(), name: "Newer", created_at: 2, updated_at: 2 };
+    insert(client, "prompt_presets", { ...newer, ...preset });
     insert(client, "settings", {
       ...{ id: 1, theme: "dark", palette: "nord", model: "vendor/chat", updated_at: 1 },
       ...{ character_id: id, persona_id: persona, prompt_preset_id: prompt, reasoning_open: 1 },
@@ -122,6 +125,11 @@ describe("SQL migrations", () => {
       continue: "Go on.",
       writeForMe: "Write.",
     });
+
+    // References are enforced again afterwards: what belongs to a character goes with it.
+    stores.characters.remove(id);
+    expect(stores.lorebooks.links()).toEqual([]);
+    expect(referencedFiles(upgraded.client)).toEqual(new Set());
   });
 });
 

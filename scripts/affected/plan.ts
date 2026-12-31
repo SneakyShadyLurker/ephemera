@@ -1,7 +1,7 @@
 import { AREAS, SPECS } from "../../e2e/areas.ts";
 
-/** Dependencies and compiler or test configuration: they reach every test. */
-const EVERYTHING = /(^|\/)(package\.json|tsconfig[^/]*\.json)$|^(bun\.lock|vitest\.config\.ts)$/;
+/** Dependencies and compiler configuration: they reach every test. */
+const EVERYTHING = /(^|\/)(package\.json|tsconfig[^/]*\.json)$|^bun\.lock$/;
 
 /** What no browser flow depends on: prose, unit tests, tooling, deployment. */
 const NO_BROWSER = [
@@ -10,7 +10,8 @@ const NO_BROWSER = [
   /\.test\.tsx?$/,
   // The fakes the mock servers of e2e/support are built from do reach a browser.
   /^apps\/server\/test\/(?!(fake-(upstream|comfyui)|image-fixtures|test-workflows)\.ts$|fixtures\/workflows\/)/,
-  /^packages\/core\/test-fixtures\//,
+  // The mock ComfyUI's workflow files come from the core fixtures.
+  /^packages\/core\/test-fixtures\/(?!workflows\/)/,
   /^(scripts|infra)\//,
   /^e2e\/areas\.ts$/,
   /^vitest\.config\.ts$/,
@@ -28,7 +29,9 @@ const owns = (source: readonly string[], path: string) =>
 /** The tests a change calls for, from its repository paths, deleted ones included. */
 export function planFor(changed: readonly string[]): Plan {
   const everything = changed.some((path) => EVERYTHING.test(path));
-  const figure = everything || changed.some((path) => owns(AREAS.figure.source, path));
+  const figure =
+    everything ||
+    changed.some((path) => path === "vitest.config.ts" || owns(AREAS.figure.source, path));
   if (everything) return { figure, specs: "all" };
   const specs = new Set<string>();
   for (const path of changed) {

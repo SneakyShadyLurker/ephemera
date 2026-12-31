@@ -3,8 +3,8 @@
  * A change runs the specs of the areas that own its files and nothing more:
  * the type checker and the unit tests answer for the code that uses them.
  * A path belongs to every area with a matching prefix. Source no area names
- * (the API client, the server's assembly, persistence, shared test support)
- * takes the whole suite.
+ * (the API client, the query cache, shared logic of the web app, the server's
+ * assembly, persistence, shared test support) takes the whole suite.
  */
 interface Area {
   source: readonly string[];
@@ -47,6 +47,7 @@ export const AREAS = {
   characters: {
     source: [
       ...web("characters/", "portraits/", "sheet/", "routes/characters.$id.tsx"),
+      ...web("components/import-report.tsx"),
       ...web("routes/characters.index.tsx"),
       ...server("cards.ts", "characters.ts", "images.ts", "png.ts"),
       ...server("persistence/characters.ts", "persistence/portrait"),
@@ -73,6 +74,7 @@ export const AREAS = {
   creator: {
     source: [
       ...web("creator/", "sheet-art/", "routes/characters.create.tsx"),
+      ...web("components/draft-leave-guard.tsx"),
       ...server("art.ts", "creator"),
       ...core("creator/"),
       ...support("sheet-art.ts"),
@@ -87,7 +89,8 @@ export const AREAS = {
   },
   rework: {
     source: [
-      ...web("rework/", "routes/characters.rework.tsx"),
+      ...web("rework/", "routes/characters.rework.tsx", "components/draft-leave-guard.tsx"),
+      ...server("creator.ts"),
       ...core("creator/rework/"),
       ...support("rework", "collection-rework"),
     ],
@@ -96,6 +99,7 @@ export const AREAS = {
   lorebook: {
     source: [
       ...web("lorebook/", "lorebooks/", "routes/lorebooks.", "routes/characters.$id_.lorebook"),
+      ...web("components/import-report.tsx"),
       ...server("lorebooks.ts", "persistence/lorebooks.ts"),
       ...core("lorebook/"),
       ...support("lorebook-files.ts"),
@@ -127,15 +131,16 @@ export const AREAS = {
       ...core("album/"),
       ...support("album.ts"),
     ],
-    specs: ["album.spec.ts"],
+    specs: ["album.spec.ts", "pictures-retention.spec.ts"],
   },
   pictures: {
     source: [
       ...web("workflows/", "chat/Scene", "chat/scene-", "chat/PhotoOffer.tsx", "chat/photo-offer"),
       ...web("chat/PersonPicture.tsx", "chat/PassagePicture.tsx", "chat/picture-workflow.ts"),
-      ...server("comfyui/", "scene.ts", "workflows.ts", "persistence/workflow"),
+      ...server("art.ts", "comfyui/", "scene.ts", "workflows.ts", "persistence/workflow"),
       ...core("scene/", "workflow/"),
       ...support("scene.ts", "workflow"),
+      "packages/core/test-fixtures/workflows/",
     ],
     specs: ["pictures-retention.spec.ts", "scene.spec.ts", "workflows.spec.ts"],
   },
@@ -150,7 +155,7 @@ export const AREAS = {
   },
   settings: {
     source: [
-      ...web("settings/", "palettes/", "routes/settings.tsx"),
+      ...web("settings/", "palettes/", "routes/settings.tsx", "app/PalettePicker.tsx"),
       ...server("catalog.ts", "palettes.ts", "settings.ts"),
       ...server("persistence/palettes.ts", "persistence/settings.ts"),
       ...core("models.ts", "palettes.ts", "settings.ts"),
@@ -159,13 +164,21 @@ export const AREAS = {
   },
   signin: {
     source: [
-      ...web("signin/", "app/chunk-error.ts", "app/preload.ts", "app/router-package.ts"),
+      ...web("signin/", "app/build.ts", "app/chunk-error.ts", "app/preload.ts"),
+      ...web("app/router-package.ts", "app/UpdateFloat.tsx"),
       ...server("boundary.ts", "identity.ts", "shell.ts", "user.ts"),
     ],
     specs: ["csp.spec.ts", "retention.spec.ts", "signin.spec.ts"],
   },
   design: {
-    source: [...web("app/", "assets/", "components/", "lib/", "styles.css")],
+    // What only draws: the frame around the screens, the shared controls, the stylesheet.
+    source: [
+      ...web("app/EmptyState.tsx", "app/Header.tsx", "app/KeptScroll.tsx", "app/Nav"),
+      ...web("app/NoticeCard.tsx", "app/Screen.tsx", "app/ThemeSwitch.tsx", "app/glide.ts"),
+      ...web("app/motion", "app/view-transition.ts", "assets/", "components/Frontispiece.tsx"),
+      ...web("components/icons.tsx", "components/illustration.tsx", "components/lamplight.tsx"),
+      ...web("components/ui/", "styles.css"),
+    ],
     specs: ["design.spec.ts", "layout.spec.ts", "story-scroll.spec.ts"],
   },
 } as const satisfies Record<string, Area>;
