@@ -12,7 +12,7 @@ import { HOME_DIR, ROOT } from "./env.ts";
 import { REVISION_FILE } from "./service.ts";
 
 export const REPOSITORY = "SneakyShadyLurker/ephemera";
-export const CURRENT_FILE = join(HOME_DIR, "current");
+const CURRENT_FILE = join(HOME_DIR, "current");
 const COMMIT = /^[0-9a-f]{40}$/;
 /** A folder the installer or an update made, and nothing else in the home. */
 const VERSION_FOLDER = /^app-[0-9a-f]{40}(\.partial(\.tar\.gz)?)?$/;

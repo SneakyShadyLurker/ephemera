@@ -103,7 +103,7 @@ const FILE_WRITE_RULES: SourceRule[] = [
 ];
 
 /** The one module allowed to write (apps/server/src/persistence). */
-export const PERSISTENCE_DIR = "apps/server/src/persistence/";
+const PERSISTENCE_DIR = "apps/server/src/persistence/";
 
 /** Server code outside the persistence module: no file system, no database. */
 export const SERVER_RULES: SourceRule[] = [

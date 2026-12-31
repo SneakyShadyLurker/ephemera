@@ -17,8 +17,8 @@
  */
 import { z } from "zod";
 
-export const PROJECT = "ephemera";
-export const SERVICE = "ephemera";
+const PROJECT = "ephemera";
+const SERVICE = "ephemera";
 const IMAGE = "ephemera:latest";
 const DATA_TARGET = "/data";
 /** Where the Compose file binds the ComfyUI CA certificate, or its empty placeholder, read-only. */
@@ -33,7 +33,7 @@ const LOOPBACK = "127.0.0.1";
 /** The diff lines of the mount point Docker adds for `init: true` (docker-init); nothing is written there. */
 const INIT_MOUNT_DIFF = ["C /sbin", "A /sbin/docker-init"];
 
-export const RULES = {
+const RULES = {
   service: "the ephemera service exists",
   "only-service": "config: ephemera is the only service",
   "read-only-root": "the root file system is read-only",
@@ -169,12 +169,12 @@ export const containerInspectSchema = z
 
 export const probeSchema = z.object({ root: z.string(), app: z.string() });
 
-export type ComposeConfig = z.infer<typeof composeConfigSchema>;
-export type ContainerInspect = z.infer<typeof containerInspectSchema>[number];
-export type Probe = z.infer<typeof probeSchema>;
+type ComposeConfig = z.infer<typeof composeConfigSchema>;
+type ContainerInspect = z.infer<typeof containerInspectSchema>[number];
+type Probe = z.infer<typeof probeSchema>;
 
 /** What the deploy validated: the data directory's real path and the image ID it built. */
-export interface Expected {
+interface Expected {
   dataDir: string;
   imageId: string;
 }
@@ -352,7 +352,7 @@ export function checkContainer(
  * each outcome as "written" or the error code. A file that could be written is
  * removed again.
  */
-export const PROBE_SCRIPT = `
+const PROBE_SCRIPT = `
 const fs = require("node:fs");
 const result = {};
 for (const [name, path] of [["root", "/.ephemera-probe"], ["app", "/app/.ephemera-probe"]]) {

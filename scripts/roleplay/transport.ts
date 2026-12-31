@@ -175,7 +175,7 @@ export function chosenFixtures<T extends string>(value: string, known: readonly 
 export const estimate = (items: WireMessage[]) =>
   PRIMING + items.reduce((sum, item) => sum + countMessage(item), 0);
 
-export type Outcome = (typeof OUTCOMES)[number];
+type Outcome = (typeof OUTCOMES)[number];
 export interface Observation {
   outcome: Outcome;
   usage: Usage;
