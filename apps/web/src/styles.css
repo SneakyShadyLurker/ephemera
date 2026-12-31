@@ -40,8 +40,8 @@
  * `data-palette` on <html> (core PALETTES, saved in Settings) chooses one;
  * on each half of a swatch it scopes one to that half. Tokyo Night, the
  * default (core DEFAULT_PALETTE), needs no attribute, so its block comes
- * first and every later one overrides it. Every palette holds Lamplight's contrast floors in
- * both schemes (e2e/design.spec.ts).
+ * first and every later one overrides it. Every palette holds core's
+ * CONTRAST_FLOORS in both schemes (styles.test.ts).
  */
 /* Tokyo Night: Day by day, Night by night, a blue accent. */
 :root,
@@ -319,8 +319,6 @@
   /* An image surfacing out of blur; the creator's chosen portrait develops slower still. */
   --duration-surface: 400ms;
   --duration-develop: 480ms;
-  /* A drawer swiped away at full strength; its swipe strength scales it. */
-  --duration-swipe-out: 400ms;
   /* The glow on fields an AI Rework just wrote: a fade, so reduced motion keeps it. */
   --duration-settle: 700ms;
   /* The cast snapshot's wash: a fade normally, a hold then clear under reduced motion. */
@@ -332,8 +330,6 @@
   --press-scale: 0.98;
   /* A held control's grip grows this much while it is dragged (a slider's thumb). */
   --grip-scale: 1.1;
-  /* A badge's starting scale as it arrives. */
-  --arrive-scale: 0.75;
 }
 
 /*
@@ -414,7 +410,6 @@
     --duration-arrive: var(--duration-quick);
     --duration-panel-in: var(--duration-quick);
     --duration-panel-out: var(--duration-quick);
-    --duration-swipe-out: var(--duration-quick);
     --duration-travel: var(--duration-quick);
     --duration-surface: var(--duration-quick);
     --duration-develop: var(--duration-quick);
@@ -426,7 +421,6 @@
     --swipe-shift: 0px;
     --press-scale: 1;
     --grip-scale: 1;
-    --arrive-scale: 1;
   }
 }
 

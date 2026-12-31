@@ -32,6 +32,7 @@ export const AREAS = {
       "prompt.spec.ts",
       "restart.spec.ts",
       "retention.spec.ts",
+      "story-scroll.spec.ts",
     ],
   },
   cast: {
@@ -171,7 +172,7 @@ export const AREAS = {
   },
   design: {
     source: [...web("app/", "assets/", "components/", "lib/", "styles.css")],
-    specs: ["design.spec.ts", "motion.spec.ts", "touch-keyboard.spec.ts"],
+    specs: ["design.spec.ts", "story-scroll.spec.ts"],
   },
 } as const satisfies Record<string, Area>;
 
