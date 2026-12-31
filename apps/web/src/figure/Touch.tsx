@@ -1,6 +1,9 @@
 import { type KeyboardEvent, useEffect } from "react";
 import type { Studio } from "./open.ts";
 
+export const FIGURE_GESTURES =
+  "Press or drag the figure. To turn, drag the background or drag anywhere with Alt or both mouse buttons held.";
+
 /** The mark never intercepts the hand. Its transform follows input without
  * running a React render on every move. Keyboard users aim the same ray. */
 export function Touch({ studio }: { studio: Studio | null }) {
