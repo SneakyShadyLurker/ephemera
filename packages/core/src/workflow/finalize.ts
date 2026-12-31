@@ -206,12 +206,12 @@ export function finalizeWorkflow(
       skipped.push(`${named(id)}, not the chosen output.`);
     }
   }
-  for (const id of dropUnused(nodes, source, new Set([outputId])))
-    skipped.push(`${named(id)}, only a left-out output used it.`);
   if (chosenOutput.class_type !== SAVER) {
     nodes.set(outputId, { class_type: SAVER, inputs: { images: chosenOutput.inputs.images } });
     changed.push(`${named(outputId)} now sends the picture to Ephemera instead of a file.`);
   }
+  for (const id of dropUnused(nodes, source, new Set([outputId])))
+    skipped.push(`${named(id)}, nothing kept uses it.`);
 
   // The chosen output's branch: detection's defaults for the prompt and latent covered
   // every output's, and an encoder another branch reads as positive may be negative here.

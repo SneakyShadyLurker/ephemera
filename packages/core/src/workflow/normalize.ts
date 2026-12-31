@@ -70,6 +70,6 @@ export function normalizeWorkflow(
     }
   }
   for (const id of dropUnused(nodes, source, kept))
-    skipped.push(`${nodeLabel(source, id, meta, titles)}, only a left-out output used it.`);
+    skipped.push(`${nodeLabel(source, id, meta, titles)}, nothing kept uses it.`);
   return { graph: Object.fromEntries(nodes), changed, skipped };
 }

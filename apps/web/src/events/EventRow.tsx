@@ -312,7 +312,7 @@ function EventRowBody({
             <span className={open ? "sr-only" : cn(ROW_META, "col-span-2")}>
               <span className="text-pretty">
                 <RuleText rule={rule} lively={lively} />
-              </span>
+              </span>{" "}
               <span className="text-pretty">{scope}</span>
             </span>
           </Collapsible.Trigger>

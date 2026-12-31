@@ -99,6 +99,15 @@ describe("importing a graph", () => {
     expect(normalized.skipped).toHaveLength(4);
   });
 
+  it("leaves out what named the chosen saver's file, which it no longer writes", () => {
+    const graph: WorkflowGraph = {
+      ...sdxl({ "9": { filename_prefix: ["30", 0] } }),
+      "30": { class_type: "DateString", inputs: {} },
+      "31": { class_type: "SaveImage", inputs: { images: ["8", 0], filename_prefix: "copy" } },
+    };
+    expect(Object.keys(templateOf(graph, { output: "9" }).template)).not.toContain("30");
+  });
+
   it("turns an export back into its template, the picture scaled to the asked size before the save", () => {
     const exported: WorkflowGraph = structuredClone(mossTemplate);
     Object.assign(exported["4"]?.inputs ?? {}, { text: "a lighthouse at dusk" });
@@ -205,7 +214,7 @@ describe("importing a graph", () => {
     expect(skipped).toEqual([
       "PreviewImage (node 12), nothing depended on it.",
       "SaveImage (node 13), not the chosen output.",
-      "ImageScaleBy (node 10), only a left-out output used it.",
+      "ImageScaleBy (node 10), nothing kept uses it.",
     ]);
   });
 

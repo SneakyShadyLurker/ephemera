@@ -33,9 +33,8 @@ export const consumedNodes = (nodes: Iterable<WorkflowNode>): Set<string> => {
 };
 
 /**
- * Removes from `nodes` what only a left-out output used: each node another one
- * took from in `source` and none takes from any more, but for the outputs in
- * `kept`. Answers their ids in the order they went.
+ * Removes from `nodes` what nothing kept uses: each node another one took from
+ * in `source` and none takes from any more, but for the outputs in `kept`. Answers their ids in the order they went.
  */
 export function dropUnused(
   nodes: Map<string, WorkflowNode>,
