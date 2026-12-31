@@ -1,9 +1,7 @@
 import { expect, it } from "vitest";
+import { uuid } from "../../test-fixtures/uuid.ts";
 import { DEFAULT_AUTHORS_NOTE, PRESET_LIMITS, type PromptBlock } from "./index.ts";
 import { fromSillyTavern } from "./sillytavern.ts";
-
-let counter = 0;
-const newId = () => `00000000-0000-4000-8000-${String(++counter).padStart(12, "0")}`;
 
 const marker = (identifier: string, name: string) => ({
   identifier,
@@ -132,7 +130,7 @@ function stPreset(overrides: Record<string, unknown> = {}) {
   };
 }
 
-const options = { newId, models: ["kimi-k3", "qwen3.8-max"] };
+const options = { newId: uuid, models: ["kimi-k3", "qwen3.8-max"] };
 
 function imported(overrides: Record<string, unknown> = {}) {
   const result = fromSillyTavern(stPreset(overrides), "Harbourlight", options);

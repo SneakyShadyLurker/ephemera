@@ -20,13 +20,19 @@ import { detectionPortrait, faceReference } from "../src/comfyui/face.ts";
 import { createWorkflowRegistry, originOf } from "../src/comfyui/workflow.ts";
 import { usernameSchema } from "../src/identity.ts";
 import { toPortrait, toSceneReference } from "../src/images.ts";
-import { type FakeComfyuiOptions, fakeComfyui, fakePng, UPSTREAM_SECRET } from "./fake-comfyui.ts";
+import {
+  COMFY,
+  type FakeComfyuiOptions,
+  fakeComfyui,
+  fakePng,
+  outbound,
+  UPSTREAM_SECRET,
+} from "./fake-comfyui.ts";
 import { catalogEntry, type FakeUpstreamOptions, fakeUpstream } from "./fake-upstream.ts";
 import { fileForm, formRequest, ownerHeaders, postJson, TEST_USER, testApp } from "./helpers.ts";
 import { storeUserWorkflow, TEST_WORKFLOWS, userGraph } from "./test-workflows.ts";
 import { until } from "./vitest-helpers.ts";
 
-const COMFY = "https://comfy.test:8188";
 const SOURCE = "canary-scene-source-7d21 Ava: She takes off her coat by the lamp.";
 const IMAGE_PROMPT = "canary-scene-image-prompt-4e90 a POV snapshot of a keeper by a lamp at night";
 /** What a prose graph gets for `IMAGE_PROMPT`: core closes every image prompt with this line. */
@@ -52,14 +58,9 @@ async function setup(options: Setup = {}) {
     ...options.upstream,
   });
   const comfy = fakeComfyui(options.comfy);
-  // One outbound fetch, as in app.ts: ComfyUI's host goes to the fake ComfyUI.
-  const fetch = (input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(input instanceof Request ? input.url : String(input));
-    return url.origin === COMFY ? comfy.fetch(input, init) : upstream.fetch(input, init);
-  };
   const { app, lines, instances } = testApp(
     {
-      fetch,
+      fetch: outbound(comfy, upstream),
       comfyuiSocket: comfy.socket,
       workflows: options.comfy?.workflows ?? TEST_WORKFLOWS,
     },

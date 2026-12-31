@@ -1,4 +1,4 @@
-import type { WorkflowNode } from "./graph.ts";
+import type { WorkflowGraph, WorkflowNode } from "./graph.ts";
 import type { NodeMetaMap } from "./meta.ts";
 
 /*
@@ -31,6 +31,30 @@ export const consumedNodes = (nodes: Iterable<WorkflowNode>): Set<string> => {
   }
   return consumed;
 };
+
+/**
+ * Removes from `nodes` what nothing kept uses: each node another one took from
+ * in `source` and none takes from any more, but for the outputs in `kept`. Answers their ids in the order they went.
+ */
+export function dropUnused(
+  nodes: Map<string, WorkflowNode>,
+  source: WorkflowGraph,
+  kept: ReadonlySet<string>,
+): string[] {
+  const consumed = consumedNodes(Object.values(source));
+  const dropped: string[] = [];
+  for (let before = -1; before !== dropped.length; ) {
+    before = dropped.length;
+    const used = consumedNodes(nodes.values());
+    for (const id of nodes.keys()) {
+      if (!kept.has(id) && consumed.has(id) && !used.has(id)) {
+        nodes.delete(id);
+        dropped.push(id);
+      }
+    }
+  }
+  return dropped;
+}
 
 /** Whether `classType` is a known output class or reported as an output node by `/object_info`. */
 export const isOutputNode = (classType: string, meta: NodeMetaMap | undefined): boolean =>

@@ -14,41 +14,12 @@ import { type ChatMessage, NO_MEMORY } from "./store.ts";
 import { Thread } from "./Thread.tsx";
 
 // The tab's session, without its requests or its sign-in: a bare chat store the tests fill.
-vi.mock("./session.ts", async () => {
-  const { createChatStore } = await import("./store.ts");
-  const chatStore = createChatStore(
-    async function* () {},
-    () => ({
-      model: "model-a",
-      samplerPresetId: null,
-      promptPresetId: null,
-      characterId: "ava",
-      personaId: null,
-      reasoning: null,
-      reasoningEffort: null,
-    }),
-    {
-      clock: () => ({ now: 0, timeZone: "UTC" }),
-      fetchPreview: () => new Promise(() => {}),
-    },
-  );
-  // A static render reads the store as it is now, not as it began.
-  return {
-    chatStore,
-    useChat: <T,>(selector: (state: ReturnType<typeof chatStore.getState>) => T) =>
-      selector(chatStore.getState()),
-  };
-});
+vi.mock("./session.ts", async () => (await import("./render-testing.ts")).bareSession());
 vi.mock("@/app/form-factor.ts", async (original) => ({
   ...(await original<typeof import("@/app/form-factor.ts")>()),
-  useFormFactor: () => "desktop",
-  useSlimPhone: () => false,
-  useCoarsePointer: () => false,
+  ...(await import("./render-testing.ts")).DESKTOP,
 }));
-vi.mock("@/app/reduced-motion.ts", () => ({
-  useReducedMotion: () => false,
-  scrollBehavior: () => "instant",
-}));
+vi.mock("@/app/reduced-motion.ts", async () => (await import("./render-testing.ts")).MOVING);
 
 /** Rendered with the settings and the gallery's character in the cache. */
 function render(node: ReactNode, settings: Partial<Settings> = {}) {

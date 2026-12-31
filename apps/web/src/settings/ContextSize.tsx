@@ -10,10 +10,11 @@ import { ModelSelect } from "@/components/model-select";
 import { Button } from "@/components/ui/button";
 import { NumberField } from "@/components/ui/number-field";
 import { formatCount } from "@/lib/text";
+import { HELP } from "@/sheet/fields.ts";
 import { modelsQuery } from "../api.ts";
 import { scrollBehavior } from "../app/reduced-motion.ts";
 import { useNumberDraft } from "./number-draft.ts";
-import { HINT as HELP, ROW_SELECT, SettingRow } from "./SettingRow.tsx";
+import { ROW_SELECT, SettingRow } from "./SettingRow.tsx";
 import { useSettings, useUpdateSettings, withModelSetting } from "./settings.ts";
 
 /**

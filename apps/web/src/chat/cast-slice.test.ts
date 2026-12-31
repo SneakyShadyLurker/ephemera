@@ -14,6 +14,7 @@ import {
   type SceneRequest,
 } from "@ephemera/core";
 import { describe, expect, it } from "vitest";
+import { uuid } from "../../../../packages/core/test-fixtures/uuid.ts";
 import type { CastFailure, CastSheetOutcome, CastUpdateOutcome } from "../cast/queries.ts";
 import { tick } from "../testing.ts";
 import { currentRegister, memoryContextAt, recordedHidden, stale } from "./cast-slice.ts";
@@ -26,7 +27,6 @@ import {
   shownReply,
 } from "./store.ts";
 
-const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const CHARACTER = uuid(901);
 const OTHER_CHARACTER = uuid(902);
 const FINGERPRINT = "f".repeat(64);

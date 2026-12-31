@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { activate, loreEntry as entry } from "../../test-fixtures/lorebook.ts";
+import { uuid } from "../../test-fixtures/uuid.ts";
 import type { Lorebook, LorebookEntry } from "../card/schema.ts";
 import { combineLorebooks, entryOrigin } from "./combine.ts";
 import { LOREBOOK_LINKS, LOREBOOK_RULES } from "./rules.ts";
 
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const linked = (entries: LorebookEntry[], rest: Omit<Lorebook, "entries"> = {}, n = 1) => ({
-  id: id(n),
+  id: uuid(n),
   name: `Book ${n}`,
   book: { ...rest, entries },
 });
@@ -30,7 +30,7 @@ describe("a character's books together", () => {
     ]);
     expect(report.sources).toEqual([
       { id: null, name: "Card", count: 2 },
-      { id: id(1), name: "Book 1", count: 1 },
+      { id: uuid(1), name: "Book 1", count: 1 },
     ]);
   });
 

@@ -42,6 +42,12 @@ export async function figureCard(request: APIRequestContext, portrait?: Buffer) 
 /** The window the figure stands in, or says why it does not. */
 export const plate = (page: Page) => page.locator("[data-figure]");
 
+export const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+
+/** The figure is built and on show. */
+export const ready = (page: Page) =>
+  expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
+
 /** The facts one person's figure rests on. */
 export const factsOf = (page: Page, name: string): Locator => page.getByRole("region", { name });
 

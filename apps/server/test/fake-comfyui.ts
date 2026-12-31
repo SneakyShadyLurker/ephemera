@@ -741,3 +741,16 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
 
   return { fetch, socket, state, clean, dispose };
 }
+
+/** Where the fake ComfyUI stands in tests that reach it through the app's one outbound fetch. */
+export const COMFY = "https://comfy.test:8188";
+
+type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+/** The app's one outbound fetch: `COMFY` goes to the fake ComfyUI, all else to the upstream. */
+export const outbound =
+  (comfy: { fetch: Fetch }, upstream: { fetch: Fetch }): Fetch =>
+  (input, init) =>
+    new URL(input instanceof Request ? input.url : input).origin === COMFY
+      ? comfy.fetch(input, init)
+      : upstream.fetch(input, init);

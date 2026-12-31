@@ -1,7 +1,7 @@
 import { Switch as SwitchPrimitive } from "@base-ui/react/switch";
 import { type ReactNode, useId } from "react";
 import { cn } from "@/lib/cn";
-import { EXPLANATION } from "@/sheet/fields.ts";
+import { HELP } from "@/sheet/fields.ts";
 
 const SWITCH_ROOT_BASE =
   "group/switch relative inline-flex shrink-0 items-center rounded-full border border-control-edge bg-surface-hover p-0.5 transition-[background-color,border-color] duration-(--duration-tint-quick) ease-fade after:absolute after:-inset-x-2 after:-inset-y-3 touch:after:inset-auto touch:after:top-1/2 touch:after:left-1/2 touch:after:size-11 touch:after:-translate-1/2 data-checked:border-ink data-checked:bg-ink data-disabled:cursor-default data-disabled:border-rush data-disabled:bg-rush";
@@ -73,7 +73,7 @@ function SwitchField({
             </label>
             {about}
           </span>
-          <span id={descriptionId} className={EXPLANATION}>
+          <span id={descriptionId} className={HELP}>
             {description}
           </span>
         </div>
@@ -99,7 +99,7 @@ function SwitchField({
         <span id={labelId} className="font-medium text-ink text-ui">
           {label}
         </span>
-        <span id={descriptionId} className={EXPLANATION}>
+        <span id={descriptionId} className={HELP}>
           {description}
         </span>
       </span>

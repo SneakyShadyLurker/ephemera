@@ -50,7 +50,7 @@ import {
 } from "../presets/queries.ts";
 import { useSetting, useSettings, useUpdateSettings } from "../settings/settings.ts";
 import { WindowLink } from "../settings/window-link.tsx";
-import { EXPLANATION, FIELD_LABEL } from "../sheet/fields.ts";
+import { FIELD_LABEL, HELP } from "../sheet/fields.ts";
 import { useNotReached } from "../signin/hooks.ts";
 import { useChatCharacter, useChatPersona } from "./character.ts";
 import {
@@ -188,7 +188,7 @@ function Field({
             <DisclosureChevron />
             {summary}
           </summary>
-          <p className={EXPLANATION}>{note}</p>
+          <p className={HELP}>{note}</p>
         </details>
       )}
     </div>
@@ -241,7 +241,7 @@ function CharacterField() {
             </span>
           </Link>
           <div className="flex flex-wrap items-center justify-between gap-x-3">
-            <p className={EXPLANATION}>
+            <p className={HELP}>
               {empty ? (
                 <>
                   No characters yet. Add one in{" "}
@@ -264,7 +264,7 @@ function CharacterField() {
               <Button size="text" className="-ml-2" onClick={() => start(null, "")}>
                 Remove character
               </Button>
-              <p className={EXPLANATION}>New chats start without a character</p>
+              <p className={HELP}>New chats start without a character</p>
             </div>
           )}
           {dialog}
