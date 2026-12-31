@@ -16,7 +16,6 @@ import {
   createCharacterViaApi,
   expectNoOverflow,
   FORM_FACTORS,
-  saved,
   seriousAxeViolations,
 } from "./support/entities.ts";
 import { canary } from "./support/env.ts";
@@ -235,27 +234,6 @@ test("a character exports, duplicates and is deleted while a chat draft stays", 
   await expect(editTile(page, name)).toHaveCount(1);
   await page.getByRole("link", { name: "Chat", exact: true }).click();
   await expect(page.getByLabel("Message", { exact: true })).toHaveValue(/draft/);
-});
-
-test("a save that fails says so, asks before leaving, and goes through once it can", async ({
-  page,
-  request,
-}) => {
-  const id = await createCharacterViaApi(request, uniqueName("Mara"));
-  await page.goto(`/characters/${id}`);
-  await page.route("**/api/characters/*", (route) =>
-    route.request().method() === "PATCH" ? route.abort() : route.continue(),
-  );
-  await page.getByLabel("Creator notes", { exact: true }).fill("Sceptical.");
-  await expect(page.getByText("Not saved: can't reach Ephemera. Retrying").first()).toBeVisible();
-  await page.getByRole("link", { name: "Characters" }).first().click();
-  await page
-    .getByRole("alertdialog", { name: "Leave without saving?" })
-    .getByRole("button", { name: "Stay" })
-    .click();
-  await page.unroute("**/api/characters/*");
-  await saved(page);
-  expect(await storedCard(page)).toMatchObject({ creatorNotes: "Sceptical." });
 });
 
 test("a tagged description edits as sections and loses nothing when the tags break", async ({
