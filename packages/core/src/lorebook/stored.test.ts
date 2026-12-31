@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { loreEntry as entry } from "../../test-fixtures/lorebook.ts";
+import { uuid } from "../../test-fixtures/uuid.ts";
 import { CARD_LIMITS } from "../card/limits.ts";
 import { LOREBOOK_LINKS } from "./rules.ts";
 import {
@@ -37,10 +38,7 @@ it("tells a book past the size limit from an invalid one", () => {
 });
 
 it("takes each linked book once, up to the limit", () => {
-  const ids = Array.from(
-    { length: LOREBOOK_LINKS + 1 },
-    (_, n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
-  );
+  const ids = Array.from({ length: LOREBOOK_LINKS + 1 }, (_, n) => uuid(n));
   const parses = (lorebookIds: (string | undefined)[]) =>
     lorebookLinksSchema.safeParse([{ characterId: "mara", lorebookIds }]).success;
   expect(parses(ids.slice(1))).toBe(true);

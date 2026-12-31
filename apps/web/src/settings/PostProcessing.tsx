@@ -3,9 +3,10 @@ import { useId } from "react";
 import { ModelSelect } from "@/components/model-select";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
+import { HELP } from "@/sheet/fields.ts";
 import { modelsQuery } from "../api.ts";
 import { POST_PROCESSING_LABELS, type PromptProcessingMode } from "./post-processing-labels.ts";
-import { HINT as HELP, ROW_SELECT, SettingRow } from "./SettingRow.tsx";
+import { ROW_SELECT, SettingRow } from "./SettingRow.tsx";
 import { useSetting, useUpdateSettings, withModelSetting } from "./settings.ts";
 
 type Mode = PromptProcessingMode;

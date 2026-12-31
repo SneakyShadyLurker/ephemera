@@ -8,6 +8,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
+import { uuid } from "../../../../packages/core/test-fixtures/uuid.ts";
 import { charactersQuery } from "../characters/queries.ts";
 import { settingsQuery } from "../settings/settings.ts";
 import { CastPanel, RecordText, rosterFit } from "./Cast.tsx";
@@ -18,27 +19,7 @@ import { chatStore } from "./session.ts";
 import type { ChatMessage } from "./store.ts";
 
 // A bare chat store the tests fill; a static render reads it as it is now.
-vi.mock("./session.ts", async () => {
-  const { createChatStore } = await import("./store.ts");
-  const chatStore = createChatStore(
-    async function* () {},
-    () => ({
-      model: "model-a",
-      samplerPresetId: null,
-      promptPresetId: null,
-      characterId: "ava",
-      personaId: null,
-      reasoning: null,
-      reasoningEffort: null,
-    }),
-    { clock: () => ({ now: 0, timeZone: "UTC" }), fetchPreview: () => new Promise(() => {}) },
-  );
-  return {
-    chatStore,
-    useChat: <T,>(selector: (state: ReturnType<typeof chatStore.getState>) => T) =>
-      selector(chatStore.getState()),
-  };
-});
+vi.mock("./session.ts", async () => (await import("./render-testing.ts")).bareSession());
 // The surface's store read as it is now too: a server render would read its initial state.
 vi.mock("zustand", async (original) => ({
   ...(await original<typeof import("zustand")>()),
@@ -47,16 +28,9 @@ vi.mock("zustand", async (original) => ({
 }));
 vi.mock("@/app/form-factor.ts", async (original) => ({
   ...(await original<typeof import("@/app/form-factor.ts")>()),
-  useFormFactor: () => "desktop",
-  useSlimPhone: () => false,
-  useCoarsePointer: () => false,
+  ...(await import("./render-testing.ts")).DESKTOP,
 }));
-vi.mock("@/app/reduced-motion.ts", () => ({
-  useReducedMotion: () => false,
-  scrollBehavior: () => "instant",
-}));
-
-const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+vi.mock("@/app/reduced-motion.ts", async () => (await import("./render-testing.ts")).MOVING);
 
 function person(
   n: number,

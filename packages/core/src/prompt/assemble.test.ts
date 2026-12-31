@@ -454,10 +454,9 @@ describe("lorebooks in the prompt", () => {
   );
 });
 
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const episode = (seq: number, overrides: Partial<StoredEpisode> = {}): StoredEpisode => ({
-  id: id(seq),
-  characterId: id(999),
+  id: uuid(seq),
+  characterId: uuid(999),
   seq,
   kind: "episode",
   title: `Scene ${seq}`,
@@ -513,7 +512,7 @@ describe("memory in the prompt", () => {
       "assistant history: Here is the brass key, Aria.",
       "user history: Good.",
     ]);
-    expect(report).toEqual({ before: [id(1)], recap: [id(2)], recalled: [id(3), id(5)] });
+    expect(report).toEqual({ before: [uuid(1)], recap: [uuid(2)], recalled: [uuid(3), uuid(5)] });
   });
 
   it("stands the notebook after the turns it covers, so a new one leaves them cached", () => {
@@ -546,7 +545,11 @@ describe("memory in the prompt", () => {
     const enough = Math.ceil((memoryStoryText(notebook, { recap }).length + 1) / share);
     expect(told({ notebook, recap, window: enough }).report?.recap).toHaveLength(3);
     const tight = { notebook, recap, window: enough - Math.ceil(2 / share) };
-    expect(told(tight).report).toEqual({ before: [], recap: [id(2), id(3)], recalled: [id(1)] });
+    expect(told(tight).report).toEqual({
+      before: [],
+      recap: [uuid(2), uuid(3)],
+      recalled: [uuid(1)],
+    });
     expect(told({ ...tight, recall: false }).report?.recalled).toEqual([]);
   });
 

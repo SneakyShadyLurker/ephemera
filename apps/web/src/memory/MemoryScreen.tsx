@@ -27,12 +27,7 @@ import { chatStore, useChat } from "../chat/session.ts";
 import { currentSettings, useSetting, useSettings } from "../settings/settings.ts";
 import { isFailure, type SaveStatus } from "../sheet/autosave.ts";
 import { ConflictNotice } from "../sheet/ConflictNotice.tsx";
-import {
-  EXPLANATION,
-  GROUP_HEADING,
-  NOTEBOOK_GRID,
-  STORY_SECTION_HEADING,
-} from "../sheet/fields.ts";
+import { GROUP_HEADING, HELP, NOTEBOOK_GRID, STORY_SECTION_HEADING } from "../sheet/fields.ts";
 import {
   type BackTarget,
   LeaveGuardScope,
@@ -684,7 +679,7 @@ function RememberNowReason({ id, name }: { id: string; name: string }) {
       as="p"
       role="presentation"
       id={REASON_ID}
-      className={cn(EXPLANATION, "pt-1.5 fade-quick")}
+      className={cn(HELP, "pt-1.5 fade-quick")}
     >
       {reason}
     </InlineStatus>

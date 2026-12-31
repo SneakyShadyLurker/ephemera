@@ -32,7 +32,14 @@ import { originOf, type WorkflowGraph } from "../src/comfyui/workflow.ts";
 import { usernameSchema } from "../src/identity.ts";
 import { IMAGE_LIMITS, toPortrait } from "../src/images.ts";
 import { helperInputTokens } from "../src/object-call.ts";
-import { type FakeComfyuiOptions, fakeComfyui, fakePng, UPSTREAM_SECRET } from "./fake-comfyui.ts";
+import {
+  COMFY,
+  type FakeComfyuiOptions,
+  fakeComfyui,
+  fakePng,
+  outbound,
+  UPSTREAM_SECRET,
+} from "./fake-comfyui.ts";
 import {
   type CatalogEntry,
   catalogEntry,
@@ -53,7 +60,6 @@ import { html, imageMetadata, plainPng, pngWithNoise } from "./image-fixtures.ts
 import { serverRun, storeUserWorkflow, TEST_WORKFLOWS, userGraph } from "./test-workflows.ts";
 import { muteConsole, until } from "./vitest-helpers.ts";
 
-const COMFY = "https://comfy.test:8188";
 /* Creation drafts: none of them may reach a log line. */
 const DESCRIPTION = "canary-creator-description a lighthouse keeper";
 const CARD_CANARY = "canary-creator-card";
@@ -133,14 +139,9 @@ interface Setup {
 function setup(options: Setup = {}) {
   const upstream = fakeUpstream(options.upstream);
   const comfy = fakeComfyui(options.comfy);
-  // One outbound fetch, as in app.ts: ComfyUI's host goes to the fake ComfyUI.
-  const fetch = (input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(input instanceof Request ? input.url : String(input));
-    return url.origin === COMFY ? comfy.fetch(input, init) : upstream.fetch(input, init);
-  };
   const { app, lines, instances } = testApp(
     {
-      fetch,
+      fetch: outbound(comfy, upstream),
       comfyuiSocket: comfy.socket,
       workflows: TEST_WORKFLOWS,
       comfyuiTiming: { ...QUICK_COMFYUI, timing: { ...QUICK_COMFYUI.timing, ...options.timing } },

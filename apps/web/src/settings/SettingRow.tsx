@@ -1,7 +1,7 @@
 import { type ReactNode, useId } from "react";
 import { Infotip } from "@/components/ui/infotip";
 import { cn } from "@/lib/cn";
-import { EXPLANATION, FIELD_LABEL, SECTION_HEADING } from "@/sheet/fields.ts";
+import { FIELD_LABEL, HELP, SECTION_HEADING } from "@/sheet/fields.ts";
 
 /*
  * The one row grammar of Settings: the label on the leading edge with its
@@ -13,8 +13,6 @@ import { EXPLANATION, FIELD_LABEL, SECTION_HEADING } from "@/sheet/fields.ts";
  * container: below 30rem of its own width the control drops under the
  * label, so a narrow tablet panel and a phone share one rule.
  */
-
-export const HINT = EXPLANATION;
 
 /**
  * A Settings panel's actions, in the flow at its end on every screen.
@@ -111,7 +109,7 @@ export function SettingRow({
             <p
               id={hintId}
               aria-live={live ? "polite" : undefined}
-              className={cn(HINT, problem && "text-ember")}
+              className={cn(HELP, problem && "text-ember")}
             >
               {hint}
             </p>
@@ -171,7 +169,7 @@ export function SettingGroup({
               </h3>
             </LabelLine>
           )}
-          {lead !== undefined && <p className={HINT}>{lead}</p>}
+          {lead !== undefined && <p className={HELP}>{lead}</p>}
         </div>
       )}
       <div className="grid divide-y divide-rush border-rush border-y">{children}</div>

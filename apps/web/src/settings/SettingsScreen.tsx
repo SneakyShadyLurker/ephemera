@@ -37,7 +37,7 @@ import { SwitchField } from "@/components/ui/switch";
 import { Tabs, TabsList, TabsPanel, TabsTab } from "@/components/ui/tabs";
 import { cn } from "@/lib/cn";
 import { formatCount, sentence } from "@/lib/text";
-import { SECTION_HEADING } from "@/sheet/fields.ts";
+import { HELP, SECTION_HEADING } from "@/sheet/fields.ts";
 import { useModelOptions } from "../api.ts";
 import { usePaletteDraftOpen } from "../palettes/draft.ts";
 import { PersonaOptions } from "../personas/PersonaSelect.tsx";
@@ -48,7 +48,7 @@ import { ContextSize } from "./ContextSize.tsx";
 import { useNumberDraft } from "./number-draft.ts";
 import { Pictures } from "./Pictures.tsx";
 import { PostProcessing } from "./PostProcessing.tsx";
-import { HINT, ROW_SELECT, SettingGroup, SettingRow, WithUnit } from "./SettingRow.tsx";
+import { ROW_SELECT, SettingGroup, SettingRow, WithUnit } from "./SettingRow.tsx";
 import { REFUSED_SETTINGS_COPY } from "./save-history.ts";
 import { SECTION_TEXT, SECTIONS, type Section, sectionSchema, shownSection } from "./sections.ts";
 import {
@@ -170,7 +170,7 @@ export function SettingsScreen({
                         <span className="font-medium text-ink text-lead">
                           {SECTION_TEXT[section].label}
                         </span>
-                        <span className={HINT}>{SECTION_TEXT[section].purpose}</span>
+                        <span className={HELP}>{SECTION_TEXT[section].purpose}</span>
                       </span>
                       <NextIcon size={16} className="text-reed" />
                     </SectionLink>
@@ -293,10 +293,10 @@ function Panel({
         <h2 className={cn("font-display text-ink text-title", phone && "sr-only")}>
           {SECTION_TEXT[section].label}
         </h2>
-        {lead !== undefined && <p className={HINT}>{lead}</p>}
+        {lead !== undefined && <p className={HELP}>{lead}</p>}
       </div>
       {children}
-      {note !== undefined && <p className={cn(HINT, "-mt-4 tablet:-mt-6")}>{note}</p>}
+      {note !== undefined && <p className={cn(HELP, "-mt-4 tablet:-mt-6")}>{note}</p>}
     </TabsPanel>
   );
 }
@@ -925,7 +925,7 @@ function KeptSettings() {
         {KEPT.map(({ title, lines }) => (
           <section key={title} className="grid content-start gap-3">
             <h3 className={SECTION_HEADING}>{title}</h3>
-            <ul className={`grid gap-2 ${HINT}`}>
+            <ul className={`grid gap-2 ${HELP}`}>
               {lines.map(([lead, rest]) => (
                 <li key={lead}>
                   <span className="text-ink">{lead}</span>

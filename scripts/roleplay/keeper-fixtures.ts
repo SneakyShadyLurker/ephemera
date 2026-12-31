@@ -15,6 +15,7 @@ import {
   emptyCastState,
 } from "../../packages/core/src/cast/register.ts";
 import type { SpeakerNames } from "../../packages/core/src/chat.ts";
+import { uuid } from "../../packages/core/test-fixtures/uuid.ts";
 
 /*
  * Synthetic cast keeper fixtures: invented adults, no real people or
@@ -68,7 +69,7 @@ function entry(
 ): CastEntry {
   ids++;
   return {
-    id: `00000000-0000-4000-8000-${String(ids).padStart(12, "0")}`,
+    id: uuid(ids),
     role: "principal",
     anchor: { ...emptyCastAnchor(name, gender), ...anchor },
     introduced: true,

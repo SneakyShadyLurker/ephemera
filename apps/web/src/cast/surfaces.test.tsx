@@ -10,6 +10,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { uuid } from "../../../../packages/core/test-fixtures/uuid.ts";
 import { updateCachedCharacter } from "../characters/queries.ts";
 import { CastSection, ReadFailure } from "./CastSection.tsx";
 import { CAST_SHEET_KEY, ensureCastSheet } from "./queries.ts";
@@ -29,7 +30,6 @@ vi.mock("./queries.ts", async (original) => ({
 }));
 
 const CHARACTER = "5a1e2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b";
-const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
 const person = (
   n: number,

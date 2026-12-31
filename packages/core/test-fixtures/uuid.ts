@@ -1,4 +1,4 @@
-let counter = 0;
+let next = 1_000;
 
-/** Distinct version-4 UUIDs without a runtime crypto global (core has no I/O types). */
-export const uuid = () => `00000000-0000-4000-8000-${String(++counter).padStart(12, "0")}`;
+/** The `n`th synthetic version-4 UUID, or one of its own (core has no runtime crypto global). */
+export const uuid = (n = ++next) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;

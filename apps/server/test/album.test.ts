@@ -28,7 +28,7 @@ import {
   portraitContext,
   type Stores,
 } from "../src/persistence/index.ts";
-import { type FakeComfyuiOptions, fakeComfyui } from "./fake-comfyui.ts";
+import { COMFY, type FakeComfyuiOptions, fakeComfyui, outbound } from "./fake-comfyui.ts";
 import { fakeUpstream } from "./fake-upstream.ts";
 import { ownerHeaders, postJson, requestJson, TEST_USER, testApp } from "./helpers.ts";
 import { commentPng, plainPng } from "./image-fixtures.ts";
@@ -164,7 +164,6 @@ describe("album store", () => {
   });
 });
 
-const COMFY = "https://comfy.test:8188";
 const LINE = "canary-scene-line-90ab";
 const IMAGE_PROMPT = "canary-scene-prompt-c21f a POV snapshot of a keeper by a lamp";
 
@@ -187,12 +186,8 @@ function setup(options: {
       : { pauseAfter: { index: 0, wait: async () => options.held?.then(() => true) ?? true } }),
   });
   const comfy = fakeComfyui({ images: [PAINTED], ...options.comfy });
-  const fetch = (input: string | URL | Request, init?: RequestInit) =>
-    new URL(input instanceof Request ? input.url : String(input)).origin === COMFY
-      ? comfy.fetch(input, init)
-      : upstream.fetch(input, init);
   const { app, lines, instances } = testApp({
-    fetch,
+    fetch: outbound(comfy, upstream),
     comfyuiSocket: comfy.socket,
     workflows: TEST_WORKFLOWS,
     shutdown: options.shutdown,

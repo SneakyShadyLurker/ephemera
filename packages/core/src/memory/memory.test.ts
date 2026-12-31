@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { uuid } from "../../test-fixtures/uuid.ts";
 import { generateRequestSchema } from "../chat.ts";
 import { estimateTokens } from "../tokens.ts";
 import { foldToFit } from "./fold.ts";
@@ -27,10 +28,9 @@ import {
 import { MAX_FOLDED_TURNS, RECAP_IDS } from "./state.ts";
 
 const L = MEMORY_LIMITS;
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const episode = (seq: number, overrides: Partial<StoredEpisode> = {}): StoredEpisode => ({
-  id: id(seq),
-  characterId: id(999),
+  id: uuid(seq),
+  characterId: uuid(999),
   seq,
   kind: "episode",
   title: `Episode ${seq}`,
@@ -59,13 +59,13 @@ describe("what a request says of the chat's memories", () => {
       messages,
       memoryState: { recap: [], foldedUsers: 0, continued: false, ...memoryState },
     }).success;
-  const recap = seqs(0, RECAP_IDS).map(id);
+  const recap = seqs(0, RECAP_IDS).map(uuid);
 
   it.each([
     ["more folded turns than a request sends", { folded: 5_000, foldedUsers: 2_000 }, true],
-    ["held turns among its messages", { held: [{ id: id(1), turns: 2 }] }, true],
-    ["more held turns than messages", { held: [{ id: id(1), turns: 3 }] }, false],
-    ["more memories than a chat holds", { recap, held: [{ id: id(999), turns: 1 }] }, false],
+    ["held turns among its messages", { held: [{ id: uuid(1), turns: 2 }] }, true],
+    ["more held turns than messages", { held: [{ id: uuid(1), turns: 3 }] }, false],
+    ["more memories than a chat holds", { recap, held: [{ id: uuid(999), turns: 1 }] }, false],
     ["more folded users than turns", { folded: 1, foldedUsers: 2 }, false],
     ["endless folded turns", { folded: MAX_FOLDED_TURNS + 1 }, false],
   ])("%s", (_, state, expected) => {
@@ -165,7 +165,7 @@ describe("the story", () => {
   const book = [e1, e2, e3, e4, c10, c11];
 
   it("replaces a recap's memories by the outermost chapter, once, dropping what is gone", () => {
-    expect(seqOf(reconcileRecap([id(99), e1.id, e2.id, e3.id, e4.id], book))).toEqual([11, 4]);
+    expect(seqOf(reconcileRecap([uuid(99), e1.id, e2.id, e3.id, e4.id], book))).toEqual([11, 4]);
     // Its chapter deleted, a memory stands in its own place again.
     expect(seqOf(reconcileRecap([e3.id, e4.id], [e3, e4]))).toEqual([3, 4]);
   });
@@ -174,7 +174,7 @@ describe("the story", () => {
     const fresh = episode(12);
     const written = chapter(13);
     expect(
-      recapAfter([id(98), e4.id, fresh.id], [e4, fresh, written], {
+      recapAfter([uuid(98), e4.id, fresh.id], [e4, fresh, written], {
         episode: fresh,
         chapter: written,
       }),
@@ -185,7 +185,7 @@ describe("the story", () => {
     const later = [e4, episode(12), episode(13), episode(14)];
     const story = [...book, ...later.slice(1)];
     expect(seqOf(bookStory(story))).toEqual([11, 4, 12, 13, 14]);
-    expect(seqOf(bookStory(story, new Set([id(14)])))).toEqual([11, 4, 12, 13]);
+    expect(seqOf(bookStory(story, new Set([uuid(14)])))).toEqual([11, 4, 12, 13]);
     // Earlier context for a memory call: this chat's own, else the latest of the book.
     expect(seqOf(previousEpisodes([e4], story))).toEqual([4]);
     expect(seqOf(previousEpisodes([], story))).toEqual([12, 13, 14]);
@@ -203,7 +203,7 @@ describe("the story", () => {
     const story = seqs(1, 4).map((seq) => episode(seq, { summary }));
     const window = Math.ceil((estimateTokens(`Episode 1. ${summary}`) * 2) / L.share);
     expect(seqOf(storyBefore(story, window))).toEqual([3, 4]);
-    expect(seqOf(storyBefore(story, window, new Set([id(4)])))).toEqual([2, 3]);
+    expect(seqOf(storyBefore(story, window, new Set([uuid(4)])))).toEqual([2, 3]);
   });
 });
 

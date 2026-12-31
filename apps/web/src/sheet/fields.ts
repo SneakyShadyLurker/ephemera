@@ -117,12 +117,10 @@ const LABEL_ALIGN = {
 export const sheetLabel = (align: keyof typeof LABEL_ALIGN = "field") =>
   `mb-2 block ${GROUP_HEADING} tablet:mb-0 tablet:text-right ${LABEL_ALIGN[align]}`;
 
-/** A sheet's help line, under the field it explains. */
+/** A help line: under the field it explains, or an explanatory sentence in a panel. */
 export const HELP = "text-pretty text-note text-reed";
 /** Help below a roomier request field, with a 24px line and the help measure. */
 export const REQUEST_HELP = cn(HELP, "max-w-help leading-6");
-/** Explanatory sentences in working panels use the same type as a help line. */
-export const EXPLANATION = HELP;
 
 /** The sheets' grid: labels hang in a margin beside the fields, like speaker cues. */
 export const SHEET_GRID = "tablet:grid tablet:grid-cols-[7rem_minmax(0,40rem)] tablet:gap-x-6";

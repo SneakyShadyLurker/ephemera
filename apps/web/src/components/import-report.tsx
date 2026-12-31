@@ -4,7 +4,7 @@ import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { Button } from "@/components/ui/button";
 import { DisclosureChevron, SUMMARY_LINE, Unfold } from "@/components/ui/disclosure";
 import { cn } from "@/lib/cn";
-import { EXPLANATION } from "@/sheet/fields.ts";
+import { HELP } from "@/sheet/fields.ts";
 
 /*
  * An imported file's report: what became of it and, on request, what was
@@ -113,7 +113,7 @@ export function ReportGroup({
   return (
     <div className="grid gap-1">
       <Heading className="font-medium text-ink">{title}</Heading>
-      <ul className={cn("grid gap-1", EXPLANATION, "text-turn")}>
+      <ul className={cn("grid gap-1", HELP, "text-turn")}>
         {items.map((item, index) => (
           // Lines can repeat (two prompts with one name); their order is fixed.
           // biome-ignore lint/suspicious/noArrayIndexKey: a static list rendered once per report.

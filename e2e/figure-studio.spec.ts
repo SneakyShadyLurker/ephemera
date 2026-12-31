@@ -4,6 +4,7 @@ import { MOTION } from "../apps/web/src/figure/render/nodes.ts";
 import { SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
 import { patchSettings } from "./support/entities.ts";
 import {
+  button,
   controlFrames,
   copies,
   drawFrames,
@@ -12,6 +13,7 @@ import {
   figureCard,
   openFigure,
   plate,
+  ready,
   watchDetail,
 } from "./support/figure.ts";
 import { expect, test } from "./support/test.ts";
@@ -23,10 +25,6 @@ import { expect, test } from "./support/test.ts";
  */
 test.use({ channel: "chromium" });
 test.setTimeout(90_000);
-
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
-const ready = (page: Page) =>
-  expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
 
 /** The renderer marks which surface won each pixel, in a texture of its own. */
 const watchSurfaces = (page: Page) =>

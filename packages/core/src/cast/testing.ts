@@ -1,3 +1,4 @@
+import { uuid } from "../../test-fixtures/uuid.ts";
 import { applyCastChanges } from "./apply.ts";
 import {
   type CastAnchor,
@@ -12,7 +13,7 @@ import {
 
 /** Builders the cast tests share. */
 
-export const uuid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+export { uuid };
 
 /** A present principal, unless `more` says otherwise. */
 export const entry = (

@@ -4,12 +4,14 @@ import { figureProfileResponseSchema } from "../packages/core/src/figure/index.t
 import { SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
 import { setPortraitViaApi } from "./support/entities.ts";
 import {
+  button,
   changed,
   editorOf,
   factsOf,
   figureCard,
   openFigure,
   plate,
+  ready,
   unreadFigureCard,
 } from "./support/figure.ts";
 import { expectSound } from "./support/layout.ts";
@@ -20,9 +22,6 @@ import { expect, test } from "./support/test.ts";
 test.use({ channel: "chromium" });
 test.setTimeout(90_000);
 
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
-const ready = (page: Page) =>
-  expect(plate(page)).toHaveAttribute("data-figure", "ready", { timeout: 40_000 });
 const panel = (page: Page) => page.getByRole("region", { name: "Portrait match" });
 
 test("the first figure waits for its measurements, moves, and stays in sight while edited", async ({

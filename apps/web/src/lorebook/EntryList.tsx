@@ -11,7 +11,6 @@ import {
   memo,
   useDeferredValue,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
@@ -204,7 +203,6 @@ const GROUP_TEXT: Record<ListGroup, { label: string; meta?: string }> = {
  */
 export function EntryList(props: ListProps) {
   const { book, keys, open, find, onFind, focusRequest } = props;
-  const _findId = useId();
   const query = useDeferredValue(find.query);
   // Typing in an entry changes the book with every key; the list follows a moment later,
   // so the editor never waits for thousands of rows to be sorted and checked. Only while
