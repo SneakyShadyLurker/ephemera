@@ -121,10 +121,6 @@
       "persistsByDefault": false,
       "note": "micromark's entity decoder, a direct dependency only so Vite can alias its table-based build; the browser build assigns innerHTML, which Trusted Types forbid."
     },
-    "diff": {
-      "persistsByDefault": false,
-      "note": "Pure text differencing in the browser for the rework review; no storage, no I/O."
-    },
     "drizzle-orm": {
       "persistsByDefault": true,
       "note": "Writes SQLite rows when asked. Used only inside apps/server/src/persistence, whose stores parse each saved entity's schema (core's, or the server's portrait schema) on every write, none of which holds chat content; the audit keeps every other server file from importing it. drizzle-kit is not a dependency: it runs on demand (bun run db:generate) to write migrations."

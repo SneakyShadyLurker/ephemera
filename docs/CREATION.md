@@ -299,8 +299,8 @@ streams NDJSON deltas, `reset` on local refusal retry, and terminal `result`
 (`incomplete`, `no_summary`) or `error`.
 
 On the client (`apps/web/src/rework/`), a non-persisted Zustand store per
-sheet locks fields during review, renders word diffs (`tracked.ts`,
-`ChangeRuns`, collapsing unchanged runs over 60 words and long removals over
+sheet locks fields during review, shows each change in its field (`tracked.ts`,
+`ChangeRuns`, collapsing unchanged text over 60 words and long removals over
 160 chars), and tracks accepted/rejected edits plus an Undo snapshot after
 Apply.
 

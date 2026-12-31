@@ -77,7 +77,6 @@ Major versions reflect architectural choices; manifests declare ranges,
 | Motion | Native CSS, View Transitions, Motion 15 | Panel presence, gestures, and layout transitions |
 | Type and art | Geist, Marcellus, Atkinson Hyperlegible Next, local SVG/WebP | Bundled fonts, icons, and engravings (zero external requests) |
 | Figure | three.js (WebGPU build), ONNX Runtime Web | On-demand [3D figure renderer](FIGURE.md) and [local portrait fitting](FIGURE.md#local-portrait-fitting) |
-| Tracked changes | jsdiff (`diff`) 10 | Bounded whitespace-preserving word diffs (`diffWordsWithSpace`) for AI Rework, memoized and cleared with the review |
 | Dates | dayjs (`utc`, `timezone`, `duration`, `relativeTime`) | Date/time macros in `packages/core` using browser timezone and DST |
 | API | Hono 5 (`@hono/bun`), Zod 4 | Validated routes, streaming, typed RPC client, precompressed static SPA |
 | LLM | AI SDK 7, `@ai-sdk/openai-compatible` | Streaming, abort handling, reasoning parts, provider compatibility |
