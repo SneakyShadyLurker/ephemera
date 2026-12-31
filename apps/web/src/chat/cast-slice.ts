@@ -91,7 +91,7 @@ interface CastCorrection {
   removed?: true;
 }
 
-export interface CastCall {
+interface CastCall {
   id: string;
   kind: "seed" | "update";
   replyId: string;
@@ -153,7 +153,7 @@ export const EMPTY_CAST: ChatCast = {
   lastCall: null,
 };
 
-export type CastField = keyof CastAnchor | keyof CastState;
+type CastField = keyof CastAnchor | keyof CastState;
 
 export interface CastSliceState {
   cast: ChatCast;

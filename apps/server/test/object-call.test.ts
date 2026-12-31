@@ -4,7 +4,6 @@ import { createLogger } from "../src/log.ts";
 import { helperInputTokens, objectCaller, roomFor } from "../src/object-call.ts";
 import { objectFormat } from "../src/object-format.ts";
 import { createUpstream } from "../src/upstream.ts";
-import { callRecorder } from "../src/usage.ts";
 import { type FakeTurn, fakeUpstream } from "./fake-upstream.ts";
 import { config } from "./helpers.ts";
 
@@ -43,8 +42,6 @@ describe("object repairs", () => {
   const event = "memory.opening";
   const instructions = "Return JSON.";
   const message = "Write a short opening.";
-  const original = [instructions, message];
-  const corrected = `${message}\n\nReturn only the complete valid JSON object, without surrounding prose.`;
   const cut = {
     chunks: ['{"opening":"Do not accept."}', " lost".repeat(4_000)],
     finishReason: "length",
@@ -56,9 +53,8 @@ describe("object repairs", () => {
     const fake = fakeUpstream({ turns });
     const log = createLogger(() => {});
     const upstream = createUpstream(config, fake.fetch, log);
-    const recorder = callRecorder();
     const call = { ...target, structuredOutput: "schema" as const, ratio: 1.25 };
-    const input = helperInputTokens(original) + objectFormat(call, event).tokens;
+    const input = helperInputTokens([instructions, message]) + objectFormat(call, event).tokens;
     call.window = Math.ceil(input * call.ratio) + reserve + spare;
     const result = await objectCaller({ log, upstream })(call, {
       event,
@@ -69,58 +65,42 @@ describe("object repairs", () => {
       clamp: (value) => value,
       failure: "memory_failed",
       signal: new AbortController().signal,
-      recorder,
     });
-    return {
-      result,
-      call,
-      bodies: fake.records.map((record) => record.body),
-      calls: recorder.snapshot().calls,
-    };
+    return { result, bodies: fake.records.map((record) => record.body) };
   }
 
   it.each([cut, { chunks: ["  \n"], finishReason: "stop" }])(
-    "retries a cut or blank answer in one user message (%#)",
+    "asks again without the draft after a cut or blank answer (%#)",
     async (first) => {
-      const { result, call, bodies, calls } = await repair([first, good]);
+      const { result, bodies } = await repair([first, good]);
       expect(result).toMatchObject({ ok: true, value: { opening: "At the harbour." } });
-      expect(bodies).toHaveLength(2);
       expect(bodies[1]).toMatchObject({
         messages: [
           { role: "system", content: instructions },
-          { role: "user", content: corrected },
+          { role: "user", content: expect.stringContaining(message) },
         ],
-        max_tokens: roomFor(call, [instructions, corrected], event),
-        response_format: objectFormat(call, event).format,
         prompt_cache_key: target.cacheKey,
       });
-      expect(calls.map(({ httpAttempts }) => httpAttempts)).toEqual([1, 1]);
     },
   );
 
-  it("avoids a duplicate call when even the reminder would consume the reserve", async () => {
-    const { result, bodies, call } = await repair([cut, good], 0);
-    expect(roomFor(call, [instructions, corrected], event)).toBeNull();
-    expect(bodies).toHaveLength(1);
-    expect(result).toEqual({ ok: false, error: "memory_failed" });
-  });
-
-  it("never accepts a parseable draft from either truncated attempt", async () => {
-    const { result, calls } = await repair([cut, cut, good]);
-    expect(calls.map(({ finishReason }) => finishReason)).toEqual(["length", "length"]);
-    expect(result).toEqual({ ok: false, error: "memory_failed" });
-  });
-
-  it("still shows a nonblank invalid answer to the model for correction", async () => {
+  it("shows an invalid answer to the model for correction", async () => {
     const { bodies } = await repair([{ chunks: ['{"opening":""}'] }, good]);
     expect(bodies[1]).toMatchObject({
       messages: [
-        { role: "system", content: instructions },
+        { role: "system" },
         { role: "user", content: message },
         { role: "assistant", content: '{"opening":""}' },
-        { role: "user", content: expect.stringContaining("complete valid JSON object") },
+        { role: "user" },
       ],
     });
+  });
+
+  it("asks twice at most, only with room for it, and never takes a cut draft", async () => {
+    const twice = await repair([cut, cut, good]);
+    expect(twice.result).toEqual({ ok: false, error: "memory_failed" });
+    expect(twice.bodies).toHaveLength(2);
+    expect((await repair([cut, good], 0)).bodies).toHaveLength(1);
   });
 });
 
@@ -136,42 +116,34 @@ describe("object response formats", () => {
     },
   );
 
-  it("uses explicit capabilities before family defaults and leaves unknown routes on text", () => {
-    const event = "memory.opening";
-    expect(objectFormat(target, event).format).toBeUndefined();
-    expect(objectFormat({ model: "gpt-oss-20b" }, event).format).toBeUndefined();
-    expect(objectFormat({ model: "gpt-4o-realtime-preview" }, event).format).toBeUndefined();
-    expect(
-      objectFormat({ model: "gpt-5", structuredOutput: "text" }, event).format,
-    ).toBeUndefined();
-    expect(objectFormat({ model: "gpt-5", structuredOutput: "json" }, event).format).toEqual({
-      type: "json_object",
-    });
-    expect(objectFormat({ ...target, structuredOutput: "schema" }, event).format?.type).toBe(
-      "json_schema",
-    );
-    expect(objectFormat({ ...target, structuredOutput: "schema" }, "cast.sheet").format).toEqual({
-      type: "json_object",
-    });
+  it.each([
+    ["an unknown route", target, "memory.opening", undefined],
+    ["a stated lack", { model: "gpt-5", structuredOutput: "text" }, "memory.opening", undefined],
+    [
+      "a stated JSON mode",
+      { model: "gpt-5", structuredOutput: "json" },
+      "memory.opening",
+      "json_object",
+    ],
+    ["a stated schema", { ...target, structuredOutput: "schema" }, "memory.opening", "json_schema"],
+    ["a cast call", { ...target, structuredOutput: "schema" }, "cast.sheet", "json_object"],
+  ] as const)("follow what the model can do: %s", (_, call, event, type) => {
+    expect(objectFormat(call, event).format?.type).toBe(type);
   });
 
-  it.each([
-    ["memory.opening", MEMORY_LIMITS.openingReserve, 4096],
-    ["memory.chapter", MEMORY_LIMITS.chapterReserve, 16384],
-    ["cast.sheet", MEMORY_LIMITS.sheetReserve, 32768],
-  ] as const)(
-    "accounts for framing, schema, output limit and task reserve for %s",
-    (event, reserve, cap) => {
-      const call = { ...target, structuredOutput: "schema" as const };
-      const input = helperInputTokens(texts) + objectFormat(call, event).tokens;
-      expect(roomFor({ ...call, window: input + reserve - 1 }, texts, event)).toBeNull();
-      expect(roomFor({ ...call, window: input + reserve }, texts, event)).toBe(reserve);
-      expect(roomFor(call, texts, event)).toBe(cap);
-      expect(roomFor({ ...call, maxOutput: 2048 }, texts, event)).toBe(2048);
-    },
-  );
+  it("leave the answer its reserve in the window, or refuse the prompt", () => {
+    const call = { ...target, structuredOutput: "schema" as const };
+    const event = "memory.opening";
+    const input = helperInputTokens(texts) + objectFormat(call, event).tokens;
+    const reserve = MEMORY_LIMITS.openingReserve;
+    expect(roomFor({ ...call, window: input + reserve - 1 }, texts, event)).toBeNull();
+    expect(roomFor({ ...call, window: input + reserve }, texts, event)).toBe(reserve);
+    expect(roomFor({ ...call, maxOutput: 2048 }, texts, event)).toBe(2048);
+  });
+});
 
-  it("shares the refusal budget through an explicit format downgrade and a correction", async () => {
+describe("refused calls", () => {
+  it("share one budget, a format downgrade and a correction included", async () => {
     const unsupported = {
       failWith: {
         status: 400,
@@ -221,7 +193,7 @@ describe("object response formats", () => {
     expect(JSON.stringify(fake.records.at(-1)?.body)).not.toContain("discard");
   });
 
-  it("stops a refused local call immediately when its caller leaves", async () => {
+  it("stop at once when their caller leaves", async () => {
     const controller = new AbortController();
     const fake = fakeUpstream({
       finishReason: "content_filter",

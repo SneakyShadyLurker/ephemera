@@ -29,8 +29,6 @@ import {
   type WireMessage,
 } from "./transport.ts";
 
-export { type ComparisonFetch, numericUsage, usageTotals } from "./transport.ts";
-
 type Arm = Variant | "with-cast" | "without-cast";
 const CAST_FIXTURES: FixtureId[] = [
   "developments",
@@ -73,7 +71,7 @@ function probe(id: FixtureId, variant: Arm) {
  * matrix's 32-call ceiling; `--fixtures` narrows the matrix, so a few
  * fixtures can run three times.
  */
-export function parseOptions(args: string[]): ComparisonOptions {
+function parseOptions(args: string[]): ComparisonOptions {
   const options: ComparisonOptions = {
     ...DEFAULT_RUN_OPTIONS,
     maxCalls: 32,
@@ -105,12 +103,12 @@ export function parseOptions(args: string[]): ComparisonOptions {
   return options;
 }
 
-export function messages(input: Parameters<typeof assemblePrompt>[0]): WireMessage[] {
+function messages(input: Parameters<typeof assemblePrompt>[0]): WireMessage[] {
   return flatten(assemblePrompt(input)).map(({ role, content }) => ({ role, content }));
 }
 
 /** Local whole-message and partial-text estimate only. It does not measure a provider cache. */
-export function estimatedPrefix(before: WireMessage[], after: WireMessage[]) {
+function estimatedPrefix(before: WireMessage[], after: WireMessage[]) {
   let wholeMessages = 0;
   let tokens = 0;
   for (let at = 0; at < Math.min(before.length, after.length); at++) {
