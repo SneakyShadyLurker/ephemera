@@ -13,6 +13,9 @@ function unfenced(text: string): string {
   return (inner.slice(0, 4).toLowerCase() === "json" ? inner.slice(4) : inner).trim();
 }
 
+/** Whether text holds a JSON object or list of words, even fenced, introduced or cut short. */
+export const holdsJson = (text: string): boolean => /[{[]\s*"/.test(text);
+
 /*
  * An image prompt a writer model returns as JSON. A writer now and then
  * wraps it in a code fence, or stops one brace short of closing a long

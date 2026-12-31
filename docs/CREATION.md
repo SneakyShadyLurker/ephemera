@@ -204,7 +204,8 @@ and builds edit instructions for scene reference graphs (falling back to the
 text graph when top-third crops are under 256 px). MiniMax H3 Image uses
 `<Picture 1>` binding (`sceneReferencePrompt`) for companion reference graphs.
 `withRealism` appends a realistic-anatomy line automatically whenever people
-appear; invalid structured prompts retry once before failing.
+appear. An answer the workflow cannot use, such as JSON where it reads prose, is
+rewritten once from the source before the picture fails.
 
 `/api/creator/art/status` compares workflow node classes and combo `_name` or
 `_path` model inputs against a live 8-second `/object_info` read (deduplicated

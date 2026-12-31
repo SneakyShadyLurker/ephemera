@@ -103,6 +103,24 @@ describe("the metaprompts", () => {
   });
 });
 
+it("refuses JSON where the graph reads prose, whole, cut short or after a remark", () => {
+  const answer = JSON.stringify({ summary: "A woman at a window.", items: [] }, null, 2);
+  for (const family of ["moss", "h3", "general"] as const)
+    for (const surface of ["cover", "scene"] as const) {
+      for (const raw of [
+        answer,
+        `\`\`\`json\n[${answer}]\n\`\`\``,
+        `Here it is:\n${answer.slice(0, -4)}`,
+      ])
+        expect(compile(family, "subject", surface, raw), `${family} ${surface}`).toBeNull();
+      // Braces alone are no JSON: a name left as a macro, or a sign's own words.
+      const prose = 'A woman at a window, {{char}}, below a sign that reads "[OPEN]".';
+      expect(compile(family, "subject", surface, prose)).not.toBeNull();
+    }
+  const view = 'VIEW_ONLY\n["A closed blue door."]';
+  expect(compile("general", "subject", "scene", view, { needs: { pov: true } })).toBeNull();
+});
+
 describe("a MOSS cover", () => {
   const left = { slot: "left", caption: "A keeper." };
   const right = { slot: "right", caption: "A sailor." };
