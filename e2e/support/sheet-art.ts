@@ -5,7 +5,7 @@ import { createCharacterViaApi, setPortraitViaApi } from "./entities.ts";
 
 /*
  * New art for a saved character as the owner drives it (e2e/sheet-art.spec.ts,
- * e2e/sheet-art-retention.spec.ts): a character whose description carries
+ * e2e/creator-retention.spec.ts): a character whose description carries
  * `<base>-card`, so the image prompt and the portraits follow from that base
  * (e2e/support/creator-fixtures.ts), unless a direction typed in the studio
  * carries a `-steer` mark of its own, which outranks it.

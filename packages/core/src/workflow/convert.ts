@@ -31,7 +31,7 @@ import {
  * fixtures exported from a stock ComfyUI; this is an own implementation.
  */
 
-export type { DisplayNode, WorkflowFormat };
+export type { WorkflowFormat };
 
 /** Which format a parsed file is in, or undefined for neither. */
 export function detectFormat(source: unknown): WorkflowFormat | undefined {

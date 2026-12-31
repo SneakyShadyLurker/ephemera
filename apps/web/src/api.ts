@@ -20,7 +20,7 @@ import { retryable, SignedOut, signIn } from "./signin/signin.ts";
  * browser. Ephemera's API never answers either: its errors are JSON with
  * other statuses (PRINCIPLES.md 2).
  */
-export const isSignedOut = (response: Response) =>
+const isSignedOut = (response: Response) =>
   response.type === "opaqueredirect" || response.status === 401;
 
 async function isIdentityMismatch(response: Response): Promise<boolean> {

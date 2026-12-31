@@ -33,7 +33,7 @@ import { expect, test } from "./support/test.ts";
 /*
  * Picture this scene (docs/PRODUCT.md, Chat) against the mock upstream and
  * the mock ComfyUI (e2e/support/mock-comfyui.ts). The chat's marks are not
- * canaries here; e2e/scene-retention.spec.ts holds the retention rows.
+ * canaries here; e2e/pictures-retention.spec.ts holds the retention rows.
  */
 
 /** The next POST to `path`, as the tab sent it. */

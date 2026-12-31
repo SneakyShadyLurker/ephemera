@@ -199,7 +199,7 @@ const washed = (...roles: PaletteRole[]): ContrastGround[] =>
  * built-in palette meets them in both schemes (apps/web/src/palettes/derive.test.ts); the
  * palette editor warns when a custom one does not, and never refuses it.
  */
-export const CONTRAST_FLOORS: readonly {
+const CONTRAST_FLOORS: readonly {
   role: PaletteRole;
   grounds: readonly ContrastGround[];
   floor: number;
@@ -234,7 +234,7 @@ export const CONTRAST_FLOORS: readonly {
 ];
 
 /** The wash's opacity over its ground (styles.css `prose-turn`). */
-export const WASH_OPACITY = 0.14;
+const WASH_OPACITY = 0.14;
 
 const rgb = (hex: string) => hexChannels(hex).map((channel) => channel / 255);
 

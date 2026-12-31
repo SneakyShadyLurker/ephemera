@@ -56,7 +56,7 @@ export function CardProse({ text, streaming }: { text: string; streaming: boolea
  * word fades in briefly and the earlier ones stay still. Under reduced
  * motion words appear at once.
  */
-export function Words({ text }: { text: string }) {
+function Words({ text }: { text: string }) {
   return text.split(/(\s+)/).map((word, index) => (
     <span
       // biome-ignore lint/suspicious/noArrayIndexKey: words only append, so a growing last word keeps its span.

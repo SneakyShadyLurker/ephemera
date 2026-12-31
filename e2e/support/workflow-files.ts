@@ -12,7 +12,7 @@ import { jsonUpload, type UploadFile } from "./cards.ts";
 
 /*
  * Importing a ComfyUI workflow in Settings > Pictures as the owner drives
- * it (e2e/workflows.spec.ts, e2e/workflows-retention.spec.ts). The files
+ * it (e2e/workflows.spec.ts, e2e/pictures-retention.spec.ts). The files
  * are the stock ComfyUI exports in packages/core/test-fixtures/workflows,
  * read here rather than copied: e2e/support/workflows/ is the server's
  * workflows directory, where every JSON file is a server workflow. A scope

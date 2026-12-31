@@ -61,7 +61,7 @@ const same = (a: BrainstormOption | undefined, b: BrainstormOption | undefined) 
  * dimmed list through the result, and any other idea arrives in its place,
  * even one the model moved there from another.
  */
-export function ideaRows({
+function ideaRows({
   before,
   fresh,
   shown,
@@ -101,11 +101,7 @@ export function ideaRows({
 }
 
 /** How many of `fresh` show after one more step: the next new idea, and the kept ones right after it. */
-export function nextShown(
-  shown: number,
-  fresh: BrainstormOption[],
-  before: BrainstormOption[],
-): number {
+function nextShown(shown: number, fresh: BrainstormOption[], before: BrainstormOption[]): number {
   let next = Math.min(shown + 1, fresh.length);
   while (next < fresh.length && same(fresh[next], before[next])) next++;
   return next;
@@ -116,7 +112,7 @@ export function nextShown(
  * to the alert when the round failed, so its cause shows and is read before
  * the list it left in place, else to the first idea.
  */
-export function focusAfterRound({
+function focusAfterRound({
   lost,
   rows,
   failed,
@@ -211,7 +207,7 @@ const ROW = "relative -mx-2 grid grid-cols-[2rem_minmax(0,1fr)_1rem] gap-x-3 rou
  * one arrives on the dusk wash an AI rewrite leaves (styles.css `settle`),
  * where a kept one only brightens.
  */
-export function IdeaList({
+function IdeaList({
   rows,
   busy,
   edge = null,
@@ -349,7 +345,7 @@ const KIND_ITEMS = Object.fromEntries(
  * checked besides its surface. The kind on show cannot be unpressed; with
  * none (an unclear request) choosing one runs the brainstorm.
  */
-export function KindControl({
+function KindControl({
   phone,
   kind,
   disabled,

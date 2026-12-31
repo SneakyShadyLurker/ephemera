@@ -6,7 +6,7 @@ import { expect, unsafe } from "./test.ts";
 
 /*
  * A character's album as the owner meets it (e2e/album.spec.ts,
- * e2e/scene-retention.spec.ts).
+ * e2e/pictures-retention.spec.ts).
  */
 
 /** The album as the server keeps it. */

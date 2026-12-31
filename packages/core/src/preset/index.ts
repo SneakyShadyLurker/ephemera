@@ -1,5 +1,5 @@
 export { upgradeLegacyPromptPreset } from "../imports/prompt-upgrade.ts";
-export { DEFAULT_NOTE_PROMPT } from "./defaults.ts";
+
 export {
   HIGHLIGHT_TONES,
   isHighlightTone,
@@ -14,7 +14,6 @@ export {
   blockOrder,
   blockRole,
   DEFAULT_AUTHORS_NOTE,
-  DEFAULT_PROMPT_ACTIONS,
   DEFAULT_PROMPT_REASONING,
   defaultPromptPreset,
   GENERATION_TYPES,

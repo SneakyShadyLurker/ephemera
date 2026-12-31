@@ -21,9 +21,9 @@ const PORT_BASE =
 export const UPSTREAM_PORT = PORT_BASE + 1;
 /** The mock ComfyUI (e2e/support/mock-comfyui.ts). */
 export const COMFYUI_PORT = PORT_BASE + 2;
-export const E2E_PROXY_KEY = "e2e-proxy-key-0123456789abcdef0123456789";
+const E2E_PROXY_KEY = "e2e-proxy-key-0123456789abcdef0123456789";
 /** Atelier's key, which opens the image card route only (apps/server/src/boundary.ts). */
-export const E2E_INTEGRATION_KEY = "e2e-integration-key-0123456789abcdef01234";
+const E2E_INTEGRATION_KEY = "e2e-integration-key-0123456789abcdef01234";
 /** The master key the e2e servers encrypt user databases under; a fixed test value. */
 export const E2E_DATA_KEY = "e2e0".repeat(16);
 export const RUN_STARTED = `${E2E_DIR}started-at`;
@@ -50,7 +50,7 @@ export const FOCUSED_SPECS = parseFocusedSpecs(process.env.EPHEMERA_E2E_SPECS);
  * retention check can inspect everything it wrote: its data directory
  * (SQLite), `TMPDIR`, `HOME` and captured output.
  */
-export const appServer = (port: number, dir: string) => ({
+const appServer = (port: number, dir: string) => ({
   port,
   dir,
   origin: `http://${DEFAULT_HOST}:${port}`,

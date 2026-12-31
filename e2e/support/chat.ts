@@ -19,7 +19,7 @@ const START_WITHOUT_REMEMBERING = /^Start new (chat|without remembering)$/;
 const CLEAR_WITHOUT_REMEMBERING = /^Clear( without remembering)?$/;
 
 /** Session's Character row, which opens the gallery. */
-export const characterRow = (page: Page) =>
+const characterRow = (page: Page) =>
   page.getByRole("link", { name: /^Character .+ (Change|Choose)$/ });
 
 /** A gallery card's button that starts the chat: Continue once the character has a story, else Chat. */

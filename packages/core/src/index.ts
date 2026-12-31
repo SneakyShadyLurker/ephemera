@@ -144,7 +144,6 @@ export {
   castModelOf,
   castReasoningOf,
   comfyuiWorkflowIdSchema,
-  comfyuiWorkflowOptionSchema,
   DEFAULT_SETTINGS,
   FIGURE_MOTIONS,
   FIGURE_VIEWS,

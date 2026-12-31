@@ -17,7 +17,7 @@ export type Vec = readonly [number, number, number];
 export type Quat = readonly [number, number, number, number];
 
 /** 64 control joints + 24 procedural limb-twist helpers (3 per limb × 8 limbs). */
-export const RIG_JOINTS = 88;
+const RIG_JOINTS = 88;
 /** Number of scalar anatomical pose-corrective / expression drivers. */
 const DRIVER_COUNT = 16;
 /**

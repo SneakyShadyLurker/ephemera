@@ -68,7 +68,7 @@ export const bearing = (x: number, z: number): number =>
   (Math.atan2(Math.abs(x), z - 0.03) * 180) / Math.PI;
 
 /** Metres inside the hairline, measured across it wherever it runs steeply. */
-export function insideHair(x: number, y: number, z: number): number {
+function insideHair(x: number, y: number, z: number): number {
   const at = bearing(x, z) / HAIRLINE_STEP;
   const i = Math.min(HAIRLINE.length - 2, Math.floor(at));
   const [low, high] = [HAIRLINE[i]!, HAIRLINE[i + 1]!];

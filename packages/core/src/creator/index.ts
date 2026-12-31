@@ -69,7 +69,6 @@ export {
   type CreatorImageCardErrorCode,
   type CreatorImageCardEvent,
   type CreatorKind,
-  creatorArtCompositionSchema,
   creatorArtRequestSchema,
   creatorArtStatusQuerySchema,
   creatorArtStatusSchema,

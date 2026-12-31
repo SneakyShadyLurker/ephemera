@@ -37,7 +37,7 @@ import { expect, test, unsafe } from "./support/test.ts";
  * user of its own with memory's smallest sizes, and the mock upstream answers
  * memory calls with fixed text (e2e/support/memory-fixtures.ts). What a
  * memory may hold, core and the server's route prove; what is never kept,
- * e2e/retention.spec.ts.
+ * e2e/memory-retention.spec.ts.
  */
 
 const STORY = "The story so far";

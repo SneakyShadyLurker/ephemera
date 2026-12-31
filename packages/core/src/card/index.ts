@@ -38,7 +38,6 @@ export {
   isCardTooLarge,
   type Lorebook,
   type LorebookEntry,
-  legacyStoredCharacterCardSchema,
   lorebookSchema,
   type SheetFields,
   type StoredCharacter,

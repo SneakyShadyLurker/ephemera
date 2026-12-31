@@ -53,7 +53,7 @@ import { resolveModel } from "./upstream.ts";
  * `reasoningEffort`, when the request carries one, replaces the preset's
  * reasoning, with or without a preset.
  */
-export function callSettings(
+function callSettings(
   values: SamplerValues | undefined,
   reasoningEffort?: ReasoningEffort,
 ): CallSettings {

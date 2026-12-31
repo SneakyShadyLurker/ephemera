@@ -384,13 +384,13 @@ export function transcriptLines(
 }
 
 /** What opens the chat prompt's story block. */
-export const STORY_HEADING = "The story so far";
+const STORY_HEADING = "The story so far";
 
 /**
  * What opens the notebook where it stands among the turns, right after the
  * last one it was written from.
  */
-export const STANDING_HEADING = "Story notes, as of this point in the chat";
+const STANDING_HEADING = "Story notes, as of this point in the chat";
 
 /** What the story block says, under its heading, while the chat's own beginning is still in the history. */
 export const NEW_SCENE =
@@ -400,7 +400,7 @@ export const NEW_SCENE =
  * What the story block says instead, under its heading, while the chat's
  * beginning is in the history and its greeting in play is the memory's opening.
  */
-export const CONTINUED_SCENE =
+const CONTINUED_SCENE =
   "This chat opens on the day after the last scene ended. Its opening message is that day as the last scene's ending left it, written from what is remembered here, and the story goes on from it. Everyone keeps what they remember and where they stand with each other.";
 
 /** The notebook's sections as the narrator reads them, the situation under `heading`; blank ones left out. */

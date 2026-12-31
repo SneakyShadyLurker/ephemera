@@ -34,7 +34,7 @@ export const importResponseSchema = z.object({
 });
 export type ImportResponse = z.infer<typeof importResponseSchema>;
 
-export const PRESET_KINDS = ["prompt", "sampler"] as const;
+const PRESET_KINDS = ["prompt", "sampler"] as const;
 export type PresetKind = (typeof PRESET_KINDS)[number];
 
 /** The proxy returned a different Remote-User than the tab loaded as (412). */

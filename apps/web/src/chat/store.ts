@@ -82,7 +82,6 @@ import {
 export {
   canGenerateAlternate,
   editHolds,
-  lastReply,
   latestMemory,
   NO_MEMORY,
   rememberedEnd,

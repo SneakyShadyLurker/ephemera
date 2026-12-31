@@ -24,7 +24,7 @@ import {
 export const characters = (n: number) => countOf(n, "character");
 
 /** Why a card was not reworked, in plain words. */
-export const FAILURE: Record<CardFailure, string> = {
+const FAILURE: Record<CardFailure, string> = {
   too_large: "Too long for this model",
   context_window_unknown: "This model has no context window",
   payload_too_large: "Too large to send",
@@ -127,7 +127,7 @@ const toApply = (state: Pick<CollectionState, "cards">): string => {
   return rejected > 0 ? `${base}, ${rejected} rejected` : base;
 };
 
-export function dockLine(
+function dockLine(
   state: Pick<CollectionState, "phase" | "cards" | "applyProblem" | "progress" | "lastPass"> &
     Partial<Pick<CollectionState, "pause">>,
 ): DockLine {

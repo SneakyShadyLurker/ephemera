@@ -73,7 +73,7 @@ export async function createPersonaViaApi(
 }
 
 /** The default action instructions, which a prompt preset carries unless a test gives its own. */
-export const DEFAULT_ACTIONS = DEFAULT_PROMPT_ACTIONS;
+const DEFAULT_ACTIONS = DEFAULT_PROMPT_ACTIONS;
 
 export async function createPresetViaApi(
   request: APIRequestContext,

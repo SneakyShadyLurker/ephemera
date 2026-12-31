@@ -13,7 +13,7 @@ import { readWorkflowFiles } from "../src/persistence/workflow-files.ts";
 export const FIXTURE_WORKFLOWS_DIR = new URL("./fixtures/workflows", import.meta.url).pathname;
 
 /** The public graphs only, whatever else the bundled directory holds. */
-export const publicWorkflowFiles = () =>
+const publicWorkflowFiles = () =>
   readWorkflowFiles(BUNDLED_WORKFLOWS_DIR).filter(({ file }) => file.startsWith("h3-image."));
 
 /**

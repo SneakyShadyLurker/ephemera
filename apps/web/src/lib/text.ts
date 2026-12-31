@@ -112,10 +112,10 @@ export const modelSignedOutText = (subject = "the model"): string =>
   `${subject}'s provider has no working sign-in`;
 
 /** What a model call's failure says when its provider stayed busy through the server's retries. */
-export const MODEL_BUSY = `${sentence(modelBusyText())}. Try again in a moment.`;
+const MODEL_BUSY = `${sentence(modelBusyText())}. Try again in a moment.`;
 
 /** What a model call's failure says when its provider refused the sign-in or holds none that works. */
-export const MODEL_SIGNED_OUT = `${sentence(modelSignedOutText())}. Check its key or login, then try again.`;
+const MODEL_SIGNED_OUT = `${sentence(modelSignedOutText())}. Check its key or login, then try again.`;
 
 /** What a model call's failure says for each of its provider's own failures. */
 export const UPSTREAM_NOTE: Record<UpstreamFailure, string> = {

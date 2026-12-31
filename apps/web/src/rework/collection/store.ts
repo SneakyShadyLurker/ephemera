@@ -97,13 +97,13 @@ export interface CardRun {
 }
 
 /** A write pass's outcome for one card: pending, saved, or why not (`SaveFailure`). */
-export type SaveOutcome = "pending" | "saved" | SaveFailure;
+type SaveOutcome = "pending" | "saved" | SaveFailure;
 
 /** Undo's outcome for one card: restored, or why not (`SaveFailure`). */
 type UndoOutcome = "restored" | SaveFailure;
 
 /** Not reached or signed out: worth sending again. */
-export const isRetryable = (outcome: SaveOutcome | UndoOutcome | null): boolean =>
+const isRetryable = (outcome: SaveOutcome | UndoOutcome | null): boolean =>
   outcome === "unreachable" || outcome === "signed_out";
 
 /** What Apply froze for one card, then what its saves left. */

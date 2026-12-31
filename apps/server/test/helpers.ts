@@ -93,7 +93,7 @@ export const QUICK_COMFYUI = {
 } satisfies NonNullable<AppDeps["comfyuiTiming"]>;
 
 /** The bundled workflows with no variable set, as a server without either starts. */
-export const BUNDLED_WORKFLOWS: WorkflowCatalog = loadWorkflowRegistry({});
+const BUNDLED_WORKFLOWS: WorkflowCatalog = loadWorkflowRegistry({});
 
 /**
  * The app over an in-memory registry unless `deps` brings one, the bundled

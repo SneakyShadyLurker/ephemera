@@ -32,7 +32,7 @@ import type { UsageHandle } from "./usage.ts";
  * them; nothing late lands in a chat that moved on.
  */
 
-export type StreamScene = (
+type StreamScene = (
   request: SceneRequest,
   signal: AbortSignal,
   onAccounting?: (accounting: CallAccounting) => void,

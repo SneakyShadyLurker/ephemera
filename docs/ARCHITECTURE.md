@@ -49,7 +49,7 @@ Bun workspace, strict TypeScript, ESM.
 | `apps/server` | Hono API: encrypted per-user SQLite storage (`src/persistence/`, migrations in `drizzle/`), model catalog, streaming chat, AI creation/rework, ComfyUI client, memory, cast, auth boundary, and static SPA serving. |
 | `apps/web` | React SPA: screens, theme system, 3D figure studio, and in-memory chat store. |
 | `infra/docker` | `@ephemera/infra`: Dockerfile, Compose file, healthcheck, and container security contract (`contract.ts`). |
-| `e2e` | Playwright browser flows and the 69-row retention matrix against mock model and ComfyUI servers. |
+| `e2e` | Playwright browser flows and the retention matrix against mock model and ComfyUI servers. |
 | `scripts` | Affected-test planner, dependency persistence audit, roleplay evaluation harnesses, and native card checks. |
 | `scripts/figure` | Pipeline for rebuilding the [3D figure](FIGURE.md#rebuilding-the-data) body model (`body.gnm`). |
 | `scripts/ephemera` | `./ephemera` CLI launcher, setup wizard, updater, and local gateway (`ephemera.cmd` and `install.ps1` at root for Windows). |
@@ -272,139 +272,34 @@ How [Principle 1](PRINCIPLES.md#1-zero-retention) is enforced at each hop:
   and outputs in lease-scoped memory and removes them on release.
 - Automated checks: `scripts/persistence-audit.ts`
   (`scripts/persistence-audit.json`) audits dependencies, source, HTML, and
-  built SPA. The 69-row retention matrix below checks browser and server hops;
-  `e2e/retention.spec.ts` also checks affinity ID isolation.
+  built SPA. The retention matrix below checks browser and server hops.
 
 ### Retention matrix
 
-Each row sends a runtime canary (`zqcanary7w-<label>-<id>`), first proves the
-canary reached the target surface, and then scans every applicable hop (raw
-UTF-8, UTF-16LE, and all three base64 alignment offsets, verified by a
-positive control in `e2e/server-writes.check.ts`). Any hop that cannot be
-inspected fails as unverified.
+`MATRIX_ROWS` in `e2e/retention-matrix.ts` lists every row: a class of content
+or a way it ends, its canary label and the spec that produces it. Rows share a
+browser profile in journeys (`journey` in `e2e/support/retention.ts`). Each row
+proves its canary (`zqcanary7w-<label>-<id>`) reached its surface. The hops are
+then scanned for raw UTF-8, UTF-16LE and base64 forms. A hit names its rows,
+and a hop that cannot be read fails as unverified.
 
-Inspected hops:
+- After each row: `B-store` (localStorage, sessionStorage, IndexedDB, cookies,
+  Cache Storage, OPFS, storage buckets, service workers, `window.name`) and
+  `B-url` (URL, `history.state`, Navigation API entries).
+- When a page is left: `B-bf` goes away and back. The page must be empty, and
+  either restored or refused for `response-cache-control-no-store`.
+- At the end of a journey: `B-clip` (a clipboard sentinel is untouched) and
+  `B-disk` (raw bytes of the closed profile, compressed records not decoded).
+- Once per run, in `e2e/server-writes.check.ts`: `S-data` (raw bytes, and every
+  user's encrypted files decrypted), `S-tmp`, `S-log`, `S-home`, and `S-repo`
+  (repository files modified during the run).
 
-- `B-store` checks `localStorage`, `sessionStorage`, `IndexedDB`, cookies
-  (including HttpOnly), Cache Storage, OPFS, named storage buckets, service
-  workers, and `window.name`.
-- `B-url` checks the current URL, `history.state`, and Navigation API entries.
-- `B-bf` navigates away and back; a restored page must be empty or report
-  `response-cache-control-no-store`. `e2e/chat.spec.ts` also checks `pagehide`.
-- `B-clip` verifies a pre-written clipboard sentinel remains untouched.
-- `B-disk` scans raw bytes in the closed persistent browser profile directory
-  (compressed records are not decoded; read alongside `B-store`).
-- `S-data` scans raw bytes in the data directory and decrypts every
-  `users/<name>/ephemera.sqlite.enc`, portrait, album file, and temp file with
-  the test key (`dataDirContaining` in `e2e/support/scan.ts`). Undecryptable
-  files fail as unverified.
-- `S-tmp`, `S-log`, `S-home`, and `S-repo` scan server `TMPDIR`, stdout and
-  stderr, `HOME`, and repo files modified during the run (excluding `.git`,
-  `node_modules`, `.e2e`, and test reports or traces).
-
-| Row (class or failure path) | Label | B-store | B-url | B-bf | B-clip | B-disk | S-data | S-tmp | S-log | S-home | S-repo |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Input (sent message) | `in` | M | M | M | M | M | S | S | S | S | S |
-| Draft | `draft` | M | M | M | M | M | S | S | S | S | S |
-| Output | `out` | M | M | M | M | M | S | S | S | S | S |
-| Reasoning | `think` | M | M | M | M | M | S | S | S | S | S |
-| Character's Note, and the chat sent beside it | `cnote` | M | M | M | M | M | S | S | S | S | S |
-| Inspector prompt (last sent, preview) | `prompt` | M | M | M | M | M | S | S | S | S | S |
-| Lorebook activation, matched text, from the card's book and a linked library book | `lore` | M | M | M | M | M | S | S | S | S | S |
-| Lorebook timed effects (sticky and cooldown state) | `timed` | M | M | M | M | M | S | S | S | S | S |
-| Event state, and an event's text as filled for a request | `event` | M | M | M | M | M | S | S | S | S | S |
-| Local and global macro variables | `macro` | M | M | M | M | M | S | S | S | S | S |
-| Swipes | `swipe` | M | M | M | M | M | S | S | S | S | S |
-| Edits | `edit` | M | M | M | M | M | S | S | S | S | S |
-| Continuations | `cont` | M | M | M | M | M | S | S | S | S | S |
-| Impersonated drafts | `imp` | M | M | M | M | M | S | S | S | S | S |
-| Upstream error | `err` | M | M | M | M | M | S | S | S | S | S |
-| Cancellation (Stop) | `stop` | M | M | M | M | M | S | S | S | S | S |
-| Clear during streaming | `clear` | M | M | M | M | M | S | S | S | S | S |
-| Connection lost mid-reply (the server holds the reply; the tab reads on) | `drop` | M | M | M | M | M | S | S | S | S | S |
-| Oversized chat (413, and a prompt past the window) | `big` | M | M | M | M | M | S | S | S | S | S |
-| Back/forward | `bf` | M | M | M | n/a | M | S | S | S | S | S |
-| Reload | `reload` | M | M | n/a | M | M | S | S | S | S | S |
-| Session expiry mid-send | `expiry` | M | M | M | M | M | S | S | S | S | S |
-| Server restart mid-stream | `rst` | R | R | R | R | R | R | R | R | R | S |
-| Malformed requests | `bad` | n/a | n/a | n/a | n/a | n/a | S | S | S | S | S |
-| Memory: the remembered span | `mem` | M | M | M | M | M | S | S | S | S | S |
-| Memory: upstream error | `memerr` | M | M | M | M | M | S | S | S | S | S |
-| Memory: Clear mid-call | `memclear` | M | M | M | M | M | S | S | S | S | S |
-| Memory: a span folded in a request | `memfold` | M | M | M | M | M | S | S | S | S | S |
-| Memory cast: source turns and scene state | `memcast` | CA | CA | CA | CA | CA | S | S | S | S | S |
-| Cast register: the keeper's answer | `cast` | CA | CA | CA | CA | CA | S | S | S | S | S |
-| Cast register: keeper upstream error | `casterr` | CA | CA | CA | CA | CA | S | S | S | S | S |
-| Cast register: Clear mid-call | `castclear` | CA | CA | CA | CA | CA | S | S | S | S | S |
-| Cast register: an owner correction | `castedit` | CA | CA | CA | CA | CA | S | S | S | S | S |
-| Cast sheet: character data | `castsheet` | CA | CA | CA | CA | CA | S | S | S | S | S |
-| Creation drafts: success before Keep | `crok` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: Discard | `crdiscard` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: Rewrite | `crrewrite` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: automatic retry | `crretry` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: Stop mid-stream | `crstop` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: upstream error | `crerr` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: ComfyUI error | `crcomfy` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: navigation away | `crnav` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: brainstorm | `crbrain` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: reload | `crreload` | C | C | n/a | C | C | S | S | S | S | S |
-| Creation drafts: server restart mid-generation | `crrst` | CR | CR | CR | CR | CR | CR | CR | CR | CR | S |
-| Rework drafts: review before Apply | `rwok` | W | W | W | W | W | S | S | S | S | S |
-| Rework drafts: Discard | `rwdiscard` | W | W | W | W | W | S | S | S | S | S |
-| Rework drafts: Stop mid-stream | `rwstop` | W | W | W | W | W | S | S | S | S | S |
-| Rework drafts: upstream error | `rwerr` | W | W | W | W | W | S | S | S | S | S |
-| Rework drafts: navigation away | `rwnav` | W | W | W | W | W | S | S | S | S | S |
-| Rework drafts: reload | `rwreload` | W | W | n/a | W | W | S | S | S | S | S |
-| Rework drafts: Apply with a rejected change | `rwapply` | W | W | W | W | W | S | S | S | S | S |
-| Collection rework drafts: review before Apply | `rcok` | W | W | W | W | W | S | S | S | S | S |
-| Collection rework drafts: Discard | `rcdiscard` | W | W | W | W | W | S | S | S | S | S |
-| Collection rework drafts: navigation away | `rcnav` | W | W | W | W | W | S | S | S | S | S |
-| Collection rework drafts: reload | `rcreload` | W | W | n/a | W | W | S | S | S | S | S |
-| Collection rework drafts: Apply with a rejected change | `rcapply` | W | W | W | W | W | S | S | S | S | S |
-| Sheet art: candidates before Use | `saok` | SA | SA | SA | SA | SA | S | S | S | S | S |
-| Sheet art: Use as portrait | `sause` | SA | SA | SA | SA | SA | S | S | S | S | S |
-| Scene picture: painted | `scene` | P | P | P | P | P | S | S | S | S | S |
-| Scene picture: ComfyUI error | `sceneerr` | P | P | P | P | P | S | S | S | S | S |
-| Scene picture: a selected passage | `scenepassage` | P | P | P | P | P | S | S | S | S | S |
-| Scene picture: Stop mid-paint | `scenestop` | P | P | P | P | P | S | S | S | S | S |
-| Scene picture: Clear mid-paint | `sceneclear` | P | P | P | P | P | S | S | S | S | S |
-| Imported workflow: the prompt place's text | `wf` | WF | WF | WF | WF | WF | S | S | S | S | S |
-| Image card: kept | `icok` | n/a | n/a | n/a | n/a | n/a | I | I | I | I | I |
-| Image card: upstream error | `icerr` | n/a | n/a | n/a | n/a | n/a | I | I | I | I | I |
-| Image card: unusable answer | `icinvalid` | n/a | n/a | n/a | n/a | n/a | I | I | I | I | I |
-| Image card: caller disconnect | `icstop` | n/a | n/a | n/a | n/a | n/a | I | I | I | I | I |
-
-Producer legend (`MATRIX_ROWS` in `e2e/retention-matrix.ts`, marker files in
-`.e2e/classes/`):
-
-- `M` (`e2e/retention.spec.ts`): browser chat, memory, timed lorebook, event,
-  macro, drop/reconnect (`drop` cuts connection 3 times plus Stop while
-  reconnecting), malformed API (`bad`), and session expiry (`expiry`, via
-  `e2e/support/signin.ts`).
-- `S` (`e2e/server-writes.check.ts`): teardown scanning both main and serial
-  server hops plus positive controls.
-- `R` (`e2e/restart.spec.ts`): dedicated server process under `.e2e/restart/`
-  killed with SIGKILL and SIGTERM mid-stream, then restarted.
-- `CA` (`e2e/cast-retention.spec.ts`): cast keeper, errors, Clear mid-call,
-  corrections, memory cast context, and cast sheet persistence.
-- `C` and `CR` (`e2e/creator-retention.spec.ts`): creation drafts,
-  brainstorms, ComfyUI cleanup, plus `crrst` (dedicated process under
-  `.e2e/creator-restart/` killed with SIGTERM and SIGKILL, verifying plain
-  ComfyUI's hard-kill residual risk). `e2e/creator.spec.ts` also verifies Keep
-  persists only the final card and chosen portrait.
-- `W` (`e2e/rework-retention.spec.ts`): single-card and collection rework
-  drafts, rejections, and Apply.
-- `SA` (`e2e/sheet-art-retention.spec.ts`): saved-character New art candidates
-  and Use as portrait (verifying unpicked candidates and vision JPEGs vanish).
-- `P` (`e2e/scene-retention.spec.ts`): scene pictures on private worker, album
-  WebP encryption, errors, passages, Stop, and Clear.
-- `WF` (`e2e/workflows-retention.spec.ts`): imported workflow prompt text
-  stripped to `{{prompt}}` on Save.
-- `I` (`e2e/image-card-retention.spec.ts`): server-only Atelier integration
-  requests (kept card and re-encoded portrait only; notes, direction, and
-  vision JPEG vanish).
-- `n/a`: path does not reach that hop. Process RAM, swap, and browser
-  internals remain outside local matrix claims.
+Image cards and malformed requests never touch a tab, so they have server hops
+only. `e2e/restart.spec.ts` stops servers of its own with SIGTERM and SIGKILL
+and scans their hops itself. Content without a canary (image fragments, stored
+memories) is looked for by value, with stored data as the positive control. In
+a whole run a missing row fails. A focused run skips the rows of specs it left
+out. Process RAM, swap and browser internals stay outside the matrix.
 
 ### Deployment checks
 

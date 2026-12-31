@@ -28,7 +28,6 @@ export {
   forgetEpisodeRequestSchema,
   forgetEpisodeResponseSchema,
   MEMORY_ON_BY_DEFAULT,
-  type MemoryAnswer,
   type MemoryNotebook,
   type MemoryOutput,
   type MemoryRefusal,

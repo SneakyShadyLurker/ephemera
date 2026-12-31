@@ -62,7 +62,7 @@ const callStatus = ({ record, unknown }: LedgerCall): string => {
 };
 
 /** Fixed columns stay readable on narrow screens. Expand the per-attempt figures below them. */
-export function Attempts({ calls }: { calls: LedgerCall[] }) {
+function Attempts({ calls }: { calls: LedgerCall[] }) {
   if (calls.length === 0) return null;
   return (
     <details className="disclosure min-w-0">

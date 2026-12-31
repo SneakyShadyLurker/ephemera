@@ -82,7 +82,7 @@ export async function expectHopClean(hop: ServerHop, server?: AppServer): Promis
  * The server hops holding each group of needles: content without a canary,
  * such as fragments of a re-encoded image or a kept card's mark.
  */
-export async function serverHopsHoldingMany<K extends string>(
+async function serverHopsHoldingMany<K extends string>(
   needles: Record<K, Needle | readonly Needle[]>,
 ): Promise<Record<K, ServerHop[]>> {
   const names = Object.keys(needles) as K[];

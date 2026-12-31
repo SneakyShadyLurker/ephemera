@@ -102,7 +102,7 @@ export interface FakeComfyuiOptions {
   busy?: boolean;
 }
 
-export interface FakeRequest {
+interface FakeRequest {
   method: string;
   url: string;
   authorization: string | null;

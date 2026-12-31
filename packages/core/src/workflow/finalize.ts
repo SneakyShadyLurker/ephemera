@@ -72,8 +72,6 @@ export const workflowRefusalSchema = z.strictObject({
 });
 export type WorkflowRefusal = z.infer<typeof workflowRefusalSchema>;
 
-export { nodeTitleSchema };
-
 /** A node the user can choose for a place, as the panel lists it. */
 const candidateSchema = z.strictObject({
   node: nodeIdSchema,
@@ -86,7 +84,7 @@ const candidateSchema = z.strictObject({
 export type Candidate = z.infer<typeof candidateSchema>;
 
 /** A place a value goes: the detected choice, or null when the user has to pick, and every candidate. */
-export interface Place<T> {
+interface Place<T> {
   chosen: T | null;
   candidates: Candidate[];
 }

@@ -1124,7 +1124,7 @@ export class Weave {
 }
 
 /** Keep the crease on the posterior surface, clear of the pelvic floor. */
-export function cleftSupport(r: N, female: N): N {
+function cleftSupport(r: N, female: N): N {
   const support = smoothstep(CLEFT.shallow, CLEFT.deep, r.z.negate()).mul(
     smoothstep(CLEFT.low, CLEFT.high, r.y),
   );

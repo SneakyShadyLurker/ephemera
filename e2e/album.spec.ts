@@ -12,7 +12,7 @@ import { expect, test } from "./support/test.ts";
 /*
  * A character's album (docs/PRODUCT.md, Album): the pictures of its chats,
  * kept when they are finished and there after the chat is gone. What of them
- * is stored, and what never is, e2e/scene-retention.spec.ts holds.
+ * is stored, and what never is, e2e/pictures-retention.spec.ts holds.
  */
 
 /** The captions, the newest picture's first; its page tells them in the order they came. */
