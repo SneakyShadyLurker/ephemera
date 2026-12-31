@@ -3,6 +3,7 @@ import * as THREE from "three/webgpu";
 import { growBeard } from "../body/beard.ts";
 import { fitBlink, type Lashes } from "../body/brows.ts";
 import { Collider, type Grid } from "../body/collider.ts";
+import type { DensePortrait } from "../body/dense.ts";
 import type { EnsemblePart } from "../body/ensemble.ts";
 import { random } from "../body/face.ts";
 import { type GroomedHair, prepareHair } from "../body/groom.ts";
@@ -18,7 +19,6 @@ import {
   windAt,
 } from "../body/motion.ts";
 import { type SkinSurfaceData, type Strands, skinSurfaceData } from "../body/plant.ts";
-import type { PortraitLandmarks } from "../body/portrait.ts";
 import { type EvaluatedPose, Poser } from "../body/pose.ts";
 import { growPubic } from "../body/pubic.ts";
 import { foldLevel } from "../body/sections.ts";
@@ -111,7 +111,7 @@ export interface Build {
 }
 
 /** Computes tight local-space bounding boxes across horizontal height slabs of a posed body skin. */
-export function bodyBoundsBoxes(skin: Float32Array): BoundsBox[] {
+function bodyBoundsBoxes(skin: Float32Array): BoundsBox[] {
   const bands: readonly (readonly [number, number])[] = [
     [-Infinity, 0.3],
     [0.3, 0.65],
@@ -150,7 +150,7 @@ export function bodyBoundsBoxes(skin: Float32Array): BoundsBox[] {
 }
 
 /** Computes a tight local-space AABB from a geometry's position buffer. */
-export function geometryBounds(geometry: THREE.BufferGeometry): BoundsBox {
+function geometryBounds(geometry: THREE.BufferGeometry): BoundsBox {
   const arr = geometry.getAttribute("position").array;
   const box: BoundsBox = {
     minX: Infinity,
@@ -177,7 +177,7 @@ export function geometryBounds(geometry: THREE.BufferGeometry): BoundsBox {
 export function buildFigure(
   engine: Engine,
   spec: FigureSpec,
-  portrait?: PortraitLandmarks,
+  portrait?: DensePortrait,
 ): Work<Build> {
   return groomFigure(engine.model, spec, engine.build(spec, portrait));
 }
@@ -255,14 +255,14 @@ const PLACEHOLDER_MATERIAL = new THREE.MeshBasicMaterial();
 const plain = (colour: THREE.Vector3): Dye => ({ root: uniform(colour), tip: uniform(colour) });
 
 /** Damped 3D harmonic oscillator for pendulous pelvic inertia. */
-export interface Spring3 {
+interface Spring3 {
   p: THREE.Vector3;
   v: THREE.Vector3;
   prevAnchor: THREE.Vector3;
   prevVel: THREE.Vector3;
   primed: boolean;
 }
-export const createSpring = (): Spring3 => ({
+const createSpring = (): Spring3 => ({
   p: new THREE.Vector3(),
   v: new THREE.Vector3(),
   prevAnchor: new THREE.Vector3(),
@@ -271,7 +271,7 @@ export const createSpring = (): Spring3 => ({
 });
 
 /** Steps a damped 3D spring driven by anchor acceleration without mutating `anchor` (alias-safe). */
-export function stepSpring3(
+function stepSpring3(
   spring: Spring3,
   anchor: THREE.Vector3,
   dt: number,

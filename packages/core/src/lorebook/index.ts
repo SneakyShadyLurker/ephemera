@@ -1,7 +1,6 @@
 export { entryOrigin } from "./combine.ts";
 export {
   addKeywords,
-  type KeyProblem,
   keyProblem,
   splitKeywords,
 } from "./keys.ts";
@@ -9,7 +8,7 @@ export {
   cardScanDepth,
   cardTokenBudget,
   entryTitle,
-  insertionOrder,
+  type KeyProblem,
   LOREBOOK_LINKS,
   LOREBOOK_RULES,
   LOREBOOK_STATUSES,
@@ -19,13 +18,11 @@ export {
 } from "./rules.ts";
 export {
   ENTRY_LOGICS,
-  ENTRY_PLACEMENTS,
   type EntryLogic,
   type EntryPlacement,
   type EntrySettings,
   type EntrySettingsPatch,
   entrySettings,
-  entrySettingsPatchSchema,
   splitPoolNames,
   withEntrySettings,
 } from "./settings.ts";
@@ -42,8 +39,6 @@ export {
   lorebookFieldsSchema,
   lorebookPatchRequestSchema,
   lorebookPatchSchema,
-  lorebookSummarySchema,
-  publicLorebookSchema,
   type StoredLorebook,
   storedLorebookSchema,
   summarizeLorebook,

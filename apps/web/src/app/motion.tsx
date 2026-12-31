@@ -1,9 +1,9 @@
 import { type FeatureBundle, LazyMotion, MotionConfig } from "motion/react";
 import type { ReactNode } from "react";
-import { loadMotionFeatures, motionFeatures } from "./motion-loader.ts";
+import { motionFeatures } from "./motion-loader.ts";
 import { fadeEase, motionSeconds, type Token } from "./motion-tokens.ts";
 
-export { loadMotionFeatures, motionFeatures };
+export { motionFeatures };
 
 /*
  * Motion's contract for the app: one feature loader, one provider pair, and

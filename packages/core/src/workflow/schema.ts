@@ -77,7 +77,6 @@ export const workflowMetaPatchSchema = z.strictObject({
   name: workflowNameSchema.optional(),
   family: artFamilySchema.optional(),
 });
-export type WorkflowMetaPatch = z.infer<typeof workflowMetaPatchSchema>;
 
 export const workflowPatchSchema = withRevision(workflowMetaPatchSchema);
 export type WorkflowPatch = z.infer<typeof workflowPatchSchema>;

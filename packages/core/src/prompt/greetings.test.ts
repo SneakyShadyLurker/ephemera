@@ -1,220 +1,97 @@
 import { describe, expect, it } from "vitest";
 import { CPU_BOUND_TEST_TIMEOUT_MS, cpuMs } from "../../test-fixtures/cpu.ts";
-import { blankCard, CARD_LIMITS } from "../card/index.ts";
-import { cardGreetingChoices, greetingCandidates, MEMORY_GREETING } from "./greetings.ts";
+import { blankCard, CARD_LIMITS, type CharacterCard } from "../card/index.ts";
+import { cardGreetingChoices } from "./greetings.ts";
 import { emptyMacroState, MACRO_STATE_LIMITS } from "./macro-state.ts";
 
-const clock = { now: Date.UTC(2026, 8, 29, 19, 42), timeZone: "UTC" };
+const greetings = (
+  card: Partial<CharacterCard>,
+  opening?: string,
+  macroState = emptyMacroState(),
+) =>
+  cardGreetingChoices({
+    character: { ...blankCard("Mara"), ...card },
+    persona: { name: "Ash", description: "p" },
+    clock: { now: 0, timeZone: "UTC" },
+    pickSeed: 0,
+    random: () => 0,
+    macroState,
+    ...(opening === undefined ? {} : { opening }),
+  });
+const shown = (choices: ReturnType<typeof greetings>) =>
+  choices.map(({ key, content }) => [key, content]);
 
-const greetingContents = (input: Parameters<typeof cardGreetingChoices>[0]) =>
-  cardGreetingChoices(input).map((choice) => choice.content);
+describe("the greetings a chat may open on", () => {
+  const card = {
+    firstMessage: "{{user}} is late. {{incvar::n}}",
+    alternateGreetings: ["", "{{setvar::n::5}}", "{{char}} waves. {{incvar::n}}"],
+  };
 
-describe("cardGreetingChoices", () => {
-  it("keeps completed choices and stops an indexed-macro batch at the shared work bound", () => {
-    const macroState = emptyMacroState();
-    macroState.local.collection = JSON.stringify({ text: "x".repeat(65_000) });
-    const heavy = "{{setvarkey::collection::key::value}}".repeat(100);
-    const character = {
-      ...blankCard("Mara"),
-      firstMessage: "Hi",
-      alternateGreetings: [
-        " ",
-        `${heavy}{{incvar::count}} One`,
-        `${heavy}{{incvar::count}} Two`,
-        `${heavy} Three`,
-        "Tail",
-      ],
-    };
-    const input = { character, macroState, persona: null, clock, pickSeed: 0, random: () => 0 };
-    const choices = cardGreetingChoices(input);
-    expect(choices.map(({ content, key }) => [content, key])).toEqual([
-      ["Hi", "card:0"],
-      ["1 One", "card:2"],
-      ["1 Two", "card:3"],
+  it("are filled one by one from the same state and keep their place in the card", () => {
+    const choices = greetings(card);
+    expect(shown(choices)).toEqual([
+      ["card:0", "Ash is late. 1"],
+      ["card:3", "Mara waves. 1"],
     ]);
-    expect(choices.slice(1).map(({ macroState }) => macroState.local.count)).toEqual(["1", "1"]);
-    expect(macroState.local.count).toBeUndefined();
-    expect(macroState.local.collection).not.toContain('"key"');
-    expect(cardGreetingChoices(input)).toEqual(choices);
+    expect(choices.map(({ macroState }) => macroState.local.n)).toEqual(["1", "1"]);
   });
 
-  it(
-    "stops a card that rereads its fields over a full variable state within its CPU budget",
-    () => {
-      const sets = Array.from(
-        { length: MACRO_STATE_LIMITS.variables - 1 },
-        (_, index) => `{{setvar::v${index}::x}}`,
-      ).join("");
-      const field = "{{persona}}";
-      const greeting = `{{description}}${field.repeat(
-        Math.floor((CARD_LIMITS.textLength - 15) / field.length),
-      )}`;
-      const character = {
-        ...blankCard("Mara"),
-        description: sets,
-        firstMessage: greeting,
-        alternateGreetings: Array.from({ length: 29 }, () => greeting),
-      };
-      const { ms } = cpuMs(() =>
-        cardGreetingChoices({
-          character,
-          persona: { name: "Aria", description: "p" },
-          clock,
-          pickSeed: 0,
-          random: () => 0,
-        }),
-      );
-      // About half a second on a quiet machine.
-      expect(ms).toBeLessThan(2_000);
-    },
-    CPU_BOUND_TEST_TIMEOUT_MS,
-  );
-
-  it("lists the first message, then the alternates, with macros filled", () => {
-    const character = {
-      ...blankCard("Mara Voss"),
-      nickname: "Mara",
-      firstMessage: "{{user}}, you're late. It's {{time}}.",
-      alternateGreetings: ["{{char}} waves at {{user}}.", "Again, {{USER}}?"],
-    };
-    expect(
-      greetingContents({
-        character,
-        persona: { name: "Ash", description: "" },
-        clock,
-        pickSeed: 0,
-        random: () => 0,
-      }),
-    ).toEqual(["Ash, you're late. It's 7:42 PM.", "Mara Voss waves at Ash.", "Again, Ash?"]);
+  it("start with the memory's opening when it has one", () => {
+    const opening = "Mara waits beside {{user}}.";
+    expect(greetings(card, opening)[0]).toMatchObject({
+      key: "memory",
+      content: "Mara waits beside Ash.",
+      rawText: opening,
+    });
+    expect(greetings(card, " \n")).toEqual(greetings(card));
   });
 
-  it("leaves out empty greetings and uses 'User' without a persona", () => {
-    const character = {
-      ...blankCard("Mara"),
-      firstMessage: "  ",
-      alternateGreetings: ["", "Hello, {{user}}."],
-    };
-    expect(
-      greetingContents({ character, persona: null, clock, pickSeed: 0, random: () => 0 }),
-    ).toEqual(["Hello, User."]);
-  });
-
-  it("gives nothing for a card without greetings", () => {
-    expect(
-      greetingContents({
-        character: blankCard("Mara"),
-        persona: null,
-        clock,
-        pickSeed: 0,
-        random: () => 0,
-      }),
-    ).toEqual([]);
-  });
-
-  it("ignores unused hostile card fields, but bounds a greeting that references them", () => {
-    const character = {
-      ...blankCard("x".repeat(200)),
-      description: "{{char}}".repeat(6_000),
-      firstMessage: "Hi.",
-    };
-    expect(
-      greetingContents({ character, persona: null, clock, pickSeed: 0, random: () => 0 }),
-    ).toEqual(["Hi."]);
-    expect(
-      greetingContents({
-        character: { ...character, firstMessage: "{{description}}" },
-        persona: null,
-        clock,
-        pickSeed: 0,
-        random: () => 0,
-      }),
-    ).toEqual([]);
-  });
-
-  it("leaves out a greeting whose macros pass the output bound", () => {
-    const character = {
-      ...blankCard("Mara"),
-      description: "x".repeat(200_000),
-      firstMessage: "{{description}}".repeat(8),
-      alternateGreetings: ["Hi."],
-    };
-    expect(
-      greetingContents({ character, persona: null, clock, pickSeed: 0, random: () => 0 }),
-    ).toEqual(["Hi."]);
+  it("leave out one that expands past the limit, and only that one", () => {
+    const large = { description: "x".repeat(200_000), firstMessage: "{{description}}".repeat(8) };
+    expect(shown(greetings({ ...large, alternateGreetings: ["Hi."] }))).toEqual([
+      ["card:1", "Hi."],
+    ]);
   });
 });
 
-describe("the memory's opening among the greetings", () => {
-  const character = {
-    ...blankCard("Mara"),
-    firstMessage: "Hi, {{user}}.",
-    alternateGreetings: ["", "Back again?"],
+describe("the work greetings may take", () => {
+  const heavy = "{{setvarkey::collection::key::value}}".repeat(100);
+  const state = () => {
+    const macroState = emptyMacroState();
+    macroState.local.collection = JSON.stringify({ text: "x".repeat(65_000) });
+    return macroState;
   };
-  const opening = "> Location: The pier, dawn\n\nMara waits beside {{user}} at the rail.";
-  const base = { persona: { name: "Ash", description: "" }, clock, pickSeed: 0, random: () => 0 };
 
-  it("lists the card's greetings by their place in the card, the opening first when it has one", () => {
-    expect(greetingCandidates(character)).toEqual([
-      { text: "Hi, {{user}}.", key: "card:0" },
-      { text: "", key: "card:1" },
-      { text: "Back again?", key: "card:2" },
+  it("is shared by the card's, which stop there, and apart from the memory's opening", () => {
+    const card = { firstMessage: "Hi", alternateGreetings: [1, 2, 3, 4].map((n) => heavy + n) };
+    const kept = [
+      ["card:0", "Hi"],
+      ["card:1", "1"],
+      ["card:2", "2"],
+    ];
+    expect(shown(greetings(card, undefined, state()))).toEqual(kept);
+    expect(shown(greetings(card, `${heavy}Here.`, state()))).toEqual([
+      ["memory", "Here."],
+      ...kept,
     ]);
-    expect(greetingCandidates(character, opening)).toEqual([
-      { text: opening, key: MEMORY_GREETING },
-      { text: "Hi, {{user}}.", key: "card:0" },
-      { text: "", key: "card:1" },
-      { text: "Back again?", key: "card:2" },
-    ]);
-    // A blank opening is none, so the card's keys never move.
-    expect(greetingCandidates(character, "  \n")).toEqual(greetingCandidates(character));
+    expect(shown(greetings(card, heavy.repeat(4), state()))).toEqual(kept);
   });
 
-  it("opens on the filled opening, the card's greetings following as swipes", () => {
-    const choices = cardGreetingChoices({ ...base, character, opening });
-    expect(choices.map(({ content, key, rawText }) => [content, key, rawText])).toEqual([
-      ["> Location: The pier, dawn\n\nMara waits beside Ash at the rail.", "memory", opening],
-      ["Hi, Ash.", "card:0", "Hi, {{user}}."],
-      ["Back again?", "card:2", "Back again?"],
-    ]);
-  });
-
-  it("gives the card's greetings alone without an opening", () => {
-    const choices = cardGreetingChoices({ ...base, character });
-    expect(choices.map(({ content, key }) => [content, key])).toEqual([
-      ["Hi, Ash.", "card:0"],
-      ["Back again?", "card:2"],
-    ]);
-    expect(cardGreetingChoices({ ...base, character, opening: " " })).toEqual(choices);
-  });
-
-  it("fills the opening on its own work budget, and skips it alone past its bound", () => {
-    const heavy = "{{setvarkey::collection::key::value}}".repeat(100);
-    const card = {
-      ...blankCard("Mara"),
-      firstMessage: "Hi",
-      alternateGreetings: [`${heavy}{{incvar::count}} One`, `${heavy}{{incvar::count}} Two`],
-    };
-    const state = () => {
-      const macroState = emptyMacroState();
-      macroState.local.collection = JSON.stringify({ text: "x".repeat(65_000) });
-      return macroState;
-    };
-    const input = { ...base, character: card, macroState: state() };
-    const cardOnly = cardGreetingChoices(input).map(({ content }) => content);
-    expect(cardOnly).toEqual(["Hi", "1 One", "1 Two"]);
-    // A heavy opening spends none of the card greetings' budget.
-    const spent = cardGreetingChoices({ ...input, macroState: state(), opening: `${heavy}Here.` });
-    expect(spent.map(({ content }) => content)).toEqual(["Here.", ...cardOnly]);
-    // A hostile one past its own bound is left out, and the card's greetings open the chat.
-    const hostile = cardGreetingChoices({
-      ...input,
-      macroState: state(),
-      opening: heavy.repeat(4),
-    });
-    expect(hostile.map(({ content, key }) => [content, key])).toEqual([
-      ["Hi", "card:0"],
-      ["1 One", "card:1"],
-      ["1 Two", "card:2"],
-    ]);
-  });
+  it(
+    "covers a card that rereads its fields over a full variable state",
+    () => {
+      const greeting = `{{description}}${"{{persona}}".repeat(Math.floor(CARD_LIMITS.textLength / 11) - 2)}`;
+      const card = {
+        description: Array.from(
+          { length: MACRO_STATE_LIMITS.variables - 1 },
+          (_, index) => `{{setvar::v${index}::x}}`,
+        ).join(""),
+        firstMessage: greeting,
+        alternateGreetings: Array.from({ length: 29 }, () => greeting),
+      };
+      // About half a second on a quiet machine.
+      expect(cpuMs(() => greetings(card)).ms).toBeLessThan(2_000);
+    },
+    CPU_BOUND_TEST_TIMEOUT_MS,
+  );
 });

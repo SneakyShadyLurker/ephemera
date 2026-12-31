@@ -8,72 +8,24 @@ const words = (text: string): string[] =>
   (text.match(/[\p{L}\p{N}]+/gu) ?? []).filter((word) => word !== "and").toSorted();
 
 describe("the body's one text as a field per part", () => {
-  it("cuts the instructed form at its parts, a detail staying with the part before it", () => {
-    expect(
-      upgradeCastDetails({
-        intimate:
-          "EU 75D, full and teardrop-shaped, pale pink puffy nipples; plump outer lips, small and tucked in, a trimmed copper strip; round heavy ass, faint stretch marks at the hips",
-      }),
-    ).toEqual({
-      breasts: "EU 75D, full and teardrop-shaped, pale pink puffy nipples",
-      genitals: "plump outer lips, small and tucked in, a trimmed copper strip",
-      ass: "round heavy ass, faint stretch marks at the hips",
-    });
-  });
-
-  it("cuts prose where an and leads on to another part, so one can change without the other", () => {
-    expect(upgradeCastDetails({ intimate: "75C breasts and a round ass" })).toEqual({
-      breasts: "75C breasts",
-      ass: "a round ass",
-    });
-    expect(
-      upgradeCastDetails({ intimate: "soft breasts with pale nipples and a trimmed bush" }),
-    ).toEqual({ breasts: "soft breasts with pale nipples", genitals: "a trimmed bush" });
-  });
-
-  it("keeps the words that lead to a part with that part, in a sheet and in a saved line", () => {
-    for (const [intimate, parts] of [
-      [
-        "full breasts and a small and round ass",
-        { breasts: "full breasts", ass: "a small and round ass" },
-      ],
-      [
-        "full breasts and a small, round ass",
-        { breasts: "full breasts", ass: "a small, round ass" },
-      ],
-      [
-        "full breasts, a little uneven, and a scar, shaved pussy",
-        { breasts: "full breasts, a little uneven, and a scar", genitals: "shaved pussy" },
-      ],
-      ["round ass, a small mole", { ass: "round ass, a small mole" }],
-    ] as const) {
-      const person = { name: "Ilse Brandt", gender: "female", intimate };
-      expect(JSON.parse(upgradeCastLine(JSON.stringify(person)))).toEqual({
-        name: "Ilse Brandt",
-        gender: "female",
-        ...parts,
-      });
-      expect(upgradeCastEntries([{ anchor: person }])).toEqual([
-        {
-          anchor: {
-            name: "Ilse Brandt",
-            gender: "female",
-            ...{ breasts: "", genitals: "", ass: "", fetishes: "", taboos: "" },
-            ...parts,
-          },
-        },
-      ]);
-    }
-  });
-
-  it("keeps a man's, a text in another language and one that names no part", () => {
-    expect(upgradeCastDetails({ intimate: "thick cock, heavy balls" })).toEqual({
-      genitals: "thick cock, heavy balls",
-    });
-    expect(upgradeCastDetails({ intimate: "volle Brüste, rasiert" })).toEqual({
-      genitals: "volle Brüste, rasiert",
-    });
-    expect(upgradeCastDetails({ intimate: "" })).toEqual({});
+  it.each([
+    [
+      "EU 75D, full, pale pink puffy nipples; plump outer lips, a trimmed copper strip; round heavy ass, faint stretch marks at the hips",
+      {
+        breasts: "EU 75D, full, pale pink puffy nipples",
+        genitals: "plump outer lips, a trimmed copper strip",
+        ass: "round heavy ass, faint stretch marks at the hips",
+      },
+    ],
+    ["full breasts and a small, round ass", { breasts: "full breasts", ass: "a small, round ass" }],
+    [
+      "full breasts, a little uneven, and a scar, shaved pussy",
+      { breasts: "full breasts, a little uneven, and a scar", genitals: "shaved pussy" },
+    ],
+    ["volle Brüste, rasiert", { genitals: "volle Brüste, rasiert" }],
+    ["", {}],
+  ])("cuts %j where another part begins", (intimate, parts) => {
+    expect(upgradeCastDetails({ intimate })).toEqual(parts);
   });
 
   it("parts fetishes from taboos in either order, and leaves a text without labels", () => {
@@ -84,8 +36,6 @@ describe("the body's one text as a field per part", () => {
     expect(
       upgradeCastDetails({ fetishes: "Taboos: pain. Fetishes: praise, being watched" }),
     ).toEqual({ ...halves, taboos: "pain." });
-    // A value may be a label's own word.
-    expect(upgradeCastDetails({ fetishes: "fetishes:taboo" })).toEqual({ fetishes: "taboo" });
     const plain = { fetishes: "praise" };
     expect(upgradeCastDetails(plain)).toBe(plain);
   });

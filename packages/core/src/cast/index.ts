@@ -4,10 +4,8 @@ export {
   type CastSheet,
   type CastSheetRequest,
   type CastSheetResponse,
-  type CastSheetWrite,
   type CastUpdateRequest,
   type CastUpdateResponse,
-  callUsageSchema,
   castRefusalSchema,
   castSheetRequestSchema,
   castSheetResponseSchema,
@@ -27,13 +25,10 @@ export {
 } from "./apply.ts";
 export {
   castIdentity,
-  discoveredCastAnchor,
   discoveredCastEntry,
   effectiveCastAnchor,
   groundedCastChanges,
-  type MemoryCastContext,
   memoryCastContext,
-  memoryCastContextSchema,
 } from "./effective.ts";
 export { castFingerprintInput } from "./fingerprint.ts";
 export { castKey, sameDetail } from "./key.ts";
@@ -65,28 +60,19 @@ export {
   CAST_STATE_FIELDS,
   type CastAnchor,
   type CastAnchorField,
-  type CastChange,
   type CastChanges,
   type CastCorrectionPatch,
   type CastDiscoveries,
   type CastEntry,
   type CastGender,
-  type CastKnown,
   type CastRegister,
   type CastSeedEntry,
   type CastSheetAnswer,
   type CastSheetEntry,
   type CastState,
   type CastStateField,
-  castAnchorSchema,
   castChangesSchema,
-  castContinuitySchema,
-  castEntrySchema,
-  castFieldsOf,
-  castRegisterSchema,
   castSheetAnswerSchema,
-  castSheetEntrySchema,
-  castStateSchema,
   clampCastChanges,
   clampCastCorrection,
   clampCastSheetAnswer,
@@ -95,5 +81,5 @@ export {
   STRANGER_KNOWS,
   sheetEntriesFromAnswer,
 } from "./register.ts";
-export { castAnchorsText, castPeopleNotes, castPersonNotes, castStateText } from "./text.ts";
+export { castPeopleNotes, castPersonNotes } from "./text.ts";
 export { upgradeCastEntries, upgradeCastLine } from "./upgrade.ts";

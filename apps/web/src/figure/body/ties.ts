@@ -6,7 +6,7 @@ import type { Vec } from "./vec.ts";
  * on the template, in metres. Whatever hangs from them falls by itself.
  */
 
-export interface Tie {
+interface Tie {
   /** From the middle of the skull towards the tie. */
   towards: Vec;
   /** How much its tail rises before it falls. */

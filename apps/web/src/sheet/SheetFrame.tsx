@@ -278,7 +278,7 @@ export function SheetNotice({ notice, onDismiss }: { notice: string; onDismiss: 
 }
 
 /** What one autosave tells a leave guard: its state, and how to save what is left before leaving. */
-export interface GuardedSaving {
+interface GuardedSaving {
   status: SaveStatus;
   hasUnsaved: () => boolean;
   flush: () => Promise<boolean>;
@@ -328,7 +328,7 @@ const SAVED = { kind: "saved" } as const;
  * are not saved, signed out or still saving included, so the prompt never
  * reads "Saved" over edits it would discard.
  */
-export const unsavedPart = <Part extends GuardedSaving>(parts: readonly Part[]): Part | undefined =>
+const unsavedPart = <Part extends GuardedSaving>(parts: readonly Part[]): Part | undefined =>
   parts.find((part) => part.status.kind !== "saved" && part.hasUnsaved());
 
 /** What a screen's header says over several autosaves: the state of one, and what it saves. */

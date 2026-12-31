@@ -151,7 +151,7 @@ function MatchSwitch({
  * Disabled while a run paints or the sheet holds the portrait, either keeps
  * focus, so a keyboard never drops to the page.
  */
-export function StudioActions({
+function StudioActions({
   useRun,
   noModel,
   onUse,

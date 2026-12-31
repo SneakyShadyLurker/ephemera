@@ -1,6 +1,5 @@
 import * as THREE from "three/webgpu";
 import { CONTACT_EPSILON, STERNAL_HALF } from "../body/anatomy.ts";
-import { retractBareFeet } from "../body/feet.ts";
 import type { BodyModel } from "../body/model.ts";
 import { CLEFT } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
@@ -22,8 +21,6 @@ import {
   vertexRingsWork,
 } from "./subdivide.ts";
 import { joinVulva, type VulvaBed } from "./vulva.ts";
-
-export { retractBareFeet };
 
 const {
   abs,
@@ -84,7 +81,7 @@ export function bandOfRest(x: number, y: number): number {
 }
 
 /** Contiguous triangle range and 1-ring band adjacency for one anatomical band in `fineIndex`. */
-export interface SkinBand {
+interface SkinBand {
   readonly start: number;
   readonly count: number;
   /** Bitmask of bands sharing vertices with this band (always includes self and bit 15). */
@@ -92,7 +89,7 @@ export interface SkinBand {
 }
 
 /** Packed sparse subdivision level stored directly in GPU layout (`uvec2` pairs, optional 4-bit band tags). */
-export interface PackedLevel {
+interface PackedLevel {
   readonly count: number;
   readonly offset: Uint32Array<ArrayBuffer>;
   readonly pairs: Uint32Array<ArrayBuffer>;
@@ -149,49 +146,8 @@ function wrapMatrix(packed: PackedLevel): Matrix {
   };
 }
 
-/** Evaluates packed `MeshTopology.levels` sequentially on CPU 3D coordinates (reads `inputStride`, outputs stride 3). */
-export function refineTopology(
-  topology: MeshTopology,
-  coords: Float32Array,
-  inputStride = 3,
-): Float32Array<ArrayBuffer> {
-  let cur = coords;
-  let curStride = inputStride;
-  for (const lvl of topology.levels) {
-    const out = new Float32Array(lvl.count * 3);
-    const weights = new Float32Array(lvl.pairs.buffer, lvl.pairs.byteOffset, lvl.pairs.length);
-    for (let v = 0; v < lvl.count; v++) {
-      const s = lvl.offset[v]! & OFFSET_MASK;
-      const e = lvl.offset[v + 1]! & OFFSET_MASK;
-      const dst = 3 * v;
-      if (s === e) {
-        const src = curStride * v;
-        out[dst] = cur[src]!;
-        out[dst + 1] = cur[src + 1]!;
-        out[dst + 2] = cur[src + 2]!;
-      } else {
-        let x = 0;
-        let y = 0;
-        let z = 0;
-        for (let i = s; i < e; i++) {
-          const u = lvl.pairs[2 * i]! * curStride;
-          const w = weights[2 * i + 1]!;
-          x += w * cur[u]!;
-          y += w * cur[u + 1]!;
-          z += w * cur[u + 2]!;
-        }
-        out[dst] = x;
-        out[dst + 1] = y;
-        out[dst + 2] = z;
-      }
-    }
-    cur = out;
-    curStride = 3;
-  }
-  return cur as Float32Array<ArrayBuffer>;
-}
-
-const OFFSET_MASK = 0x0fffffff;
+/** Low bits of a packed row offset; the high ones carry flags. */
+export const OFFSET_MASK = 0x0fffffff;
 
 /** Multiplies a single vec4 buffer by a level's packed matrix: one step of refinement. */
 function refine(
@@ -1168,7 +1124,7 @@ export class Weave {
 }
 
 /** Keep the crease on the posterior surface, clear of the pelvic floor. */
-export function cleftSupport(r: N, female: N): N {
+function cleftSupport(r: N, female: N): N {
   const support = smoothstep(CLEFT.shallow, CLEFT.deep, r.z.negate()).mul(
     smoothstep(CLEFT.low, CLEFT.high, r.y),
   );

@@ -10,7 +10,7 @@ export interface Level {
 }
 
 /** Result of a conforming regional Catmull-Clark refinement step: refined child quads plus watertight transition/unrefined triangles. */
-export interface AdaptiveLevel extends Level {
+interface AdaptiveLevel extends Level {
   /** Unrefined and conforming transition triangles emitted from `mask[q] === 0` quads (strictly CCW, zero T-junctions). */
   frozenTris: Uint32Array<ArrayBuffer>;
   /** For each emitted child quad in `quads`, 1 if it sits strictly inside the refined interior (safe for a deeper level). */
@@ -664,34 +664,6 @@ export function around(quads: Uint32Array, n: number) {
   const at = offset.slice(0, n);
   const face = new Uint32Array(quads.length);
   for (let i = 0; i < quads.length; i++) face[at[quads[i]!]!++] = i >> 2;
-  return { offset, face };
-}
-
-/** For each vertex, the triangles around it (paced generator so large meshes stay cancellable). */
-export function* aroundTrisWork(
-  tris: Uint32Array,
-  n: number,
-): Work<{ offset: Uint32Array; face: Uint32Array }> {
-  const offset = new Uint32Array(n + 1);
-  for (let i = 0; i < tris.length; i++) {
-    if (i % (8 * BATCH) === 0) yield;
-    offset[tris[i]! + 1]!++;
-  }
-  for (let v = 0; v < n; v++) {
-    if (v % (8 * BATCH) === 0) yield;
-    offset[v + 1]! += offset[v]!;
-  }
-  yield;
-  const at = offset.slice(0, n);
-  const face = new Uint32Array(tris.length);
-  const triCount = tris.length / 3;
-  for (let t = 0; t < triCount; t++) {
-    if (t % (4 * BATCH) === 0) yield;
-    const t3 = 3 * t;
-    face[at[tris[t3]!]!++] = t;
-    face[at[tris[t3 + 1]!]!++] = t;
-    face[at[tris[t3 + 2]!]!++] = t;
-  }
   return { offset, face };
 }
 

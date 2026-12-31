@@ -1,4 +1,3 @@
-import { CARD_LIMITS } from "../../packages/core/src/card/limits.ts";
 import { blankCard } from "../../packages/core/src/card/schema.ts";
 import { ANCHOR_ONE, ANCHOR_TWO, changeBlock as block } from "./rework-fixtures.ts";
 
@@ -16,16 +15,12 @@ import { ANCHOR_ONE, ANCHOR_TWO, changeBlock as block } from "./rework-fixtures.
 export type CollectionScript =
   /** The name gains `<kept>-acc` (a change the gallery shows), then a description change holding `-rej`. */
   | "two"
-  /** Two description changes, both holding `-rej`: a card to reject whole. */
-  | "whole"
   /** The summary alone: the request does not apply to this card. */
   | "none"
   /** As `two`, but the first attempt stops after the first change and holds the stream open. */
-  | "stall"
-  /** Two name changes that fit together; the second alone makes the name too long. */
-  | "long";
+  | "stall";
 
-const SCRIPTS: readonly CollectionScript[] = ["two", "whole", "none", "stall", "long"];
+const SCRIPTS: readonly CollectionScript[] = ["two", "none", "stall"];
 
 /** The words in a card's description that name its script. */
 const scriptMark = (script: CollectionScript) => `Collection script ${script}.`;
@@ -42,25 +37,6 @@ export function collectionScriptOf(text: string): CollectionScript | null {
   return SCRIPTS.find((script) => text.includes(scriptMark(script))) ?? null;
 }
 
-/** The `long` script's name: its tail goes with the first change, `LONG_AT` grows with the second. */
-const LONG_AT = "of the Western Reach";
-const LONG_TAIL = " and the long tail that change one removes";
-const LONG_GROWTH = ", Keeper of the Seven Bells and Admiral of the Northern Lantern Fleet";
-
-/** A name the `long` script fits only with both changes: `first` plus a title near the limit. */
-export function longName(first: string): string {
-  const name = `${first} ${LONG_AT}, Warden of the Salt Roads, Steward of the Amber Coast and its Lighthouses${LONG_TAIL}`;
-  const limit = CARD_LIMITS.nameLength;
-  if (
-    name.length > limit ||
-    name.length + LONG_GROWTH.length <= limit ||
-    name.length - LONG_TAIL.length + LONG_GROWTH.length > limit
-  ) {
-    throw new Error(`longName does not straddle the name limit: ${name.length}`);
-  }
-  return name;
-}
-
 /**
  * The card JSON for `POST /api/characters`: the two rework anchors and the
  * script's mark in the description, and with `gate` the gate's mark.
@@ -69,13 +45,11 @@ export function collectionCharacter({
   name,
   script,
   gate = false,
-  creator = "",
   tags = ["placeholder"],
 }: {
   name: string;
   script: CollectionScript;
   gate?: boolean;
-  creator?: string;
   tags?: string[];
 }) {
   return {
@@ -88,7 +62,6 @@ export function collectionCharacter({
     ].join(" "),
     firstMessage: "She looks up from the ledger.",
     tags,
-    creator,
   };
 }
 
@@ -119,29 +92,7 @@ export function collectionAnswer(
         ),
         summary,
       ];
-    case "whole":
-      return [
-        block(
-          "description",
-          `Her age follows. ${why}`,
-          ANCHOR_ONE,
-          `Replaced one ${requestBase}-rej.`,
-        ),
-        block(
-          "description",
-          `The graduation year follows. ${why}`,
-          ANCHOR_TWO,
-          `Replaced two ${requestBase}-rej.`,
-        ),
-        summary,
-      ];
     case "none":
       return [`<summary>The request does not apply to this card. ${requestBase}-sum.</summary>`];
-    case "long":
-      return [
-        block("name", `The tail goes. ${why}`, LONG_TAIL, ""),
-        block("name", `The title grows. ${why}`, LONG_AT, `${LONG_AT}${LONG_GROWTH}`),
-        summary,
-      ];
   }
 }

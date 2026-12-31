@@ -23,12 +23,7 @@ import {
   FAKE_WINDOW,
 } from "../../apps/server/test/fake-upstream.ts";
 import { parseBrainstormAnswer } from "../../packages/core/src/creator/brainstorm.ts";
-import { CREATOR_LIMITS } from "../../packages/core/src/creator/limits.ts";
-import {
-  BRAINSTORM_MORE,
-  brainstormRetryPrompt,
-  brainstormSwitchLine,
-} from "../../packages/core/src/creator/message.ts";
+import { BRAINSTORM_MORE, brainstormSwitchLine } from "../../packages/core/src/creator/message.ts";
 import {
   ART_FAMILIES,
   artMetaprompt,
@@ -61,7 +56,6 @@ import {
   castSheetAnswer,
   EMPTY_CAST_ANSWER,
   EMPTY_SHEET_ANSWER,
-  SHEET_RETRY_EMPTY,
 } from "./cast-fixtures.ts";
 import {
   COLLECTION_GATE,
@@ -72,14 +66,13 @@ import {
 import {
   baseOf,
   brainstormAnswer,
-  brainstormScriptOf,
+  brainstormKindOf,
   cardAnswer,
   firstDraft,
-  hostileProse,
   imagePrompt,
   incompleteCardAnswer,
   mark,
-  scriptOf,
+  startsWithDraft,
 } from "./creator-fixtures.ts";
 import { UPSTREAM_PORT } from "./env.ts";
 import { chapterAnswer, memoryAnswer, memoryCall, openingAnswer } from "./memory-fixtures.ts";
@@ -123,8 +116,6 @@ const imageData = (messages: Message[]): string | null =>
 const records: MockRecord[] = [];
 
 // Every mock model reports `FAKE_WINDOW`, but for the ones below.
-/** `mock-wide`'s window, above the default context limit. */
-const WIDE_WINDOW = 262_144;
 /**
  * `mock-fold`'s window: small enough that a few long exchanges fill it and a
  * request folds held memories, large enough for a memory call's input and
@@ -132,21 +123,15 @@ const WIDE_WINDOW = 262_144;
  */
 const FOLD_WINDOW = 16_384;
 
-/** Replies `mock-scripted` gives in turn, set by a spec through `/__script`. */
-let scripted: string[] = [];
-
 /** The catalog CLIProxyAPI returns for `/v1/models?client_version=` (fields trimmed). */
 function catalogEntry(id: string) {
   if (id === "mock-nowindow") {
     return { slug: id, input_modalities: ["text", "image"], supported_reasoning_levels: [] };
   }
-  // A model whose reasoning support and input kinds the catalog does not report.
-  if (id === "mock-unreported") return { slug: id, context_window: FAKE_WINDOW };
   return {
     slug: id,
-    context_window:
-      id === "mock-wide" ? WIDE_WINDOW : id === "mock-fold" ? FOLD_WINDOW : FAKE_WINDOW,
-    input_modalities: id === "mock-textonly" ? ["text"] : ["text", "image"],
+    context_window: id === "mock-fold" ? FOLD_WINDOW : FAKE_WINDOW,
+    input_modalities: ["text", "image"],
     supported_reasoning_levels: (id === "mock-lowonly" ? ["low"] : FAKE_LEVELS).map((effort) => ({
       effort,
       description: effort,
@@ -345,22 +330,12 @@ function gate(key: string, signal: AbortSignal): Promise<boolean> {
   });
 }
 
-/** The corrective turns a brainstorm list call may end on. */
-const BRAINSTORM_RETRIES = new Set(
-  Array.from({ length: CREATOR_LIMITS.brainstormOptions }, (_, count) =>
-    brainstormRetryPrompt(count),
-  ),
-);
-
 /**
- * A brainstorm list call's conversation without a corrective attempt's last
- * two turns, whether it was one, its round (one more than the earlier lists),
- * and the ideas the latest feedback keeps by number from the list before it.
+ * A brainstorm list call's round (one more than the earlier lists), and the
+ * ideas the latest feedback keeps by number from the list before it.
  */
 function brainstormRound(messages: { role: string; content: string }[]) {
-  const turns = messages.filter((message) => message.role !== "system");
-  const retry = BRAINSTORM_RETRIES.has(turns.at(-1)?.content ?? "");
-  const conversation = retry ? turns.slice(0, -2) : turns;
+  const conversation = messages.filter((message) => message.role !== "system");
   const round = conversation.filter((message) => message.role === "assistant").length + 1;
   const latest = conversation.at(-1)?.content ?? "";
   const previous = conversation.at(-2);
@@ -377,7 +352,7 @@ function brainstormRound(messages: { role: string; content: string }[]) {
         })
       : [],
   );
-  return { retry, round, kept };
+  return { round, kept };
 }
 
 function split(text: string, parts: number): string[] {
@@ -402,10 +377,6 @@ Bun.serve({
           .filter((r) => r.input.includes(contains) && r.call === call)
           .map(({ input, url, authorization, body, ...view }) => view),
       );
-    }
-    if (url.pathname === "/__script" && request.method === "POST") {
-      scripted = (await request.json()) as string[];
-      return new Response(null, { status: 204 });
     }
     if (url.pathname === "/__release" && request.method === "POST") {
       const { key } = (await request.json()) as { key: string };
@@ -495,22 +466,6 @@ Bun.serve({
       );
     }
     if (record.call !== null) {
-      const emptySheetRetry = record.call === "castSheet" && lastUser.includes(SHEET_RETRY_EMPTY);
-      if (
-        emptySheetRetry &&
-        records.filter((one) => one.call === "castSheet" && one.input === lastUser).length === 1
-      ) {
-        return completionResponse(
-          {
-            failWith: {
-              status: 400,
-              body: JSON.stringify({ error: { message: "sheet fixture" } }),
-            },
-          },
-          request.signal,
-          record,
-        );
-      }
       // mock-slow holds a memory or cast answer until the caller leaves (castSheet finishes once the caller disconnects).
       const holdMs = record.call === "castSheet" ? 3_500 : 15_000;
       if (model === "mock-slow" && !(await held(holdMs, request.signal))) {
@@ -553,10 +508,10 @@ Bun.serve({
                   ? castAnswer(messages)
                   : EMPTY_CAST_ANSWER
                 : record.call === "castSheet"
-                  ? cast && !emptySheetRetry
+                  ? cast
                     ? castSheetAnswer(messages)
                     : EMPTY_SHEET_ANSWER
-                  : memoryAnswer({ prose: model === "mock-memory-prose" });
+                  : memoryAnswer();
       record.answer = answer;
       record.completed = true;
       return completion(answer, messages);
@@ -602,10 +557,6 @@ Bun.serve({
       const answer = reworkAnswer({
         ...bases,
         lore: lastUser.includes("<entry_1>"),
-        hostile:
-          model === "mock-hostile"
-            ? hostileProse(`http://127.0.0.1:${UPSTREAM_PORT}/__beacon/rework`)
-            : undefined,
       });
       if (model === "mock-stall") {
         const end = answer.indexOf("</change>");
@@ -627,47 +578,16 @@ Bun.serve({
     if (creator?.call === "card") {
       // A `-keep` mark names the base of a card that may persist (an image card's notes).
       const base = baseOf(firstUser, "keep") ?? baseOf(firstUser, "desc") ?? "unmarked";
-      const script = scriptOf(firstUser);
-      const hostile =
-        model === "mock-hostile"
-          ? hostileProse(`http://127.0.0.1:${UPSTREAM_PORT}/__beacon/creator`)
-          : undefined;
       // mock-badcard leaves out sections only the stricter automatic keep requires.
       const answer =
-        model === "mock-badcard"
-          ? incompleteCardAnswer(base)
-          : cardAnswer(creator.kind, base, hostile);
-      // The output ceiling reached halfway through the card.
-      if (script === "cut") {
-        return completionResponse(
-          {
-            chunks: split(answer.slice(0, answer.length / 2), 8),
-            delayMs: 5,
-            finishReason: "length",
-          },
-          request.signal,
-          record,
-        );
-      }
-      if (script === "retry") {
+        model === "mock-badcard" ? incompleteCardAnswer(base) : cardAnswer(creator.kind, base);
+      if (startsWithDraft(firstUser)) {
         // A first draft without its opening; the retry, which carries it back, gets the whole card slowly.
         const retried = messages.some((message) => message.role === "assistant");
         return completionResponse(
           retried
             ? { chunks: split(answer, 8), delayMs: 60 }
             : { chunks: split(firstDraft(creator.kind, base), 8), delayMs: 5 },
-          request.signal,
-          record,
-        );
-      }
-      if (script === "think") {
-        // Brief reasoning, never shown, before the card.
-        return completionResponse(
-          {
-            reasoning: split(`Weighing the card for ${mark(base, "desc")} before writing.`, 8),
-            chunks: split(answer, 8),
-            delayMs: 60,
-          },
           request.signal,
           record,
         );
@@ -699,9 +619,8 @@ Bun.serve({
       );
     }
     if (creator?.call === "brainstorm.classify") {
-      // The kind the request names, Subject without one; an unclear request names none.
-      const script = brainstormScriptOf(firstUser);
-      const answer = script.script === "unclear" ? "maybe" : (script.kind ?? "subject");
+      // The kind the request names, Subject without one.
+      const answer = brainstormKindOf(firstUser) ?? "subject";
       return recordSent(
         completionResponse({ chunks: [answer], delayMs: 5 }, request.signal, record),
         record,
@@ -709,17 +628,14 @@ Bun.serve({
     }
     if (creator?.call === "brainstorm") {
       const base = baseOf(firstUser, "ask") ?? "unmarked";
-      const { retry, round, kept } = brainstormRound(messages);
+      const { round, kept } = brainstormRound(messages);
       const lines = brainstormAnswer(creator.kind, base, round, kept)
         .split("\n")
         .map((line) => `${line}\n`);
-      // mock-ideas-short answers seven ideas, and eight when asked again: the best attempt is short.
-      const short = brainstormScriptOf(firstUser).script === "short";
-      const sent = short ? lines.slice(0, retry ? 8 : 7) : lines;
       // mock-slow writes a line every 150 ms, long enough to stop it or leave mid-list.
       return recordSent(
         completionResponse(
-          { chunks: sent, delayMs: model === "mock-slow" ? 150 : 5 },
+          { chunks: lines, delayMs: model === "mock-slow" ? 150 : 5 },
           request.signal,
           record,
         ),
@@ -732,46 +648,6 @@ Bun.serve({
         request.signal,
         record,
       );
-    }
-    if (model === "mock-scripted") {
-      // Authored replies in order, so a chat can follow a recorded case turn by turn.
-      return completionResponse(
-        { chunks: split(scripted.shift() ?? "", 3), delayMs: 5 },
-        request.signal,
-        record,
-      );
-    }
-    // Explicit synthetic scenarios only. The scripted queue and ordinary replies stay unchanged.
-    const finishFixture = /\[e2e-finish:(length|filter|reasoning|blocked)\]/.exec(lastUser)?.[1];
-    if (model === "mock-fast" && finishFixture !== undefined) {
-      const continuing = instruction === DEFAULT_PROMPT_ACTIONS.continue;
-      // The first Continue exhausts its five local retries. A manual retry succeeds.
-      const finished = continuing && records.filter((one) => one.input === lastUser).length > 7;
-      const empty = !continuing && ["reasoning", "blocked"].includes(finishFixture);
-      return completionResponse(
-        {
-          chunks: empty
-            ? []
-            : split(
-                continuing ? (finished ? "Finished continuation." : "First continuation.") : reply,
-                4,
-              ),
-          ...(finishFixture === "reasoning" ? { reasoning: ["Considering the scene."] } : {}),
-          finishReason: finished
-            ? "stop"
-            : (finishFixture === "length") !== continuing || finishFixture === "reasoning"
-              ? "length"
-              : "content_filter",
-          delayMs: 60,
-        },
-        request.signal,
-        record,
-      );
-    }
-    if (model === "mock-inline") {
-      // A model that writes its reasoning inside the reply, in <think> tags.
-      const inline = `<think>Thinking: ${lastUser.replaceAll("-in-", "-think-")}</think>Reply: ${lastUser.replaceAll("-in-", "-out-")}`;
-      return completionResponse({ chunks: split(inline, 5), delayMs: 5 }, request.signal, record);
     }
     if (model === "mock-long") {
       // Many paragraphs: gated when a test names `[e2e-gate:<key>]`, otherwise steady enough
@@ -805,9 +681,7 @@ Bun.serve({
           prompt_tokens: promptTokens,
           completion_tokens: MOCK_OUTPUT_TOKENS,
           prompt_tokens_details: {
-            cached_tokens: lastUser.includes("[e2e-usage:zero-cache]")
-              ? 0
-              : Math.floor(promptTokens / 2),
+            cached_tokens: Math.floor(promptTokens / 2),
           },
           completion_tokens_details: { reasoning_tokens: MOCK_REASONING_TOKENS },
         },

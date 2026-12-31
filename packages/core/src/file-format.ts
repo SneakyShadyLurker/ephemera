@@ -25,7 +25,7 @@ export function isNativeFileAttempt(value: unknown): boolean {
 }
 
 /** The version each native format is written in; a format's version moves only when its data changes shape. */
-export const NATIVE_VERSIONS = {
+const NATIVE_VERSIONS = {
   "ephemera.character": 2,
   "ephemera.lorebook": 1,
   "ephemera.prompt-preset": 2,

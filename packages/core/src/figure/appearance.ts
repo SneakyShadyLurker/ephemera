@@ -243,7 +243,7 @@ export function describesFace(noun: string, word: string, whole = false): boolea
   );
 }
 
-export interface AppearanceCue {
+interface AppearanceCue {
   field: Field;
   noun: string;
   phrase: string;

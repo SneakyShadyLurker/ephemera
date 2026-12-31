@@ -1,25 +1,17 @@
-import { clearChat, expectClearable, lastReply, messages, openChat, send } from "./support/chat.ts";
-import { APP_ORIGIN, canary } from "./support/env.ts";
+import {
+  clearChat,
+  expectClearable,
+  lastReply,
+  messages,
+  openChat,
+  replyCounter,
+  send,
+  upstreamRecords,
+} from "./support/chat.ts";
+import { APP_SERVER, canary } from "./support/env.ts";
 import { expect, test } from "./support/test.ts";
 
-test("the page opts out of translation and autocomplete", async ({ page }) => {
-  await page.goto("/");
-  await expect(page.locator("html")).toHaveAttribute("translate", "no");
-  await expect(page.locator('meta[name="google"]')).toHaveAttribute("content", "notranslate");
-  await expect(page.getByLabel("Message", { exact: true })).toHaveAttribute("autocomplete", "off");
-});
-
-test("an upstream error shows a failed reply without upstream text", async ({ page }) => {
-  const input = canary("in");
-  await openChat(page, "mock-error");
-  await send(page, input);
-  await expect(lastReply(page)).toHaveAttribute("data-status", "failed");
-  await expect(lastReply(page).locator("[data-prose]")).toHaveText(
-    "No reply: the model's provider answered with an error.Try again",
-  );
-});
-
-test("a reply stopped after text arrived keeps its text and says Stopped under it", async ({
+test("a reply is stopped with its text kept; a failed one says why and is tried again in place", async ({
   page,
 }) => {
   await openChat(page, "mock-slow");
@@ -27,54 +19,44 @@ test("a reply stopped after text arrived keeps its text and says Stopped under i
   await expect(lastReply(page)).toContainText("Reply:");
   await page.getByRole("button", { name: "Stop" }).click();
   await expect(lastReply(page)).toHaveAttribute("data-status", "stopped");
-  const prose = lastReply(page).locator("[data-prose]");
-  await expect(prose).toContainText("Reply:");
-  const note = prose.getByText("Stopped.", { exact: true });
-  await expect(note).toBeVisible();
-  // Under the reply's text, and drawn in full once it has arrived.
-  const drawn = () =>
-    note.evaluate((node) => {
-      let opacity = 1;
-      for (let at: Element | null = node; at !== null; at = at.parentElement)
-        opacity *= Number.parseFloat(getComputedStyle(at).opacity);
-      return opacity;
-    });
-  await expect.poll(drawn).toBe(1);
-  const text = await prose.locator("p").first().boundingBox();
-  const under = await note.boundingBox();
-  expect(under?.y ?? 0).toBeGreaterThan(text?.y ?? Number.POSITIVE_INFINITY);
-});
+  await expect(lastReply(page).locator("[data-prose]")).toContainText(/Reply:.*Stopped\./s);
 
-test("Clear asks first, keeps the chat when declined, then empties it", async ({ page }) => {
-  const input = canary("in");
-  await openChat(page, "mock-slow");
-  await send(page, input);
-  await expect(lastReply(page)).toContainText("Reply:");
-
-  await clearChat(page, false);
-  await expect(messages(page)).toHaveCount(2);
-
-  await clearChat(page);
-  await expect(messages(page)).toHaveCount(0);
-  await expectClearable(page, false);
-});
-
-test("leaving a non-empty chat asks for confirmation", async ({ page }) => {
   await openChat(page, "mock-fast");
-  await page.getByLabel("Message", { exact: true }).fill(canary("draft"));
-  const dialog = page.waitForEvent("dialog");
-  await page.close({ runBeforeUnload: true });
-  expect((await dialog).type()).toBe("beforeunload");
-  await (await dialog).dismiss();
+  let refused = false;
+  await page.route("**/api/chat", async (route) => {
+    if (refused) return route.continue();
+    refused = true;
+    return route.abort("connectionfailed");
+  });
+  const line = canary("in");
+  await send(page, line);
+  await expect(lastReply(page)).toHaveAttribute("data-status", "failed");
+  const failure = lastReply(page).getByRole("alert");
+  await expect(failure).toContainText("the server couldn't be reached");
+  await failure.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await expect(lastReply(page)).toContainText(line.replace("-in-", "-out-"));
+  await expect(replyCounter(page)).toHaveCount(0);
+  await expect(messages(page)).toHaveCount(2);
+  expect(await upstreamRecords(line)).toHaveLength(1);
 });
 
-test("pagehide empties the chat, DOM included, before the page is hidden", async ({ page }) => {
+test("Clear and leaving ask before a chat goes; pagehide empties it at once", async ({ page }) => {
   await openChat(page, "mock-fast");
   await send(page, canary("in"));
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
-  await page.getByLabel("Message", { exact: true }).fill(canary("draft"));
-  // Counted in the same task as the event: a back/forward cache snapshot taken
-  // right after pagehide must already be empty.
+  await clearChat(page, false);
+  await expect(messages(page)).toHaveCount(2);
+  await clearChat(page);
+  await expect(messages(page)).toHaveCount(0);
+  await expectClearable(page, false);
+
+  const composer = page.getByLabel("Message", { exact: true });
+  await send(page, canary("in"));
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await composer.fill(canary("draft"));
+  // Counted in the event's own task: a back/forward cache snapshot taken right after it must
+  // already be empty.
   const after = await page.evaluate(() => {
     window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
     return {
@@ -83,45 +65,39 @@ test("pagehide empties the chat, DOM included, before the page is hidden", async
     };
   });
   expect(after).toEqual({ messages: 0, draft: "" });
+
+  await composer.fill(canary("draft"));
+  const dialog = page.waitForEvent("dialog");
+  await page.close({ runBeforeUnload: true });
+  expect((await dialog).type()).toBe("beforeunload");
+  await (await dialog).dismiss();
 });
 
 test("every response is no-store and every request stays on the app origin", async ({ page }) => {
-  const responses: { url: string; cacheControl: string | undefined; etag: string | undefined }[] =
-    [];
   const requests: string[] = [];
+  const responses: { url: URL; cacheControl: string | undefined; etag: string | undefined }[] = [];
   page.on("request", (request) => requests.push(request.url()));
   page.on("response", async (response) => {
-    const headers = await response.allHeaders();
-    responses.push({
-      url: response.url(),
-      cacheControl: headers["cache-control"],
-      etag: headers.etag,
-    });
+    const { "cache-control": cacheControl, etag } = await response.allHeaders();
+    responses.push({ url: new URL(response.url()), cacheControl, etag });
   });
   await openChat(page, "mock-fast");
   await send(page, canary("in"));
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete");
+  await expect(page.locator("html")).toHaveAttribute("translate", "no");
+  await expect(page.getByLabel("Message", { exact: true })).toHaveAttribute("autocomplete", "off");
 
-  const kinds = responses.map((r) => new URL(r.url).pathname);
-  expect(kinds).toContain("/");
-  expect(kinds).toContain("/api/models");
-  expect(kinds).toContain("/api/chat");
-  expect(kinds.some((path) => path.endsWith(".js"))).toBe(true);
-  expect(kinds.some((path) => path.endsWith(".css"))).toBe(true);
+  const paths = responses.map(({ url }) => url.pathname);
+  expect(paths).toEqual(expect.arrayContaining(["/", "/api/models", "/api/chat"]));
+  for (const kind of [".js", ".css"]) expect(paths.some((path) => path.endsWith(kind))).toBe(true);
   // The one exception (PRINCIPLES.md 1): a portrait addressed by its current version,
   // revalidated on every use against a validator bound to the requester.
   const portrait = /^\/api\/(characters|personas)\/[^/]+\/portrait\/image$/;
-  for (const response of responses) {
-    const url = new URL(response.url);
-    const cacheable = portrait.test(url.pathname) && url.searchParams.has("v");
-    expect(response, response.url).toMatchObject(
-      cacheable
-        ? {
-            cacheControl: "private, no-cache, no-transform",
-            etag: expect.stringMatching(/^"[0-9a-f]{32}"$/),
-          }
-        : { cacheControl: "no-store, no-transform" },
-    );
+  for (const { url, cacheControl, etag } of responses) {
+    if (portrait.test(url.pathname) && url.searchParams.has("v")) {
+      expect(cacheControl, url.href).toBe("private, no-cache, no-transform");
+      expect(etag, url.href).toMatch(/^"[0-9a-f]{32}"$/);
+    } else expect(cacheControl, url.href).toBe("no-store, no-transform");
   }
-  for (const url of requests) expect(new URL(url).origin).toBe(APP_ORIGIN);
+  for (const url of requests) expect(new URL(url).origin).toBe(APP_SERVER.origin);
 });

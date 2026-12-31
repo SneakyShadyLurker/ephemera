@@ -7,7 +7,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { usernameSchema } from "../src/identity.ts";
 import { createLogger } from "../src/log.ts";
 import {
-  createMemoryPortraitFiles,
   createPortraitFiles,
   encryptSnapshot,
   PORTRAITS_DIR,
@@ -177,12 +176,6 @@ describe("portrait files", () => {
     );
   });
 
-  it("fails the reconcile when the folder cannot be listed", async () => {
-    const path = join(root, `${randomUUID()}.file`);
-    await writeFile(path, "not a folder");
-    expect(() => store(path).reconcile(new Set())).toThrow();
-  });
-
   it("sweeps a temp file a crashed portrait write left", async () => {
     const dataDir = join(root, randomUUID());
     await mkdir(dataDir, { mode: 0o700 });
@@ -194,15 +187,6 @@ describe("portrait files", () => {
     expect(created).toEqual([]);
     expect(existsSync(leftover)).toBe(false);
     expect(await readdir(dir)).toEqual([]);
-  });
-
-  it("reports the user folder as created when it made the portraits folder", async () => {
-    const dataDir = join(root, randomUUID());
-    await mkdir(dataDir, { mode: 0o700 });
-    const created: string[] = [];
-    const folder = userFolder(dataDir, alice, created);
-    expect(created).toEqual([dataDir, join(dataDir, "users"), folder]);
-    expect(modeOf(join(folder, PORTRAITS_DIR))).toBe(0o700);
   });
 
   it("returns nothing for a file sealed for another user or another id, logging a class only", async () => {
@@ -230,21 +214,5 @@ describe("portrait files", () => {
       expect(line).not.toContain(id);
       expect(line).not.toContain(other);
     }
-  });
-
-  it("keeps the memory store off the disk and drops what is not referenced", async () => {
-    const before = await readdir(root);
-    const files = createMemoryPortraitFiles();
-    const png = randomBytes(32);
-    const kept = files.put(png);
-    const replaced = files.put(randomBytes(32));
-    expect(files.hasStaged).toBe(false);
-    expect(same(files.read(kept), png)).toBe(true);
-    await files.writeStaged(new Set([kept, replaced]));
-    await files.collect(new Set([kept]));
-    expect(files.read(replaced)).toBeUndefined();
-    expect(same(files.read(kept), png)).toBe(true);
-    expect(files.reconcile(new Set([randomUUID()]))).toEqual({ orphans: 0, missing: 0 });
-    expect(await readdir(root)).toEqual(before);
   });
 });

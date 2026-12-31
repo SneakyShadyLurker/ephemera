@@ -4,7 +4,6 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { usernameSchema } from "../identity.ts";
 import type { Logger } from "../log.ts";
-import { MIGRATIONS } from "./db.ts";
 import {
   decryptSnapshot,
   encryptSnapshot,
@@ -37,7 +36,6 @@ interface VerificationOptions {
   /** The 32-byte master key. */
   key: Buffer;
   log: Logger;
-  migrationsFolder?: string;
   write?: (path: string, bytes: Uint8Array) => Promise<void>;
 }
 
@@ -68,7 +66,7 @@ export async function verifyInstances(options: VerificationOptions): Promise<num
     // A folder whose first flush never happened holds no file yet.
     if (!existsSync(file)) continue;
     const snapshot = decryptSnapshot(await readFile(file), { key, username: username.data });
-    const database = openUserDatabase(snapshot, options.migrationsFolder ?? MIGRATIONS);
+    const database = openUserDatabase(snapshot);
     try {
       if (!integrityOk(database.client)) {
         throw new VerificationError("A user's database fails its integrity check");

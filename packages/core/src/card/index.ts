@@ -1,12 +1,6 @@
 export { type CharacterNote, DEFAULT_CHARACTER_NOTE } from "./character-note.ts";
 export { exportFileName } from "./export.ts";
-export {
-  foldLegacyCard,
-  foldLegacyFields,
-  LEGACY_BLOCKS,
-  type LegacyBlock,
-  type LegacyFields,
-} from "./fold.ts";
+export type { LegacyBlock } from "./fold.ts";
 export {
   type CardImportError,
   FOLDED_SENTENCE,
@@ -26,11 +20,10 @@ export {
   PORTRAIT_MIME_TYPES,
   PORTRAIT_RENDITIONS,
   PORTRAIT_SIZE,
-  type PortraitFormat,
   textLength,
 } from "./limits.ts";
 export { applySheetPatch } from "./patch.ts";
-export { cardPitch, PITCH_LENGTH } from "./pitch.ts";
+export { cardPitch } from "./pitch.ts";
 export {
   blankCard,
   CARD_FIELD_LABELS,
@@ -43,16 +36,13 @@ export {
   type EditableFields,
   editableFieldsSchema,
   isCardTooLarge,
-  type LegacyStoredCharacterCard,
   type Lorebook,
   type LorebookEntry,
-  legacyStoredCharacterCardSchema,
   lorebookSchema,
   type SheetFields,
   type StoredCharacter,
   type StoredCharacterCard,
   sheetFieldsSchema,
-  storedCharacterCardSchema,
   storedCharacterSchema,
 } from "./schema.ts";
 export {
@@ -62,7 +52,6 @@ export {
   replaceRange,
   type SectionMargins,
   sectionProse,
-  type TextRange,
   withStoredLines,
 } from "./sections.ts";
-export { addTags, hasTag, sameTag, splitList, tagKey, uniqueTags } from "./tags.ts";
+export { addTags, hasTag, sameTag, tagKey, uniqueTags } from "./tags.ts";

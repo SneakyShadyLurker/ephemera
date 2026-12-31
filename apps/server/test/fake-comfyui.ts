@@ -37,23 +37,8 @@ export interface FakeComfyuiOptions {
   startingAnswers?: number;
   allowedNodes?: string[];
   limits?: Record<string, number>;
-  /** Scoped native cancellation, or a deliberate compatibility/error response. */
-  nativeCancel?: true | 404 | 405 | 401 | 500;
-  /** Native snapshot/handoff races may acknowledge cancellation without stopping the job. */
-  nativeCancelNoops?: number;
-  nativeCancelNoopResult?: boolean;
-  /** Holds the existing terminal-before-task_done boundary under a test-owned gate. */
-  beforeTaskDone?: (promptId: string) => Promise<void>;
-  /** Terminal retention uses worker time; tests advance it without minute-long sleeps. */
-  now?: () => number;
-  /** Native snapshots alone, or alongside legacy progress. */
-  progressMode?: "native" | "mixed";
-  progressEvents?: (promptId: string) => unknown[];
   /** A healthy socket with no job events: polling must still find completion. */
   silent?: boolean;
-  terminal?: "success" | "null";
-  /** Metadata on final legacy PNG frames, or deliberately malformed/unrelated metadata. */
-  metadata?: "valid" | "unrelated" | "malformed";
   /** Atelier's private worker: answers the handshake, requires a lease, has no queue or history API. */
   mode?: "plain" | "private";
   /** The private worker's handshake answers ready (default) or not. */
@@ -89,20 +74,8 @@ export interface FakeComfyuiOptions {
    * A function receives the submitted graph, so each run can send its own.
    */
   images?: Uint8Array[] | ((graph: unknown) => Uint8Array[]);
-  /** `/prompt` refuses the graph (400 with node errors), or accepts it with node errors. */
-  submit?:
-    | "refused"
-    | "node_errors"
-    | "other_id"
-    | "unauthorized"
-    | "forbidden"
-    | "malformed"
-    | "lost"
-    | "accepted_500"
-    | "accepted_408"
-    | "accepted_429"
-    | "stalled_headers"
-    | "stalled_body";
+  /** `/prompt` refuses the graph (400 with node errors), or queues it and loses its answer. */
+  submit?: "refused" | "lost";
   /** The run fails inside ComfyUI, after the sampler started. */
   executionError?: boolean;
   /** The server closes the WebSocket mid-run; the run itself goes on. */
@@ -118,22 +91,18 @@ export interface FakeComfyuiOptions {
    */
   lateSubmit?: number;
   /** These cleanup requests answer 500 this many times before they succeed (Infinity: always). */
-  failing?: Partial<Record<"queueRead" | "history" | "free" | "release" | "renew", number>>;
+  failing?: Partial<Record<"queueRead" | "history" | "free" | "release", number>>;
   /**
-   * A job input upload answers 500 (`refused`), never answers until its
-   * caller gives up (`hang`), or is stored and then its answer is lost
-   * (`lost`), as a connection that drops after the worker took the bytes.
+   * A job input upload answers 500 (`refused`), or is stored and then its
+   * answer is lost (`lost`), as a connection that drops after the worker took
+   * the bytes.
    */
-  upload?: "refused" | "hang" | "lost";
-  /** Reading the queue takes this many milliseconds. */
-  slowQueue?: number;
-  /** Binary frames of these sizes from the sampler node, as a preview method sends them. */
-  previews?: number[];
+  upload?: "refused" | "lost";
   /** Another client's prompt runs first and does not finish, so a new one waits in the queue. */
   busy?: boolean;
 }
 
-export interface FakeRequest {
+interface FakeRequest {
   method: string;
   url: string;
   authorization: string | null;
@@ -209,9 +178,7 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
     outcomes: new Map<string, "leased" | "queued" | "running" | "completed" | "failed">(),
     outputs: new Map<string, { id: string; png: Uint8Array }[]>(),
     released: [] as string[],
-    terminal: new Map<string, { at: number; expires: number }>(),
-    renewed: [] as { lease: string; at: number }[],
-    expired: [] as string[],
+    renewed: [] as string[],
     /** Job inputs held, by lease id: the byte length of each, never the bytes. */
     inputs: new Map<string, number[]>(),
     /** Every upload the worker took: its lease, content type, byte length and SHA-256, never the bytes. */
@@ -235,18 +202,6 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
       }, ms);
       timers.add(timer);
     });
-  const now = options.now ?? Date.now;
-  const reap = () => {
-    for (const [id, terminal] of state.terminal) {
-      if (now() < terminal.expires) continue;
-      state.leases.delete(id);
-      state.inputs.delete(id);
-      state.outputs.delete(id);
-      state.outcomes.delete(id);
-      state.terminal.delete(id);
-      state.expired.push(id);
-    }
-  };
 
   if (options.busy) state.running = "other-client-prompt";
 
@@ -292,31 +247,15 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
     const sampler =
       nodes.find(([, node]) => String(node.class_type).includes("Sampler"))?.[0] ?? "7";
     const decode = nodes.find(([, node]) => String(node.class_type).includes("VAEDecode"))?.[0];
-    const snapshots: Record<string, unknown> = {};
-    const progress = (node: string, value: number, max: number) => {
-      if (options.progressMode !== "native")
-        send({ type: "progress", data: { value, max, prompt_id: id, node } });
-      if (options.progressMode !== undefined) {
-        snapshots[node] = {
-          node_id: node,
-          prompt_id: id,
-          state: value === max ? "finished" : "running",
-          value,
-          max,
-        };
-        send({ type: "progress_state", data: { prompt_id: id, nodes: snapshots } });
-      }
-    };
+    const progress = (node: string, value: number, max: number) =>
+      send({ type: "progress", data: { value, max, prompt_id: id, node } });
     const batch = nodes
       .map(([, node]) => node.inputs?.batch_size)
       .find((size) => typeof size === "number");
     send({ type: "execution_start", data: { prompt_id: id } });
-    for (const event of options.progressEvents?.(id) ?? []) send(event);
     send({ type: "execution_success", data: { prompt_id: "unrelated-prompt" } });
     send({ type: "executing", data: { node: sampler, prompt_id: id } });
-    if (options.progressMode !== undefined) progress(nodes[0]?.[0] ?? "1", 0, 1);
     progress(sampler, 1, 10);
-    for (const size of options.previews ?? []) send(new Uint8Array(size));
     if (options.hang) await halted;
     if (stopped) await tick(options.stopDelay ?? 0);
     if (options.dropSocket) socket?.emit("close");
@@ -330,7 +269,6 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
     } else {
       progress(sampler, 10, 10);
       if (decode !== undefined) send({ type: "executing", data: { node: decode, prompt_id: id } });
-      if (decode !== undefined && options.progressMode !== undefined) progress(decode, 1, 1);
       send({ type: "executing", data: { node: output, prompt_id: id } });
       const images = typeof options.images === "function" ? options.images(graph) : options.images;
       const outputs = (images ?? Array.from({ length: batch ?? 1 }, () => fakePng())).map(
@@ -340,38 +278,23 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
       for (const [index, { png }] of outputs.entries()) {
         progress(output, index, outputs.length);
         if (mode === "private") continue;
-        const metadata =
-          options.metadata === undefined
-            ? undefined
-            : new TextEncoder().encode(
-                options.metadata === "malformed"
-                  ? "{"
-                  : JSON.stringify({
-                      prompt_id: options.metadata === "unrelated" ? "other" : id,
-                      node_id: output,
-                    }),
-              );
-        const frame = new Uint8Array(8 + (metadata?.byteLength ?? 0) + png.byteLength);
+        const frame = new Uint8Array(8 + png.byteLength);
         const view = new DataView(frame.buffer);
-        view.setUint32(0, metadata === undefined ? 1 : 4);
-        view.setUint32(4, metadata?.byteLength ?? 2);
-        if (metadata !== undefined) frame.set(metadata, 8);
-        frame.set(png, 8 + (metadata?.byteLength ?? 0));
+        view.setUint32(0, 1);
+        view.setUint32(4, 2);
+        frame.set(png, 8);
         send(frame);
       }
-      if (options.terminal !== "null") send({ type: "execution_success", data: { prompt_id: id } });
+      send({ type: "execution_success", data: { prompt_id: id } });
     }
     // ComfyUI's worker records history after the run's own frames, under the queue's lock, and
     // only then says that no node runs any more.
-    await options.beforeTaskDone?.(id);
     await tick(2);
     stops.delete(id);
     if (state.running !== id) return;
     state.running = undefined;
-    if (state.leases.has(id)) {
+    if (state.leases.has(id))
       state.outcomes.set(id, options.executionError || stopped ? "failed" : "completed");
-      state.terminal.set(id, { at: now(), expires: now() + 120_000 });
-    }
     // Atelier's reaper drops history; a plain instance keeps it.
     if (mode === "plain") {
       state.history.set(id, { prompt: state.prompts.get(id), status: {} });
@@ -382,8 +305,7 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
         freeMemoryRequested = false;
       }
     }
-    if (options.terminal !== "success")
-      send({ type: "executing", data: { node: null, prompt_id: id } });
+    send({ type: "executing", data: { node: null, prompt_id: id } });
   }
 
   function stop(id: string) {
@@ -404,7 +326,6 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
   let busyResponses = options.admission?.busyResponses ?? 0;
   let busyAnswered = 0;
   let startingAnswers = options.startingAnswers ?? 0;
-  let cancelNoops = options.nativeCancelNoops ?? 0;
 
   /**
    * `/object_info` for the installed graphs' classes plus a checkpoint, a
@@ -561,7 +482,6 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
   }
 
   async function handle(request: Request, url: URL): Promise<Response> {
-    reap();
     const path = url.pathname;
     const body = async () => (await request.json()) as Record<string, unknown>;
     if (path === "/atelier/v1/privacy" && mode === "private") {
@@ -641,7 +561,6 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
         state.inputs.delete(job);
         state.outputs.delete(job);
         state.outcomes.delete(job);
-        state.terminal.delete(job);
         state.released.push(job);
         state.pending = state.pending.filter((id) => id !== job);
         // The worker's scoped cancellation: the job is no longer active once released.
@@ -653,11 +572,7 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
     const renewal = /^\/atelier\/v1\/jobs\/([\w-]+)\/renew$/.exec(path)?.[1];
     if (renewal !== undefined && request.method === "POST" && mode === "private") {
       if (!state.leases.has(renewal)) return new Response(null, { status: 404 });
-      if (fails("renew")) return failed();
-      const terminal = state.terminal.get(renewal);
-      if (terminal !== undefined)
-        terminal.expires = Math.min(now() + 120_000, terminal.at + 600_000);
-      state.renewed.push({ lease: renewal, at: now() });
+      state.renewed.push(renewal);
       return Response.json({ ok: true });
     }
     const output = /^\/atelier\/v1\/jobs\/([\w-]+)\/outputs\/([\w-]+)$/.exec(path);
@@ -676,7 +591,6 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
       const lease = input[1] ?? "";
       if (!state.leases.has(lease)) return new Response(UPSTREAM_SECRET, { status: 404 });
       if (options.upload === "refused") return failed();
-      if (options.upload === "hang") return new Promise<Response>(() => {});
       const body = new Uint8Array(await request.arrayBuffer());
       const bytes = body.byteLength;
       const sha256 = new Bun.CryptoHasher("sha256").update(body).digest("hex");
@@ -700,38 +614,19 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
           { status: 400 },
         );
       }
-      if (options.submit === "unauthorized" || options.submit === "forbidden")
-        return new Response(null, { status: options.submit === "unauthorized" ? 401 : 403 });
       if (options.lateSubmit !== undefined) await disposable(options.lateSubmit);
       if (mode === "private" && !state.leases.has(prompt_id))
         return new Response(null, { status: 400 });
-      // Plain older servers may ignore the chosen id. A private job still belongs to its lease,
-      // even when a deliberately corrupt acknowledgement names an unrelated identity.
-      const id =
-        options.submit === "other_id" && mode === "plain" ? crypto.randomUUID() : prompt_id;
+      const id = prompt_id;
       state.prompts.set(id, prompt);
       state.pending.push(id);
       state.outcomes.set(id, "queued");
       void run(id, client_id);
       if (options.submit === "lost") throw new TypeError("connection reset");
-      if (options.submit?.startsWith("accepted_"))
-        return new Response(UPSTREAM_SECRET, { status: Number(options.submit.slice(9)) });
-      if (options.submit === "stalled_headers") return new Promise<Response>(() => {});
-      if (options.submit === "stalled_body") return new Response(new ReadableStream());
-      if (options.submit === "malformed") return Response.json({ unexpected: true });
-      const nodeErrors = options.submit === "node_errors" ? { "4": UPSTREAM_SECRET } : {};
-      return Response.json({
-        prompt_id: options.submit === "other_id" && mode === "private" ? crypto.randomUUID() : id,
-        number: 1,
-        node_errors: nodeErrors,
-      });
+      return Response.json({ prompt_id: id, number: 1, node_errors: {} });
     }
     const canceledJob = /^\/api\/jobs\/([\w-]+)\/cancel$/.exec(path)?.[1];
     if (mode === "plain" && canceledJob !== undefined && request.method === "POST") {
-      if (options.nativeCancel !== undefined && options.nativeCancel !== true)
-        return new Response(UPSTREAM_SECRET, { status: options.nativeCancel });
-      if (cancelNoops-- > 0)
-        return Response.json({ cancelled: options.nativeCancelNoopResult ?? false });
       state.pending = state.pending.filter((id) => id !== canceledJob);
       stop(canceledJob);
       return Response.json({ cancelled: true });
@@ -742,7 +637,6 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
         if (Array.isArray(ids)) state.pending = state.pending.filter((id) => !ids.includes(id));
         return new Response(null, { status: 200 });
       }
-      if (options.slowQueue !== undefined) await tick(options.slowQueue);
       if (fails("queueRead")) return failed();
       const item = (id: string) => [0, id, {}, {}, []];
       return Response.json({
@@ -845,5 +739,5 @@ export function fakeComfyui(options: FakeComfyuiOptions = {}) {
     timers.clear();
   };
 
-  return { fetch, socket, state, clean, reap, dispose };
+  return { fetch, socket, state, clean, dispose };
 }

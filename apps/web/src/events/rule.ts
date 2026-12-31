@@ -12,7 +12,7 @@ const oneDecimal = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
 const NEAR_BELOW = 10;
 
 /** Replies between two firings on average: one in 1/chance, then the quiet ones; null at 0%. */
-export function averageReplies(chance: number, cooldown: number): number | null {
+function averageReplies(chance: number, cooldown: number): number | null {
   if (chance <= 0) return null;
   return 1 / (chance / 100) + cooldown;
 }

@@ -1,6 +1,12 @@
 export { answerRoom, repairObject, unnamedAnswer, unnamedCast } from "./answer.ts";
 export { memoryCanon } from "./canon.ts";
-export * from "./cast.ts";
+export {
+  fillCastEntries,
+  fitMemoryCast,
+  memoryCastEntries,
+  readMemoryCastLine,
+  settledCastEdits,
+} from "./cast.ts";
 export { foldToFit } from "./fold.ts";
 export { MEMORY_LIMITS } from "./limits.ts";
 export {
@@ -22,8 +28,6 @@ export {
   forgetEpisodeRequestSchema,
   forgetEpisodeResponseSchema,
   MEMORY_ON_BY_DEFAULT,
-  MEMORY_REFUSALS,
-  type MemoryAnswer,
   type MemoryNotebook,
   type MemoryOutput,
   type MemoryRefusal,
@@ -38,7 +42,6 @@ export {
   memoryStatePatchRequestSchema,
   memoryStatePatchSchema,
   memoryStateSchema,
-  OPENING_REFUSALS,
   type OpeningRefusal,
   type OpeningRequest,
   type OpeningResponse,
@@ -58,11 +61,9 @@ export {
 } from "./memory.ts";
 export { addressUser, fillUserPlaceholder, namesUser } from "./placeholder.ts";
 export {
-  CONTINUED_SCENE,
   chapterCorrection,
   chapterInstructions,
   chapterMessage,
-  NEW_SCENE,
   notebookHasContent,
   openingInstructions,
   openingMessage,

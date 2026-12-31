@@ -25,7 +25,7 @@ const firedSchema = z
     message: "Folded replies require a folded firing reply.",
     path: ["foldedReplies"],
   });
-export type FiredEvent = z.infer<typeof firedSchema>;
+type FiredEvent = z.infer<typeof firedSchema>;
 
 /** The records one chat carries from reply to reply: one per event at most. */
 export const eventsStateSchema = z.strictObject({
@@ -40,7 +40,7 @@ export const eventsStateSchema = z.strictObject({
 export type EventsState = z.infer<typeof eventsStateSchema>;
 
 /** What a roll reads of an event. */
-export type RolledEvent = Pick<EventFields, "chance" | "cooldown" | "enabled" | "scope"> & {
+type RolledEvent = Pick<EventFields, "chance" | "cooldown" | "enabled" | "scope"> & {
   id: string;
 };
 
@@ -57,7 +57,7 @@ type EventStanding = { kind: "free" } | { kind: "cooldown"; left: number };
  * replies follow the one it fired on. A negative start names a folded
  * reply: its `foldedReplies` and every live reply follow it.
  */
-export function eventStanding(
+function eventStanding(
   start: number,
   cooldown: number,
   roles: readonly ChatRole[],

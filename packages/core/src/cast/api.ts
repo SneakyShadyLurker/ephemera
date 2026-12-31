@@ -3,7 +3,7 @@ import { COMMON_REFUSALS, chatTurnSchema, modelIdSchema, refusalBodySchema } fro
 import { reasoningEffortSchema } from "../preset/reasoning.ts";
 import { callAccountingSchema, callUsageSchema } from "../usage.ts";
 
-export { type CallUsage, callUsageSchema } from "../usage.ts";
+export type { CallUsage } from "../usage.ts";
 
 import { CARD_LIMITS } from "../card/limits.ts";
 import { CAST_LIMITS as L } from "./limits.ts";
@@ -82,7 +82,6 @@ export type CastSheet = z.infer<typeof castSheetSchema>;
 
 /** The fields written when saving or replacing a character's cast sheet. */
 export const castSheetWriteSchema = castSheetSchema.pick({ fingerprint: true, entries: true });
-export type CastSheetWrite = z.infer<typeof castSheetWriteSchema>;
 
 export const castSheetResponseSchema = z.strictObject({
   accounting: callAccountingSchema.exactOptional(),

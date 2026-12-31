@@ -78,9 +78,6 @@ export const invalid = (result: { success: boolean }, c: Context) => {
   if (!result.success) return invalidRequest(c);
 };
 
-/** One uploaded file, parsed by Hono's form validator after the size limit. */
-export const fileForm = zValidator("form", z.object({ file: z.instanceof(File) }), invalid);
-
 const portraitOriginField = z.string().transform(parseJson).pipe(portraitOriginSchema);
 /** A portrait, with what painted it as the art stream said, when Ephemera did. */
 const portraitForm = zValidator(

@@ -86,11 +86,7 @@ export const KEEPER_OPENING =
  * only where those turns show it again, and there it records it again anyway,
  * which stands beside the shown activity of the same change.
  */
-export const KEEPER_HIDDEN_BESIDE_SHOWN: readonly CastStateField[] = [
-  "position",
-  "activity",
-  "mood",
-];
+const KEEPER_HIDDEN_BESIDE_SHOWN: readonly CastStateField[] = ["position", "activity", "mood"];
 const KEEPER_INSTRUCTIONS = `${KEEPER_OPENING} The model that tells the story reads the register with every reply in place of describing people again, so the register keeps every detail of every person consistent for the rest of the story.
 
 The register holds one entry per NPC, male and female, and never the player, whose name the message gives. An entry has a role, "principal" or "minor"; a gender, "female", "male" or "other"; an anchor, written once and fixed after; and a state that follows the scene. An entry's key is the NPC's full name as the story writes it.

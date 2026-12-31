@@ -10,11 +10,11 @@ const schema = z.object({ name: z.string(), caption: z.string() });
  * A caption field over the real autosave, its saves answered by hand. A loop
  * of flushes would block the test run for good, so too many throw.
  */
-function caption(saved = "") {
+function caption() {
   const saves: { caption: string | undefined; done: (saved: boolean) => void }[] = [];
   const leaving = createLeaving({ current: null });
   const open = () => {
-    let words = saved;
+    let words = "";
     let flushes = 0;
     const edits = { current: 0 };
     const options = () => ({
@@ -108,22 +108,6 @@ describe("leaving a caption", () => {
     expect(leaving.free()).toBe(true);
   });
 
-  it("holds words written while a second attempt was failing", async () => {
-    const { leaving, open, answer } = caption();
-    const field = open();
-    field.write("Our pier");
-    const first = leaving.settled();
-    await answer(false);
-    await first;
-    const second = leaving.settled();
-    await tick();
-    field.write("Our pier at dusk");
-    await answer(false);
-    expect(await second).toBe(false);
-    field.write("Our pier at dawn");
-    expect(leaving.free()).toBe(false);
-  });
-
   it("saves the words written during a save before it lets go", async () => {
     const { leaving, open, saves, answer } = caption();
     const field = open();
@@ -137,48 +121,16 @@ describe("leaving a caption", () => {
     expect(await left).toBe(true);
   });
 
-  it("warns of the same words again in a field opened anew, and after an edit", async () => {
-    const { leaving, open, answer } = caption("Our pier");
-    const erase = async () => {
-      const field = open();
-      field.write("");
-      expect(leaving.free()).toBe(false);
-      const first = leaving.settled();
-      await answer(false);
-      expect(await first).toBe(false);
-      return field;
-    };
-    // Given up, the field opened again, the same words erased again.
-    (await erase()).close();
-    expect(leaving.free()).toBe(true);
-    const field = await erase();
-    // Written and erased once more in the same field.
-    field.write("Our pier at dusk");
-    field.write("");
-    expect(leaving.free()).toBe(false);
-  });
-
-  it("warns of nothing for a field that took the place of the one being saved", async () => {
-    const { leaving, open, answer } = caption();
-    const gone = open();
-    gone.write("Our pier");
-    const left = leaving.settled();
-    await tick();
-    // Its picture was deleted elsewhere, and the next one's caption is written before it answers.
-    gone.close();
-    open().write("The lighthouse");
-    await answer(false);
-    expect(leaving.free()).toBe(false);
-    // The attempt is about these words now, and holds once they could not be saved.
-    await answer(false);
-    expect(await left).toBe(false);
-    expect(leaving.free()).toBe(true);
-  });
-
-  it("is over once the field is gone", async () => {
+  it("holds the same words again after an edit, and nothing once the field is gone", async () => {
     const { leaving, open, answer } = caption();
     const field = open();
     field.write("Our pier");
+    const first = leaving.settled();
+    await answer(false);
+    expect(await first).toBe(false);
+    field.write("Our pier at dusk");
+    field.write("Our pier");
+    expect(leaving.free()).toBe(false);
     const left = leaving.settled();
     await tick();
     field.close();

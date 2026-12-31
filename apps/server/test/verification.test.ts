@@ -1,155 +1,107 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readdirSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { blankCard, type CharacterCard } from "@ephemera/core";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { blankCard } from "@ephemera/core";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { usernameSchema } from "../src/identity.ts";
 import { createLogger } from "../src/log.ts";
 import {
-  createInstanceRegistry,
-  ENCRYPTED_FILE,
+  decryptSnapshot,
   EncryptedFileError,
-  type InstanceRegistry,
-  PORTRAITS_DIR,
-  verifyInstances,
-} from "../src/persistence/index.ts";
+  encryptSnapshot,
+  userPaths,
+  writeEncryptedFile,
+} from "../src/persistence/encrypted-file.ts";
+import { createInstanceRegistry } from "../src/persistence/instances.ts";
+import { openUserDatabase } from "../src/persistence/user-database.ts";
+import { verifyInstances } from "../src/persistence/verification.ts";
 import { samplePortrait } from "./helpers.ts";
 
+/* What the server checks, and upgrades, before it listens. */
+
 const key = randomBytes(32);
-const user = (name: string) => usernameSchema.parse(name);
+const NAMES = ["alice", "bob"];
 
-const card = (name: string): CharacterCard => ({ ...blankCard(name), tags: ["fantasy"] });
+let dataDir: string;
+let lines: string[];
+const log = createLogger((line) => lines.push(line));
+const verify = (options: Partial<Parameters<typeof verifyInstances>[0]> = {}) =>
+  verifyInstances({ dataDir, key, log, ...options });
+const fileOf = (username: string) => userPaths(dataDir, username).dbFile;
 
-/**
- * Every file under a directory with its bytes, as base64 (deep equality on a
- * string is one comparison, on a Buffer one per byte), and modification time.
- */
-async function files(dir: string): Promise<Record<string, { bytes: string; mtimeMs: number }>> {
-  const found: Record<string, { bytes: string; mtimeMs: number }> = {};
-  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const path = join(entry.parentPath, entry.name);
-    found[path] = {
-      bytes: (await readFile(path)).toString("base64"),
-      mtimeMs: statSync(path).mtimeMs,
-    };
+/** Two users, each with a character and its portrait on disk. */
+beforeEach(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), "ephemera-verification-"));
+  lines = [];
+  const registry = createInstanceRegistry({ dataDir, key, log });
+  for (const name of NAMES) {
+    const { characters } = registry.instance(usernameSchema.parse(name)).stores;
+    characters.create(blankCard(`Card of ${name}`), await samplePortrait());
   }
-  return found;
-}
+  await registry.close();
+});
+afterEach(() => rm(dataDir, { recursive: true, force: true }));
 
-describe("startup verification", () => {
-  let root: string;
-  let lines: string[];
-  const open: InstanceRegistry[] = [];
-  const log = () => createLogger((line) => lines.push(line));
+const bytes = async () => Promise.all(NAMES.map(async (name) => await readFile(fileOf(name))));
 
-  const registry = (dataDir: string) => {
-    const created = createInstanceRegistry({ dataDir, key, log: log() });
-    open.push(created);
-    return created;
-  };
+it("counts readable users and writes nothing, warning of a missing portrait and foreign files by event only", async () => {
+  const before = await bytes();
+  const write = vi.fn();
+  expect(await verify({ write })).toBe(2);
+  expect(lines).toEqual([]);
 
-  const dataDirectory = async () => {
-    const dataDir = join(root, randomUUID());
-    await mkdir(dataDir, { mode: 0o700 });
-    return dataDir;
-  };
+  const { portraitsDir, usersDir } = userPaths(dataDir, "bob");
+  await rm(join(portraitsDir, (await readdir(portraitsDir))[0] ?? ""));
+  await writeFile(join(usersDir, "README"), "not a user");
+  expect(await verify({ write })).toBe(2);
+  expect(lines.map((line) => JSON.parse(line))).toEqual([
+    { time: expect.any(String), level: "warn", event: "startup.foreign_entry" },
+    { time: expect.any(String), level: "warn", event: "startup.portrait_missing", count: 1 },
+  ]);
+  expect(write).not.toHaveBeenCalled();
+  expect(await bytes()).toEqual(before);
+});
 
-  beforeAll(async () => {
-    root = await mkdtemp(join(tmpdir(), "ephemera-verification-"));
-  });
-  beforeEach(() => {
-    lines = [];
-  });
-  afterEach(async () => {
-    for (const created of open.splice(0)) await created.close().catch(() => {});
-    // Verification logs events and counts only: no path, no name.
-    for (const line of lines) {
-      expect(["count", "event", "level", "time"]).toEqual(
-        expect.arrayContaining(Object.keys(JSON.parse(line))),
-      );
-    }
-  });
-  afterAll(async () => {
-    await rm(root, { recursive: true, force: true });
-  });
+it("stops the start under a wrong key or at an altered file, writing nothing", async () => {
+  const write = vi.fn();
+  await expect(verify({ write, key: randomBytes(32) })).rejects.toThrow(EncryptedFileError);
+  const altered = await readFile(fileOf("bob"));
+  altered[altered.length - 20] = (altered[altered.length - 20] ?? 0) ^ 0xff;
+  await writeFile(fileOf("bob"), altered);
+  await expect(verify({ write })).rejects.toThrow(EncryptedFileError);
+  expect(write).not.toHaveBeenCalled();
+});
 
-  /** Two users with flushed files and one entry that is not a user's folder. */
-  const userSet = async () => {
-    const dataDir = await dataDirectory();
-    const instances = registry(dataDir);
-    for (const name of ["alice", "bob"]) {
-      instances.instance(user(name)).stores.characters.create(card(`Card of ${name}`));
-    }
-    await instances.close();
-    await writeFile(join(dataDir, "users", "README"), "not a user");
-    return dataDir;
-  };
-
-  it("verifies a valid set of user files without modifying any", async () => {
-    const dataDir = await userSet();
-    const untouched = await files(dataDir);
-
-    await expect(verifyInstances({ dataDir, key, log: log() })).resolves.toBe(2);
-    expect(await files(dataDir)).toEqual(untouched);
-    expect(lines.map((line) => JSON.parse(line).event)).toEqual(["startup.foreign_entry"]);
-  });
-
-  it("warns once about a missing portrait file and modifies nothing", async () => {
-    const dataDir = await dataDirectory();
-    const instances = registry(dataDir);
-    const portrait = await samplePortrait();
-    for (const name of ["alice", "bob"]) {
-      const { characters } = instances.instance(user(name)).stores;
-      characters.create(card(`First of ${name}`), portrait);
-      characters.create(card(`Second of ${name}`), portrait);
-    }
-    await instances.close();
-    const portraits = join(dataDir, "users", "bob", PORTRAITS_DIR);
-    const [name] = readdirSync(portraits);
-    await rm(join(portraits, name ?? ""));
-    const untouched = await files(dataDir);
-
-    await expect(verifyInstances({ dataDir, key, log: log() })).resolves.toBe(2);
-    expect(await files(dataDir)).toEqual(untouched);
-    expect(lines.map((line) => JSON.parse(line))).toEqual([
-      expect.objectContaining({ event: "startup.portrait_missing", count: 1 }),
-    ]);
-
-    // A name no portrait file has counts as a foreign entry; a temp leftover does not.
-    await writeFile(join(portraits, "notes.txt"), "not a portrait");
-    await writeFile(join(portraits, `${randomUUID()}.enc.${randomUUID()}.tmp`), "leftover");
-    lines = [];
-    await expect(verifyInstances({ dataDir, key, log: log() })).resolves.toBe(2);
-    expect(lines.map((line) => JSON.parse(line).event)).toEqual([
-      "startup.foreign_entry",
-      "startup.portrait_missing",
-    ]);
-  });
-
-  it("stops verification under the wrong key, writing nothing", async () => {
-    const dataDir = await userSet();
-    const untouched = await files(dataDir);
-
-    await expect(
-      verifyInstances({ dataDir, key: randomBytes(32), log: log() }),
-    ).rejects.toBeInstanceOf(EncryptedFileError);
-    expect(await files(dataDir)).toEqual(untouched);
-  });
-
-  it("stops verification at a corrupted file, writing nothing", async () => {
-    const dataDir = await userSet();
-    const file = join(dataDir, "users", "bob", ENCRYPTED_FILE);
-    const bytes = await readFile(file);
-    bytes[bytes.length - 20] = (bytes[bytes.length - 20] ?? 0) ^ 0xff;
-    await writeFile(file, bytes);
-    const untouched = await files(dataDir);
-
-    await expect(verifyInstances({ dataDir, key, log: log() })).rejects.toBeInstanceOf(
-      EncryptedFileError,
+it("writes an upgraded user once, encrypted, and after a failed write only those left", async () => {
+  const marker = `canary-${randomUUID()}`;
+  for (const username of NAMES) {
+    const scope = { key, username };
+    const { client, close } = openUserDatabase(
+      decryptSnapshot(await readFile(fileOf(username)), scope),
     );
-    expect(await files(dataDir)).toEqual(untouched);
-  });
+    client.query("UPDATE characters SET name = ?").run(marker);
+    client.run("PRAGMA user_version = 0");
+    await writeEncryptedFile(fileOf(username), encryptSnapshot(client.serialize(), scope));
+    close();
+  }
+  const paths: string[] = [];
+  const write = async (path: string, sealed: Uint8Array) => {
+    paths.push(path);
+    if (paths.length === 2) throw new Error("disk full");
+    await writeEncryptedFile(path, sealed);
+  };
+  const [aliceBefore, bobBefore] = await bytes();
+  await expect(verify({ write })).rejects.toThrow("disk full");
+  const [alice, bob] = await bytes();
+  // Whichever came second is still as it was.
+  const kept = paths[1] === fileOf("alice") ? [alice, aliceBefore] : [bob, bobBefore];
+  expect(kept[0]).toEqual(kept[1]);
+
+  expect(await verify({ write })).toBe(2);
+  expect(paths).toHaveLength(3);
+  expect(paths[2]).toBe(paths[1]);
+  for (const sealed of await bytes()) expect(sealed.includes(marker)).toBe(false);
+  await verify({ write });
+  expect(paths).toHaveLength(3);
 });

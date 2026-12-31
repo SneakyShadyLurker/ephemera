@@ -109,7 +109,7 @@ const WHEN = `When the input states or clearly implies the in-story day or time,
  * `OPENING_RESTRAINT`), in the present tense, `unlike` what the call
  * otherwise reads or writes in the past tense.
  */
-export const openingRule = ({ end, unlike }: { end: string; unlike: string }): string =>
+const openingRule = ({ end, unlike }: { end: string; unlike: string }): string =>
   `the first message of the next chat, which opens on the next day after ${end} ends: ${LOCATION_OPENING} one short sentence that places the people that day finds together other than ${U}, each by name: exactly where they are and their current state, what they are doing and how they seem, seen from outside. Let the way ${end} ends decide the day plausibly: where people went or stayed, how they parted, what they felt and what they agreed to do carry over, and the day itself is left open for anything to happen. Unlike ${unlike}, write it in the present tense, still in the third person, and say where people are even when canon already says it. Name the time as the next day, such as "The next morning"; give a date or an hour only as the story implies it, never an invented one. ${OPENING_RESTRAINT} At most ${L.opening} characters.`;
 
 /**
@@ -384,13 +384,13 @@ export function transcriptLines(
 }
 
 /** What opens the chat prompt's story block. */
-export const STORY_HEADING = "The story so far";
+const STORY_HEADING = "The story so far";
 
 /**
  * What opens the notebook where it stands among the turns, right after the
  * last one it was written from.
  */
-export const STANDING_HEADING = "Story notes, as of this point in the chat";
+const STANDING_HEADING = "Story notes, as of this point in the chat";
 
 /** What the story block says, under its heading, while the chat's own beginning is still in the history. */
 export const NEW_SCENE =
@@ -400,7 +400,7 @@ export const NEW_SCENE =
  * What the story block says instead, under its heading, while the chat's
  * beginning is in the history and its greeting in play is the memory's opening.
  */
-export const CONTINUED_SCENE =
+const CONTINUED_SCENE =
   "This chat opens on the day after the last scene ended. Its opening message is that day as the last scene's ending left it, written from what is remembered here, and the story goes on from it. Everyone keeps what they remember and where they stand with each other.";
 
 /** The notebook's sections as the narrator reads them, the situation under `heading`; blank ones left out. */

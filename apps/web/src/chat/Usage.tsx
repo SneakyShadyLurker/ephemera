@@ -37,7 +37,7 @@ const missing = (
 );
 const count = (value: number | undefined) => (value === undefined ? missing : formatCount(value));
 
-export function usageSummary(calls: readonly LedgerCall[], running: number): string {
+function usageSummary(calls: readonly LedgerCall[], running: number): string {
   const sums = sumUsage(calls);
   const total = calls.length + running;
   const clauses = [countOf(total, "call")];
@@ -62,7 +62,7 @@ const callStatus = ({ record, unknown }: LedgerCall): string => {
 };
 
 /** Fixed columns stay readable on narrow screens. Expand the per-attempt figures below them. */
-export function Attempts({ calls }: { calls: LedgerCall[] }) {
+function Attempts({ calls }: { calls: LedgerCall[] }) {
   if (calls.length === 0) return null;
   return (
     <details className="disclosure min-w-0">
@@ -164,7 +164,7 @@ export function UsageSection({
   );
 }
 
-export function UsageDisclosure({
+function UsageDisclosure({
   label,
   calls,
   running,

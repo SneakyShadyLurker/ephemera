@@ -84,28 +84,25 @@ const block = changeBlock;
  * carries `keptBase`, the second `requestBase`, so a spec accepts one and
  * rejects the other), a third on the first entry when the card has one, a
  * fourth whose find is not in the card, then the summary. Every reason holds
- * `<requestBase>-why`; `hostile` prose goes into change 1's replacement.
+ * `<requestBase>-why`.
  */
 export function reworkAnswer({
   requestBase,
   keptBase,
   lore,
-  hostile,
 }: {
   requestBase: string;
   keptBase: string;
   /** Whether the card sent has a first lorebook entry. */
   lore: boolean;
-  hostile?: string | undefined;
 }): string {
   const why = `${requestBase}-why`;
-  const one = `Replaced one ${keptBase}-acc.`;
   return [
     block(
       "description",
       `Her age now matches the request. ${why}`,
       ANCHOR_ONE,
-      hostile === undefined ? one : `${one}\n\n${hostile}`,
+      `Replaced one ${keptBase}-acc.`,
     ),
     block(
       "description",

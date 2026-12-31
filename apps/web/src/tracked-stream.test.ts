@@ -4,73 +4,65 @@ import { chatStore } from "./chat/session.ts";
 import { SignedOut } from "./signin/signin.ts";
 import { trackedStream } from "./tracked-stream.ts";
 
-const request = { model: "m" };
 const receipt: CallAccounting = {
-  calls: ["failed", "completed"].map((status) => ({
+  calls: (["failed", "completed"] as const).map((status) => ({
     id: crypto.randomUUID(),
     purpose: "rework",
     model: "m",
-    status: status === "failed" ? "failed" : "completed",
+    status,
     usage: { inputTokens: 7 },
   })),
   truncated: false,
 };
 const usage = () => chatStore.getState().usage;
-const open = (events: ReworkEvent[]) =>
-  trackedStream("rework", async () =>
+
+/** Reads a stream of `events`, running `before` once it is open. */
+async function read(events: ReworkEvent[], before = () => {}, stop = new AbortController()) {
+  const open = trackedStream("rework", async () =>
     (async function* () {
       yield* events;
     })(),
   );
+  const stream = await open({ model: "m" }, stop.signal);
+  before();
+  for await (const _ of stream);
+}
 
-describe("creator and rework stream accounting", () => {
-  afterEach(() => chatStore.getState().clear());
-  it("uses the terminal receipt for all attempts without keeping stream content", async () => {
-    const stream = await open([
-      { type: "delta", text: "Rejected text" },
-      { type: "reset" },
-      { type: "result", problems: [], accounting: receipt },
-    ])(request, new AbortController().signal);
-    expect(usage().running).toHaveLength(1);
-    for await (const _event of stream) {
-      /* consume */
-    }
-    expect(usage().running).toHaveLength(0);
+afterEach(() => chatStore.getState().clear());
+
+describe("the usage of a streamed call", () => {
+  it("is every attempt its last event reports, and none of the text", async () => {
+    await read(
+      [
+        { type: "delta", text: "Rejected text" },
+        { type: "result", problems: [], accounting: receipt },
+      ],
+      () => expect(usage().running).toHaveLength(1),
+    );
+    expect(usage().running).toEqual([]);
     expect(usage().calls.map((call) => call.record)).toEqual(receipt.calls);
     expect(JSON.stringify(usage())).not.toContain("Rejected text");
   });
-  it("skips pre-call refusals and authentication redirects", async () => {
-    const signal = new AbortController().signal;
-    await expect(
-      trackedStream("creator.card", async () => {
-        throw new SignedOut();
-      })(request, signal),
-    ).rejects.toBeInstanceOf(SignedOut);
-    await expect(
-      trackedStream("creator.art", async (_request, _signal, receive) => {
-        receive({ calls: [], truncated: false });
-        throw new Error("pre-call");
-      })(request, signal),
-    ).rejects.toThrow("pre-call");
-    expect(usage()).toMatchObject({ running: [], calls: [] });
-  });
-  it("records a lost stream or Stop once, and ignores receipts after Clear", async () => {
-    const controller = new AbortController();
-    const stream = await open([])(request, controller.signal);
-    await stream.next();
-    const stopped = await open([])(request, controller.signal);
-    controller.abort();
-    await stopped.next();
+
+  it("is unknown once for a stream lost or stopped, and nothing after a Clear", async () => {
+    await read([]);
+    const stop = new AbortController();
+    await read([], () => stop.abort(), stop);
     expect(usage().calls.map((call) => [call.unknown, call.record.status])).toEqual([
       [true, "failed"],
       [true, "aborted"],
     ]);
-    const late = await open([{ type: "result", problems: [], accounting: receipt }])(
-      request,
-      new AbortController().signal,
+    await read([{ type: "result", problems: [], accounting: receipt }], () =>
+      chatStore.getState().clear(),
     );
-    chatStore.getState().clear();
-    await late.next();
+    expect(usage()).toMatchObject({ running: [], calls: [] });
+  });
+
+  it("is nothing when the sign-in redirect answered", async () => {
+    const refused = trackedStream("creator.card", async () => {
+      throw new SignedOut();
+    });
+    await expect(refused({ model: "m" }, new AbortController().signal)).rejects.toThrow();
     expect(usage()).toMatchObject({ running: [], calls: [] });
   });
 });

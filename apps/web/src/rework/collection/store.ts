@@ -23,7 +23,6 @@ import {
   type ReworkStore,
   type StreamRework,
 } from "../store.ts";
-import { clearWordDiffs } from "../tracked.ts";
 
 /*
  * AI Rework for the whole collection (the collection rework): one request,
@@ -38,10 +37,10 @@ import { clearWordDiffs } from "../tracked.ts";
  */
 
 /** At most this many cards are read at once, the fetch and the stream together. */
-export const COLLECTION_PARALLEL = 3;
+const COLLECTION_PARALLEL = 3;
 
 /** One dock phase at a time: the composer, the run, the review, a write pass, its result. */
-export type CollectionPhase = "composing" | "running" | "review" | "saving" | "applied";
+type CollectionPhase = "composing" | "running" | "review" | "saving" | "applied";
 
 /** With a gallery filter active: every character, or the ones the gallery shows. */
 export type CollectionScope = "all" | "shown";
@@ -57,7 +56,7 @@ export type CardState = "waiting" | "reading" | "changed" | "unchanged" | "faile
  * redirect before any answer, waiting for the renewal; it keeps its slot but
  * is not in flight.
  */
-export type CardStep = "waiting" | "fetching" | "streaming" | "held" | "ended";
+type CardStep = "waiting" | "fetching" | "streaming" | "held" | "ended";
 
 /**
  * Why a card's answer is incomplete or failed: the stream's codes
@@ -80,7 +79,7 @@ const TERMINAL: ReadonlySet<CardFailure> = new Set<CardFailure>([
 ]);
 
 /** A failure a rerun cannot change: the card is never sent again. */
-export const isTerminal = (failure: CardFailure | null): boolean =>
+const isTerminal = (failure: CardFailure | null): boolean =>
   failure !== null && TERMINAL.has(failure);
 
 /** What the collection reads of a card's store: counts and how it ended, never its text. */
@@ -98,13 +97,13 @@ export interface CardRun {
 }
 
 /** A write pass's outcome for one card: pending, saved, or why not (`SaveFailure`). */
-export type SaveOutcome = "pending" | "saved" | SaveFailure;
+type SaveOutcome = "pending" | "saved" | SaveFailure;
 
 /** Undo's outcome for one card: restored, or why not (`SaveFailure`). */
-export type UndoOutcome = "restored" | SaveFailure;
+type UndoOutcome = "restored" | SaveFailure;
 
 /** Not reached or signed out: worth sending again. */
-export const isRetryable = (outcome: SaveOutcome | UndoOutcome | null): boolean =>
+const isRetryable = (outcome: SaveOutcome | UndoOutcome | null): boolean =>
   outcome === "unreachable" || outcome === "signed_out";
 
 /** What Apply froze for one card, then what its saves left. */
@@ -148,13 +147,13 @@ export interface CollectionCard {
 }
 
 /** Why Apply sent nothing: every card whose accepted changes break the schema, and the first one's field. */
-export interface ApplyRefusal extends ApplyProblem {
+interface ApplyRefusal extends ApplyProblem {
   /** The failing cards, in row order; the first is opened. */
   ids: string[];
 }
 
 /** Apply's writes (Try again included) or Undo's. */
-export type WritePass = "apply" | "undo";
+type WritePass = "apply" | "undo";
 
 /** The request, model and reasoning as sent; a rerun sends them again. */
 interface Sent {
@@ -239,7 +238,7 @@ export interface CollectionState {
   clear: () => void;
 }
 
-export interface CollectionDeps {
+interface CollectionDeps {
   /** The stored card, fetched fresh; null when it is gone (404). Throws `SignedOut` or any outage. */
   fetchCard: (id: string, signal: AbortSignal) => Promise<StoredCharacter | null>;
   streamRework: StreamRework;
@@ -495,7 +494,6 @@ export function createCollectionStore(deps: CollectionDeps) {
       for (const controller of fetches.values()) controller.abort();
       fetches.clear();
       for (const card of get().cards) dispose(card.store);
-      clearWordDiffs();
       return get().epoch + 1;
     };
 
@@ -589,8 +587,6 @@ export function createCollectionStore(deps: CollectionDeps) {
         streamRework: (request, signal) =>
           deps.streamRework({ ...request, cacheKey, precise: true }, signal),
         signedIn: deps.signedIn,
-        // The collection owns the tab's word diffs: one card's start keeps the others' reviews.
-        clearWordDiffs: () => {},
       });
       subscriptions.set(cardStore, watch(id, cardStore));
       patchCard(id, { store: cardStore, revision, step: "streaming", refused: null });
@@ -850,7 +846,6 @@ export function createCollectionStore(deps: CollectionDeps) {
         }
         // Frozen: the proposals go, each card keeps only what its saves and Undo need.
         for (const card of state.cards) dispose(card.store);
-        clearWordDiffs();
         sent = null;
         set((current) => ({
           request: "",
@@ -919,7 +914,7 @@ export function createCollectionStore(deps: CollectionDeps) {
   return store;
 }
 
-export type CollectionStore = ReturnType<typeof createCollectionStore>;
+type CollectionStore = ReturnType<typeof createCollectionStore>;
 
 /**
  * Whether the collection may send a request now: signed in, and the last

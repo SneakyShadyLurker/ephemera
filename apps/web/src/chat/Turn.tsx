@@ -274,7 +274,7 @@ function LineActions() {
 }
 
 /** The reply footer also explains provider-ended partial replies. */
-export function ReplyNote({ reply, last }: { reply: Reply; last: boolean }) {
+function ReplyNote({ reply, last }: { reply: Reply; last: boolean }) {
   const busy = useChat((state) => state.generating);
   // Only one reply is written at a time: the note is the streaming one's.
   const reconnecting = useChat((state) => state.reconnecting) && reply.status === "streaming";

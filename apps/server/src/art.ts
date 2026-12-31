@@ -124,7 +124,7 @@ const NO_FILE = "(no file chosen)";
  * chosen. An imported graph can name more, or longer, files than the answer
  * holds.
  */
-export function shownNames(names: readonly string[]): string[] {
+function shownNames(names: readonly string[]): string[] {
   const shown = names.map((name) =>
     name.length === 0 ? NO_FILE : name.slice(0, WORKFLOW_LIMITS.missingNameLength),
   );

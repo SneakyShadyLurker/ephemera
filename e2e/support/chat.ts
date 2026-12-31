@@ -19,7 +19,7 @@ const START_WITHOUT_REMEMBERING = /^Start new (chat|without remembering)$/;
 const CLEAR_WITHOUT_REMEMBERING = /^Clear( without remembering)?$/;
 
 /** Session's Character row, which opens the gallery. */
-export const characterRow = (page: Page) =>
+const characterRow = (page: Page) =>
   page.getByRole("link", { name: /^Character .+ (Change|Choose)$/ });
 
 /** A gallery card's button that starts the chat: Continue once the character has a story, else Chat. */
@@ -27,10 +27,6 @@ export const chatButton = (page: Page, name: string) =>
   page
     .getByRole("button", { name: `Chat with ${name}`, exact: true })
     .or(page.getByRole("button", { name: `Continue with ${name}`, exact: true }));
-
-/** The row under a gallery card's name: its caption and its Edit. */
-export const captionRow = (page: Page, name: string) =>
-  page.getByRole("link", { name: `Edit ${name}`, exact: true }).locator("..");
 
 /**
  * Chooses the chat's character as the owner does: Session's Character row
@@ -240,19 +236,6 @@ export async function clearChat(page: Page, confirm = true) {
     .getByRole("button", { name: confirm ? CLEAR_WITHOUT_REMEMBERING : "Keep chatting" })
     .click();
   await expect(dialog).toHaveCount(0);
-}
-
-/**
- * Sets the replies `mock-scripted` gives, in order. The queue is one for the
- * whole mock upstream, so only the serial prompt behavior spec uses it.
- */
-export async function scriptReplies(replies: string[]) {
-  const response = await fetch(`http://127.0.0.1:${UPSTREAM_PORT}/__script`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(replies),
-  });
-  expect(response.status).toBe(204);
 }
 
 /**

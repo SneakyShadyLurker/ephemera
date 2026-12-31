@@ -173,7 +173,7 @@ export function completionResponse(
 }
 
 /** What a cast keeper call (`KEEPER_OPENING`) gets when nothing else is scripted for it. */
-export const FAKE_KEEPER_CHANGES = {
+const FAKE_KEEPER_CHANGES = {
   cast: {
     "Ilse Brandt": {
       role: "principal",

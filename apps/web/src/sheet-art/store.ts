@@ -35,7 +35,7 @@ export interface SheetArtCard {
 }
 
 /** The sheet the session belongs to. */
-export interface SheetArtBinding {
+interface SheetArtBinding {
   characterId: string;
   /** Reads the sheet's live fields when a run or a save starts (a ref the sheet keeps current). */
   card: () => SheetArtCard;

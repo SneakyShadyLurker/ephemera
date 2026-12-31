@@ -12,7 +12,7 @@ import {
 import { defaultPromptPreset, type PromptPreset } from "../../packages/core/src/preset/prompt.ts";
 import type { AssemblyInput } from "../../packages/core/src/prompt/assemble.ts";
 
-export const CONCISE_NOTE =
+const CONCISE_NOTE =
   "[Author's note: Preserve player agency. Keep each NPC's psychology, voice, knowledge and current state consistent with canon and established events, including earned relationships and lasting consequences. Show only perceivable details. Give NPCs initiative and advance the scene without writing {{user}}'s actions or choices.]";
 export type Variant = "current" | "concise";
 export type Layout = "current-layout" | "tail-layout";
@@ -247,10 +247,7 @@ const recallCast = (): CastRegister => ({
   ],
 });
 
-export function comparisonPreset(
-  variant: Variant,
-  layout: Layout = "current-layout",
-): PromptPreset {
+function comparisonPreset(variant: Variant, layout: Layout = "current-layout"): PromptPreset {
   const preset = defaultPromptPreset();
   if (variant === "concise") preset.authorsNote = { ...preset.authorsNote, text: CONCISE_NOTE };
   if (layout === "tail-layout") {

@@ -1,12 +1,11 @@
-export { retireLegacyPresetBlocks, upgradeLegacyPromptPreset } from "../imports/prompt-upgrade.ts";
-export { DEFAULT_NOTE_PROMPT, SOURCE_PLACEHOLDER } from "./defaults.ts";
+export { upgradeLegacyPromptPreset } from "../imports/prompt-upgrade.ts";
+
 export {
   HIGHLIGHT_TONES,
   isHighlightTone,
   opensCue,
   splitCue,
   THOUGHT_MARK,
-  withoutHighlights,
 } from "./highlight.ts";
 export {
   type AuthorsNote,
@@ -15,7 +14,6 @@ export {
   blockOrder,
   blockRole,
   DEFAULT_AUTHORS_NOTE,
-  DEFAULT_PROMPT_ACTIONS,
   DEFAULT_PROMPT_REASONING,
   defaultPromptPreset,
   GENERATION_TYPES,
@@ -35,12 +33,10 @@ export {
   promptPresetSchema,
   promptRoleSchema,
   reasoningTagSchema,
-  SOURCE_BLOCKS,
   type StoredPromptPreset,
   sourceTemplateSchema,
   storedPromptPresetDataSchema,
   storedPromptPresetSchema,
-  TEXT_BLOCKS,
 } from "./prompt.ts";
 export {
   REASONING_EFFORTS,
@@ -55,6 +51,5 @@ export {
   type StoredSamplerPreset,
   samplerPresetPatchRequestSchema,
   samplerPresetSchema,
-  storedSamplerPresetSchema,
 } from "./sampler.ts";
-export { fromSillyTavern, importPresetFile } from "./sillytavern.ts";
+export { importPresetFile } from "./sillytavern.ts";

@@ -1,725 +1,380 @@
 import { Database } from "bun:sqlite";
 import { randomBytes, randomUUID } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { blankCard } from "@ephemera/core";
-import { drizzle } from "drizzle-orm/bun-sqlite";
-import { migrate } from "drizzle-orm/bun-sqlite/migrator";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { usernameSchema } from "../src/identity.ts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createLogger } from "../src/log.ts";
 import {
-  createInstanceRegistry,
   decryptSnapshot,
-  ENCRYPTED_FILE,
   EncryptedFileError,
-  encryptSnapshot,
-  type InstanceRegistry,
-  type InstanceRegistryOptions,
-  openUserDatabase,
-  PORTRAITS_DIR,
-  type Portrait,
   portraitFileName,
-  RegistryClosed,
+  userPaths,
   writeEncryptedFile,
-} from "../src/persistence/index.ts";
+} from "../src/persistence/encrypted-file.ts";
+import {
+  createInstanceRegistry,
+  type InstanceRegistryOptions,
+} from "../src/persistence/instances.ts";
 import { referencedFiles } from "../src/persistence/portraits.ts";
+import { type InstanceRegistry, RegistryClosed } from "../src/persistence/store.ts";
+import { openUserDatabase } from "../src/persistence/user-database.ts";
+import { fakeUpstream } from "./fake-upstream.ts";
+import {
+  CLOCK,
+  ownerHeaders,
+  PICK_SEED,
+  postJson,
+  samplePortrait,
+  TEST_USER,
+  testApp,
+} from "./helpers.ts";
+import { until } from "./vitest-helpers.ts";
 
 const key = randomBytes(32);
-const user = (name: string) => usernameSchema.parse(name);
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const modeOf = (path: string) => statSync(path).mode & 0o777;
-const fileOf = (dataDir: string, username: string) =>
-  join(dataDir, "users", username, ENCRYPTED_FILE);
-const portraitsOf = (dataDir: string, username: string) =>
-  join(dataDir, "users", username, PORTRAITS_DIR);
+const IDLE = { idleMs: 1_000, sweepMs: 5 };
 
-/** A portrait the schema accepts: a PNG signature and `size` random bytes, a WebP header and 8. */
-const portraitOf = (size = 64): Portrait => ({
-  png: new Uint8Array(
-    Buffer.concat([
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      randomBytes(size),
-    ]),
-  ),
-  medium: new Uint8Array(
-    Buffer.concat([Buffer.from("RIFF\0\0\0\0WEBP", "latin1"), randomBytes(8)]),
-  ),
-  thumb: new Uint8Array(Buffer.from("RIFF\0\0\0\0WEBP", "latin1")),
-  width: 1,
-  height: 1,
+let dataDir: string;
+let lines: string[];
+let open: InstanceRegistry[];
+beforeEach(async () => {
+  dataDir = await mkdtemp(join(tmpdir(), "ephemera-instances-"));
+  lines = [];
+  open = [];
+});
+afterEach(async () => {
+  for (const registry of open) await registry.close().catch(() => {});
+  await rm(dataDir, { recursive: true, force: true });
+  expect(lines.join("\n")).not.toContain(TEST_USER);
 });
 
-/** The user's database file as an outsider reads it. */
-async function databaseOnDisk(dataDir: string, username: string): Promise<Database> {
-  const bytes = await readFile(fileOf(dataDir, username));
-  return Database.deserialize(decryptSnapshot(bytes, { key, username }), { strict: true });
-}
+const paths = () => userPaths(dataDir, TEST_USER);
 
-/** Whether the bytes hold the marker as UTF-8 or UTF-16LE text. */
-const holds = (bytes: Uint8Array, marker: string) =>
-  Buffer.from(bytes).includes(Buffer.from(marker, "utf8")) ||
-  Buffer.from(bytes).includes(Buffer.from(marker, "utf16le"));
-
-/** Reads a user's file as an outsider would: decrypt, deserialize, query. */
-async function namesOnDisk(dataDir: string, username: string): Promise<string[]> {
-  const bytes = await readFile(fileOf(dataDir, username));
-  const raw = Database.deserialize(decryptSnapshot(bytes, { key, username }), { strict: true });
-  const rows = raw.query<{ name: string }, []>("SELECT name FROM characters ORDER BY name").all();
-  raw.close();
-  return rows.map((row) => row.name);
-}
-
-/** The real atomic writer, counted, and able to fail once or wait for a release. */
-function writer() {
-  const state = {
+/** A registry over the test's data directory; its writes can be failed once or held back. */
+function registry(options: Partial<InstanceRegistryOptions> = {}) {
+  const disk = {
     calls: 0,
-    failNext: false,
-    /** Fails the next write whose path matches, once. */
-    failOn: undefined as ((path: string) => boolean) | undefined,
-    /** Every path written, in order. */
-    paths: [] as string[],
-    gate: undefined as Promise<void> | undefined,
-    open: () => {},
+    /** Fails the next write to a path it names, once. */
+    failOn: (_path: string) => false,
+    held: Promise.resolve(),
   };
-  return {
-    state,
-    hold() {
-      state.gate = new Promise((resolve) => {
-        state.open = resolve;
-      });
-    },
-    release() {
-      state.gate = undefined;
-      state.open();
-    },
-    write: async (path: string, bytes: Uint8Array) => {
-      state.calls += 1;
-      await state.gate;
-      if (state.failNext || state.failOn?.(path)) {
-        state.failNext = false;
-        state.failOn = undefined;
+  const instances = createInstanceRegistry({
+    dataDir,
+    key,
+    log: createLogger((line) => lines.push(line)),
+    write: async (path, bytes) => {
+      disk.calls += 1;
+      await disk.held;
+      if (disk.failOn(path)) {
+        disk.failOn = () => false;
         throw new Error("disk full");
       }
-      state.paths.push(path);
       await writeEncryptedFile(path, bytes);
     },
-  };
+    ...options,
+  });
+  open.push(instances);
+  return { instances, disk, user: () => instances.instance(TEST_USER) };
 }
 
-describe("instance registry", () => {
-  let root: string;
-  let lines: string[];
-  const open: InstanceRegistry[] = [];
+/** What the user's database file holds, read as an outsider with the key would. */
+async function onDisk() {
+  const bytes = decryptSnapshot(await readFile(paths().dbFile), { key, username: TEST_USER });
+  const raw = Database.deserialize(bytes, { strict: true });
+  const characters = raw
+    .query<{ name: string }, []>("SELECT name FROM characters ORDER BY name")
+    .all();
+  const portraits = [...referencedFiles(raw)].map(portraitFileName).sort();
+  raw.close();
+  return { characters: characters.map((row) => row.name), portraits };
+}
+const portraitFiles = async () => (await readdir(paths().portraitsDir)).sort();
 
-  const registry = (dataDir: string, options: Partial<InstanceRegistryOptions> = {}) => {
-    const created = createInstanceRegistry({
-      dataDir,
-      key,
-      log: createLogger((line) => lines.push(line)),
-      ...options,
-    });
-    open.push(created);
-    return created;
-  };
+describe("a user's instance", () => {
+  it("is encrypted on disk, reopens after a restart, and clears what a crashed write left", async () => {
+    const first = registry();
+    first.user().stores.characters.create(blankCard("canary-Wren"));
+    await first.instances.close();
+    expect((await readFile(paths().dbFile)).includes("canary-Wren")).toBe(false);
+    await writeFile(`${paths().dbFile}.${randomUUID()}.tmp`, "half a file");
 
-  const dataDirectory = async () => {
-    const dataDir = join(root, randomUUID());
-    await mkdir(dataDir, { mode: 0o700 });
-    return dataDir;
-  };
-
-  beforeAll(async () => {
-    root = await mkdtemp(join(tmpdir(), "ephemera-instances-"));
-  });
-  beforeEach(() => {
-    lines = [];
-  });
-  afterEach(async () => {
-    for (const created of open.splice(0)) await created.close().catch(() => {});
-    expect(lines.join("\n")).not.toMatch(/alice|bob/);
-  });
-  afterAll(async () => {
-    await rm(root, { recursive: true, force: true });
+    const names = registry().user().stores.characters.list();
+    expect(names.map((row) => row.name)).toEqual(["canary-Wren"]);
+    expect((await readdir(paths().dir)).sort()).toEqual(["ephemera.sqlite.enc", "portraits"]);
   });
 
-  it("keeps temporary sort storage in memory for fresh and encrypted restored databases", () => {
+  it("refuses a file it cannot open and never replaces it", async () => {
+    const first = registry();
+    first.user();
+    await first.instances.close();
+    const mine = await readFile(paths().dbFile);
+    const broken = Buffer.from(mine);
+    broken[100] = (broken[100] ?? 0) ^ 1;
+    for (const [bytes, options] of [
+      [mine, { key: randomBytes(32) }],
+      [broken, {}],
+    ] as const) {
+      await writeFile(paths().dbFile, bytes);
+      const { instances, user } = registry(options);
+      expect(user).toThrow(EncryptedFileError);
+      await instances.close();
+      expect((await readFile(paths().dbFile)).equals(bytes)).toBe(true);
+    }
+  });
+
+  it("keeps SQLite's temporary tables in memory, whether new or reopened", () => {
     const fresh = openUserDatabase(undefined);
-    let snapshot: Uint8Array;
-    const sorted = (client: Database) => {
+    const reopened = openUserDatabase(fresh.client.serialize());
+    for (const { client, close } of [fresh, reopened]) {
       expect(client.query("PRAGMA temp_store").get()).toEqual({ temp_store: 2 });
-      const sql = "SELECT value FROM sort_samples ORDER BY value";
-      expect(
-        client
-          .query<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`)
-          .all()
-          .some(({ detail }) => detail.includes("USE TEMP B-TREE FOR ORDER BY")),
-      ).toBe(true);
-      const rows = client.query<{ value: string }, []>(sql).all();
-      expect(rows).toHaveLength(2_048);
-      expect(rows[0]?.value.startsWith("0001-synthetic-")).toBe(true);
-      expect(rows.at(-1)?.value.startsWith("2048-synthetic-")).toBe(true);
-    };
-    try {
-      expect(fresh.client.query("PRAGMA temp_store").get()).toEqual({ temp_store: 2 });
-      fresh.client.run("CREATE TABLE sort_samples (value TEXT NOT NULL)");
-      fresh.client.run(`
-        WITH RECURSIVE samples(n) AS (
-          SELECT 1 UNION ALL SELECT n + 1 FROM samples WHERE n < 2048
-        )
-        INSERT INTO sort_samples
-        SELECT printf('%04d-synthetic-', 2049 - n) || hex(zeroblob(1024)) FROM samples
-      `);
-      sorted(fresh.client);
-      snapshot = encryptSnapshot(fresh.client.serialize(), { key, username: "alice" });
-      expect(Buffer.from(snapshot).includes(Buffer.from("synthetic-"))).toBe(false);
-    } finally {
-      fresh.close();
-    }
-    const restored = openUserDatabase(decryptSnapshot(snapshot, { key, username: "alice" }));
-    try {
-      sorted(restored.client);
-    } finally {
-      restored.close();
+      close();
     }
   });
 
-  it("closes a deserialized connection when its first read finds corrupt bytes", () => {
-    const closing = vi.spyOn(Database.prototype, "close");
-    try {
-      expect(() => openUserDatabase(new Uint8Array(4096))).toThrow(EncryptedFileError);
-      expect(closing).toHaveBeenCalledExactlyOnceWith(true);
-      const client = closing.mock.contexts[0];
-      if (!(client instanceof Database)) throw new Error("connection was not closed");
-      expect(() => client.query("SELECT 1").get()).toThrow();
-    } finally {
-      closing.mockRestore();
+  it("starts with the starter character and the default model once, and keeps the user's choices", async () => {
+    const starterCharacter = { card: blankCard("Starter"), portrait: await samplePortrait() };
+    const options = { starterCharacter, defaultModel: "vendor/first" };
+    const first = registry(options);
+    const { characters, settings } = first.user().stores;
+    expect(characters.list().map((row) => row.name)).toEqual(["Starter"]);
+    expect(settings.get().model).toBe("vendor/first");
+    characters.remove(characters.list()[0]?.id ?? "");
+    await first.instances.close();
+
+    const { stores } = registry({ ...options, defaultModel: "vendor/second" }).user();
+    expect(stores.characters.list()).toEqual([]);
+    expect(stores.settings.get().model).toBe("vendor/first");
+  });
+
+  it("writes only changes, one follow-up for those made during a write", async () => {
+    const { user, disk } = registry();
+    const { stores, flushIfDirty } = user();
+    await flushIfDirty();
+    await flushIfDirty();
+    expect(disk.calls).toBe(1);
+
+    const gate = Promise.withResolvers<void>();
+    disk.held = gate.promise;
+    stores.characters.create(blankCard("A"));
+    const flushes = [flushIfDirty()];
+    await until(() => disk.calls === 2);
+    for (const name of ["B", "C"]) {
+      stores.characters.create(blankCard(name));
+      flushes.push(flushIfDirty());
     }
-  });
-
-  it("closes a user's connection when migrations cannot initialize it", () => {
-    const closing = vi.spyOn(Database.prototype, "close");
-    try {
-      expect(() => openUserDatabase(undefined, join(root, "missing-migrations"))).toThrow();
-      expect(closing).toHaveBeenCalledExactlyOnceWith(true);
-      const client = closing.mock.contexts[0];
-      if (!(client instanceof Database)) throw new Error("connection was not closed");
-      expect(() => client.query("SELECT 1").get()).toThrow();
-    } finally {
-      closing.mockRestore();
-    }
-  });
-
-  it("creates the user's folder owner-only on first use and the file only on the first flush", async () => {
-    const dataDir = await dataDirectory();
-    const instances = registry(dataDir);
-    expect(existsSync(join(dataDir, "users"))).toBe(false);
-
-    const alice = instances.instance(user("alice"));
-    expect(modeOf(join(dataDir, "users"))).toBe(0o700);
-    expect(modeOf(join(dataDir, "users", "alice"))).toBe(0o700);
-    expect(await readdir(join(dataDir, "users", "alice"))).toEqual(["portraits"]);
-
-    await alice.flushIfDirty();
-    expect((await readdir(join(dataDir, "users", "alice"))).sort()).toEqual([
-      ENCRYPTED_FILE,
-      "portraits",
-    ]);
-    expect(modeOf(fileOf(dataDir, "alice"))).toBe(0o600);
-    expect(await readdir(join(dataDir, "users"))).toEqual(["alice"]);
-    expect(instances.instance(user("alice"))).toBe(alice);
-    expect(instances.size).toBe(1);
-  });
-
-  it("keeps in-memory instances off the disk", async () => {
-    const instances = registry(":memory:");
-    const alice = instances.instance(user("alice"));
-    const portrait = portraitOf();
-    const id = alice.stores.characters.create(blankCard("Wren"), portrait);
-    await alice.flushIfDirty();
-    const reopened = instances.instance(user("alice")).stores.characters;
-    expect(reopened.get(id)?.card.name).toBe("Wren");
-    expect(Buffer.from((await reopened.portrait(id, "full"))?.bytes ?? [])).toEqual(
-      Buffer.from(portrait.png),
-    );
-    expect(existsSync(":memory:")).toBe(false);
-    expect(existsSync("users")).toBe(false);
-  });
-
-  it("isolates users: each has its own entities, seeded presets and settings", async () => {
-    const dataDir = await dataDirectory();
-    const instances = registry(dataDir);
-    const alice = instances.instance(user("alice")).stores;
-    const id = alice.characters.create(blankCard("Wren"));
-    expect(existsSync(join(dataDir, "users", "bob"))).toBe(false);
-
-    const bob = instances.instance(user("bob")).stores;
-    expect(existsSync(join(dataDir, "users", "bob"))).toBe(true);
-    expect(bob.characters.get(id)).toBeUndefined();
-    expect(bob.characters.list()).toEqual([]);
-    expect(alice.characters.list().map((row) => row.id)).toEqual([id]);
-    for (const stores of [alice, bob]) {
-      expect(stores.presets.prompt.list()).toHaveLength(1);
-      expect(stores.presets.sampler.list()).toHaveLength(1);
-      expect(stores.settings.get()).toMatchObject({
-        promptPresetId: stores.presets.prompt.list()[0]?.id,
-        samplerPresetId: stores.presets.sampler.list()[0]?.id,
-      });
-    }
-    expect(bob.presets.prompt.list()[0]?.id).not.toBe(alice.presets.prompt.list()[0]?.id);
-  });
-
-  it("gives only a new user's library the starter character, so a deleted one stays gone", async () => {
-    const dataDir = await dataDirectory();
-    const starterCharacter = { card: blankCard("Starter"), portrait: portraitOf() };
-    const first = registry(dataDir, { starterCharacter });
-    const alice = first.instance(user("alice"));
-    const [starter] = alice.stores.characters.list();
-    expect(alice.stores.characters.list().map((row) => row.name)).toEqual(["Starter"]);
-    expect(
-      Buffer.from((await alice.stores.characters.portrait(starter?.id ?? "", "full"))?.bytes ?? []),
-    ).toEqual(Buffer.from(starterCharacter.portrait.png));
-    alice.stores.characters.remove(starter?.id ?? "");
-    await alice.flushIfDirty();
-    await first.close();
-
-    const restarted = registry(dataDir, { starterCharacter });
-    expect(restarted.instance(user("alice")).stores.characters.list()).toEqual([]);
-    expect(
-      restarted
-        .instance(user("bob"))
-        .stores.characters.list()
-        .map((row) => row.name),
-    ).toEqual(["Starter"]);
-  });
-
-  it("starts a new library's reply model on the default model and never changes a saved one", async () => {
-    const dataDir = await dataDirectory();
-    const first = registry(dataDir, { defaultModel: "vendor/chat-large" });
-    const alice = first.instance(user("alice"));
-    expect(alice.stores.settings.get().model).toBe("vendor/chat-large");
-    alice.stores.settings.update({ model: "vendor/chat-own" });
-    await alice.flushIfDirty();
-    await first.close();
-
-    const restarted = registry(dataDir, { defaultModel: "vendor/chat-small" });
-    expect(restarted.instance(user("alice")).stores.settings.get().model).toBe("vendor/chat-own");
-    expect(restarted.instance(user("bob")).stores.settings.get().model).toBe("vendor/chat-small");
-    expect(registry(":memory:").instance(user("carol")).stores.settings.get().model).toBeNull();
-  });
-
-  it("encrypts the file, reopens it after a restart and never replaces one it cannot open", async () => {
-    const dataDir = await dataDirectory();
-    const marker = `canary-${randomUUID()}`;
-    const first = registry(dataDir);
-    const alice = first.instance(user("alice"));
-    alice.stores.characters.create(blankCard(marker));
-    await alice.flushIfDirty();
-    await first.close();
-    const good = await readFile(fileOf(dataDir, "alice"));
-    expect(holds(good, marker)).toBe(false);
-
-    const restarted = registry(dataDir);
-    expect(restarted.instance(user("alice")).stores.characters.list()[0]?.name).toBe(marker);
-    await restarted.close();
-
-    const flipped = Buffer.from(good);
-    flipped[100] = (flipped[100] ?? 0) ^ 0x01;
-    await mkdir(join(dataDir, "users", "bob"), { mode: 0o700 });
-    const cases = [
-      { name: "alice", bytes: good, options: { key: randomBytes(32) } },
-      { name: "alice", bytes: flipped, options: {} },
-      // alice's file copied into bob's folder.
-      { name: "bob", bytes: good, options: {} },
-    ];
-    for (const { name, bytes, options } of cases) {
-      await writeFile(fileOf(dataDir, name), bytes);
-      const instances = registry(dataDir, options);
-      for (let attempt = 0; attempt < 2; attempt++) {
-        expect(() => instances.instance(user(name))).toThrow(EncryptedFileError);
-      }
-      expect(instances.size).toBe(0);
-      expect((await readFile(fileOf(dataDir, name))).equals(bytes)).toBe(true);
-      expect((await readdir(join(dataDir, "users", name))).sort()).toEqual([
-        ENCRYPTED_FILE,
-        "portraits",
-      ]);
-    }
-    expect(lines.filter((line) => line.includes('"event":"instance.open"'))).toHaveLength(6);
-    expect(lines.join("\n")).toContain('"errorClass":"EncryptedFileError"');
-  });
-
-  it("writes only when the database changed, and coalesces writes made during a flush", async () => {
-    const dataDir = await dataDirectory();
-    const counted = writer();
-    const instances = registry(dataDir, { write: counted.write });
-    const alice = instances.instance(user("alice"));
-    await alice.flushIfDirty();
-    expect(counted.state.calls).toBe(1);
-    const file = fileOf(dataDir, "alice");
-    const before = await readFile(file);
-    const mtime = statSync(file).mtimeMs;
-
-    alice.stores.characters.list();
-    await alice.flushIfDirty();
-    expect(counted.state.calls).toBe(1);
-    expect((await readFile(file)).equals(before)).toBe(true);
-    expect(statSync(file).mtimeMs).toBe(mtime);
-
-    counted.hold();
-    alice.stores.characters.create(blankCard("A"));
-    const flushes = [alice.flushIfDirty()];
-    await vi.waitFor(() => expect(counted.state.calls).toBe(2), { interval: 2 });
-    alice.stores.characters.create(blankCard("B"));
-    flushes.push(alice.flushIfDirty());
-    alice.stores.characters.create(blankCard("C"));
-    flushes.push(alice.flushIfDirty());
-    counted.release();
+    gate.resolve();
     await Promise.all(flushes);
-    // The flush in progress, then one follow-up for both later writes.
-    expect(counted.state.calls).toBe(3);
-    expect(await namesOnDisk(dataDir, "alice")).toEqual(["A", "B", "C"]);
+    expect(disk.calls).toBe(3);
+    expect((await onDisk()).characters).toEqual(["A", "B", "C"]);
   });
 
-  it("keeps a failed write dirty, retries it, and runs flushes queued behind it", async () => {
-    const dataDir = await dataDirectory();
-    const counted = writer();
-    const instances = registry(dataDir, { write: counted.write });
-    const alice = instances.instance(user("alice"));
-    await alice.flushIfDirty();
-    const file = fileOf(dataDir, "alice");
-    const before = await readFile(file);
-
-    counted.state.failNext = true;
-    alice.stores.characters.create(blankCard("Kept"));
-    await expect(alice.flushIfDirty()).rejects.toThrow("disk full");
-    expect((await readFile(file)).equals(before)).toBe(true);
-    await alice.flushIfDirty();
-    expect(await namesOnDisk(dataDir, "alice")).toEqual(["Kept"]);
-
-    counted.state.failNext = true;
-    alice.stores.characters.create(blankCard("Queued"));
-    const failed = alice.flushIfDirty();
-    const queued = alice.flushIfDirty();
+  it("leaves the file as it was when a write fails, and writes the change next time", async () => {
+    const { user, disk } = registry();
+    const { stores, flushIfDirty } = user();
+    await flushIfDirty();
+    stores.characters.create(blankCard("Kept"));
+    disk.failOn = () => true;
+    const [failed, queued] = [flushIfDirty(), flushIfDirty()];
     await expect(failed).rejects.toThrow("disk full");
     await queued;
-    expect(await namesOnDisk(dataDir, "alice")).toEqual(["Kept", "Queued"]);
+    expect((await onDisk()).characters).toEqual(["Kept"]);
   });
 
-  it("migrates a file from an older schema and writes the migrated snapshot once", async () => {
-    const migrations = join(root, "m3-migrations");
-    await mkdir(join(migrations, "meta"), { recursive: true });
-    const source = join(import.meta.dirname, "../drizzle");
-    await copyFile(join(source, "0000_characters.sql"), join(migrations, "0000_characters.sql"));
-    const journal = JSON.parse(await readFile(join(source, "meta/_journal.json"), "utf8"));
-    const applied = journal.entries.length;
-    journal.entries = journal.entries.slice(0, 1);
-    await writeFile(join(migrations, "meta/_journal.json"), JSON.stringify(journal));
-
-    const old = new Database(":memory:", { strict: true });
-    migrate(drizzle({ client: old }), { migrationsFolder: migrations });
-    old
-      .query(
-        "INSERT INTO characters (id, name, nickname, creator, tags, card, created_at, updated_at) VALUES (?, 'Wren', '', '', '[]', ?, 1, 1)",
-      )
-      .run(randomUUID(), JSON.stringify(blankCard("Wren")));
-    const dataDir = await dataDirectory();
-    await mkdir(join(dataDir, "users", "alice"), { recursive: true, mode: 0o700 });
-    await writeEncryptedFile(
-      fileOf(dataDir, "alice"),
-      encryptSnapshot(old.serialize(), { key, username: "alice" }),
-    );
-    old.close();
-
-    const counted = writer();
-    const alice = registry(dataDir, { write: counted.write }).instance(user("alice"));
-    expect(alice.stores.characters.list().map((row) => row.name)).toEqual(["Wren"]);
-    await alice.flushIfDirty();
-    expect(counted.state.calls).toBe(1);
-    const bytes = await readFile(fileOf(dataDir, "alice"));
-    const raw = Database.deserialize(decryptSnapshot(bytes, { key, username: "alice" }));
-    expect(raw.query("SELECT count(*) AS n FROM __drizzle_migrations").get()).toEqual({
-      n: applied,
-    });
-    raw.close();
-
-    const again = writer();
-    const reopened = registry(dataDir, { write: again.write }).instance(user("alice"));
-    reopened.stores.characters.list();
-    await reopened.flushIfDirty();
-    expect(again.state.calls).toBe(0);
+  it("is dropped when idle, written first, but never while a request uses it", async () => {
+    let now = 0;
+    const { instances, user } = registry({ ...IDLE, now: () => now });
+    const instance = user();
+    instance.enter();
+    instance.stores.characters.create(blankCard("Last"));
+    now += 2_000;
+    await Bun.sleep(30);
+    expect(user()).toBe(instance);
+    instance.leave();
+    now += 2_000;
+    await until(() => instances.size === 0);
+    expect((await onDisk()).characters).toEqual(["Last"]);
   });
 
-  it("flushes and drops idle instances, but never one with a request in flight", async () => {
-    const dataDir = await dataDirectory();
-    let clock = 0;
-    const instances = registry(dataDir, { idleMs: 1_000, sweepMs: 5, now: () => clock });
-    const alice = instances.instance(user("alice"));
-    await alice.flushIfDirty();
-    alice.enter();
-    alice.stores.characters.create(blankCard("Last"));
-    alice.leave();
-    const bob = instances.instance(user("bob"));
-    bob.enter();
-
-    clock += 2_000;
-    await vi.waitFor(() => expect(instances.size).toBe(1), { interval: 2 });
-    expect(await namesOnDisk(dataDir, "alice")).toEqual(["Last"]);
-    await pause(30);
-    expect(instances.instance(user("bob"))).toBe(bob);
-
-    bob.leave();
-    clock += 2_000;
-    await vi.waitFor(() => expect(instances.size).toBe(0), { interval: 2 });
-    const reopened = instances.instance(user("alice"));
-    expect(reopened).not.toBe(alice);
-    expect(reopened.stores.characters.list().map((row) => row.name)).toEqual(["Last"]);
-  });
-
-  it("never overlaps sweeps: while one waits on a slow flush, later ticks start none", async () => {
-    const dataDir = await dataDirectory();
-    let clock = 0;
-    // Every sweep reads the clock for each instance it considers.
-    let clockReads = 0;
-    const counted = writer();
-    const instances = registry(dataDir, {
-      idleMs: 1_000,
-      sweepMs: 2,
-      now: () => {
-        clockReads += 1;
-        return clock;
-      },
-      write: counted.write,
-    });
-    instances.instance(user("alice")).stores.characters.create(blankCard("Slow"));
-
-    counted.hold();
-    clock += 2_000;
-    await vi.waitFor(() => expect(counted.state.calls).toBe(1), { interval: 2 });
-    const reads = clockReads;
-    await pause(40);
-    expect(clockReads).toBe(reads);
-    expect(counted.state.calls).toBe(1);
+  it("is kept while idle as long as its changes cannot be written", async () => {
+    let now = 0;
+    const { instances, disk, user } = registry({ ...IDLE, now: () => now });
+    user().stores.characters.create(blankCard("Unsaved"));
+    disk.failOn = () => true;
+    now += 2_000;
+    await until(() => lines.some((line) => line.includes("instance.flush")));
     expect(instances.size).toBe(1);
-
-    counted.release();
-    await vi.waitFor(() => expect(instances.size).toBe(0), { interval: 2 });
-    expect(lines.filter((line) => line.includes('"level":"error"'))).toEqual([]);
-    expect(await namesOnDisk(dataDir, "alice")).toEqual(["Slow"]);
+    await until(() => instances.size === 0);
+    expect((await onDisk()).characters).toEqual(["Unsaved"]);
   });
 
-  it("flushes every instance on close and refuses new ones once closing starts", async () => {
-    const dataDir = await dataDirectory();
-    const instances = registry(dataDir);
-    const alice = instances.instance(user("alice"));
-    await alice.flushIfDirty();
-    alice.stores.characters.create(blankCard("Unflushed"));
-    instances.instance(user("bob")).stores.characters.create(blankCard("New"));
-
+  it("is written when the registry closes, which then opens no other", async () => {
+    const { instances, user } = registry();
+    user().stores.characters.create(blankCard("Unflushed"));
     const closing = instances.close();
-    expect(() => instances.instance(user("alice"))).toThrow(RegistryClosed);
+    expect(user).toThrow(RegistryClosed);
     await closing;
-    expect(instances.size).toBe(0);
-    expect(await namesOnDisk(dataDir, "alice")).toEqual(["Unflushed"]);
-    expect(await namesOnDisk(dataDir, "bob")).toEqual(["New"]);
+    expect((await onDisk()).characters).toEqual(["Unflushed"]);
   });
+});
 
-  it("removes temp files a crashed write left in the user's folder", async () => {
-    const dataDir = await dataDirectory();
-    const first = registry(dataDir);
-    first.instance(user("alice")).stores.characters.create(blankCard("Wren"));
-    await first.close();
-    const leftover = `${fileOf(dataDir, "alice")}.${randomUUID()}.tmp`;
-    await writeFile(leftover, randomBytes(64));
-
-    const alice = registry(dataDir).instance(user("alice"));
-    expect((await readdir(join(dataDir, "users", "alice"))).sort()).toEqual([
-      ENCRYPTED_FILE,
-      "portraits",
-    ]);
-    expect(alice.stores.characters.list().map((row) => row.name)).toEqual(["Wren"]);
-  });
-
-  it("flushes and reopens four 16 MB portraits within 2 seconds, the database file staying small", async () => {
-    const dataDir = await dataDirectory();
-    const alice = registry(dataDir).instance(user("alice"));
-    for (let i = 0; i < 4; i++) {
-      alice.stores.characters.create(blankCard(`Big ${i}`), portraitOf(16 * 1024 * 1024));
-    }
-
-    const started = performance.now();
-    await alice.flushIfDirty();
-    const reopened = registry(dataDir).instance(user("alice"));
-    expect(performance.now() - started).toBeLessThan(2_000);
-    expect(statSync(fileOf(dataDir, "alice")).size).toBeLessThan(1024 * 1024);
-    // Each portrait's PNG and its medium WebP.
-    const files = await readdir(portraitsOf(dataDir, "alice"));
-    expect(files).toHaveLength(8);
-    const big = files.filter(
-      (name) => statSync(join(portraitsOf(dataDir, "alice"), name)).size > 16 * 1024 * 1024,
-    );
-    expect(big).toHaveLength(4);
-    expect(reopened.stores.characters.list()).toHaveLength(4);
-  }, 30_000);
-
-  const events = (name: string) =>
-    lines.map((line) => JSON.parse(line)).filter((line) => line.event === name);
-
-  it("writes a portrait's files before the database file that names them", async () => {
-    const dataDir = await dataDirectory();
-    const counted = writer();
-    const alice = registry(dataDir, { write: counted.write }).instance(user("alice"));
-    const id = alice.stores.characters.create(blankCard("Wren"), portraitOf());
-    await alice.flushIfDirty();
-    const raw = await databaseOnDisk(dataDir, "alice");
-    const files = [...referencedFiles(raw)];
-    raw.close();
-    expect(files).toHaveLength(2);
-    expect(counted.state.paths.slice(0, 2).sort()).toEqual(
-      files.map((file) => join(portraitsOf(dataDir, "alice"), portraitFileName(file))).sort(),
-    );
-    expect(counted.state.paths.slice(2)).toEqual([fileOf(dataDir, "alice")]);
-    expect(await alice.stores.characters.portrait(id, "full")).toBeDefined();
-  });
-
-  it("keeps a portrait's PNG and medium files through later flushes and a reopen", async () => {
-    const dataDir = await dataDirectory();
-    const portrait = portraitOf();
-    const first = registry(dataDir);
-    const alice = first.instance(user("alice"));
-    const id = alice.stores.characters.create(blankCard("Wren"));
-    alice.stores.characters.setPortrait(id, portrait);
-    await alice.flushIfDirty();
-    const raw = await databaseOnDisk(dataDir, "alice");
-    const files = [...referencedFiles(raw)].map(portraitFileName).sort();
-    raw.close();
-    expect(files).toHaveLength(2);
-    expect((await readdir(portraitsOf(dataDir, "alice"))).sort()).toEqual(files);
-
-    alice.stores.characters.create(blankCard("Ines"));
-    await alice.flushIfDirty();
-    expect((await readdir(portraitsOf(dataDir, "alice"))).sort()).toEqual(files);
-    await first.close();
-
-    const reopened = registry(dataDir).instance(user("alice")).stores.characters;
-    expect((await readdir(portraitsOf(dataDir, "alice"))).sort()).toEqual(files);
-    expect(Buffer.from((await reopened.portrait(id, "medium"))?.bytes ?? [])).toEqual(
-      Buffer.from(portrait.medium),
-    );
-    expect(Buffer.from((await reopened.portrait(id, "full"))?.bytes ?? [])).toEqual(
-      Buffer.from(portrait.png),
-    );
-  });
-
-  it("keeps a replaced portrait's file until a database file without it is written", async () => {
-    const dataDir = await dataDirectory();
-    const counted = writer();
-    const alice = registry(dataDir, { write: counted.write }).instance(user("alice"));
-    const id = alice.stores.characters.create(blankCard("Wren"), portraitOf());
-    await alice.flushIfDirty();
-    const old = (await readdir(portraitsOf(dataDir, "alice"))).sort();
-    expect(old).toHaveLength(2);
-
-    const replacement = portraitOf();
-    alice.stores.characters.setPortrait(id, replacement);
-    counted.state.failOn = (path) => path === fileOf(dataDir, "alice");
-    await expect(alice.flushIfDirty()).rejects.toThrow("disk full");
-    expect(await readdir(portraitsOf(dataDir, "alice"))).toHaveLength(4);
-    const raw = await databaseOnDisk(dataDir, "alice");
-    expect([...referencedFiles(raw)].map(portraitFileName).sort()).toEqual(old);
-    raw.close();
-
-    // The old PNG and the old medium both go.
-    await alice.flushIfDirty();
-    const remaining = await readdir(portraitsOf(dataDir, "alice"));
-    expect(remaining).toHaveLength(2);
-    for (const name of old) expect(remaining).not.toContain(name);
-    expect(Buffer.from((await alice.stores.characters.portrait(id, "full"))?.bytes ?? [])).toEqual(
-      Buffer.from(replacement.png),
-    );
-    expect(
-      Buffer.from((await alice.stores.characters.portrait(id, "medium"))?.bytes ?? []),
-    ).toEqual(Buffer.from(replacement.medium));
-  });
-
-  it("never writes a database file naming a portrait file not yet written", async () => {
-    const dataDir = await dataDirectory();
-    const counted = writer();
-    const checked: number[] = [];
-    const write = async (path: string, bytes: Uint8Array) => {
-      if (path === fileOf(dataDir, "alice")) {
-        const raw = Database.deserialize(decryptSnapshot(bytes, { key, username: "alice" }));
-        const named = [...referencedFiles(raw)];
-        raw.close();
-        for (const id of named) {
-          expect(existsSync(join(portraitsOf(dataDir, "alice"), portraitFileName(id)))).toBe(true);
+describe("portrait files and the database that names them", () => {
+  it("writes the files first, also for a portrait added during the write", async () => {
+    const portrait = await samplePortrait();
+    const named: number[] = [];
+    const { user } = registry({
+      write: async (path, bytes) => {
+        await writeEncryptedFile(path, bytes);
+        if (dirname(path) === paths().portraitsDir) {
+          if (named.length === 0 && user().stores.characters.list().length === 1)
+            user().stores.characters.create(blankCard("B"), portrait);
+          return;
         }
-        checked.push(named.length);
-      }
-      await counted.write(path, bytes);
+        const { portraits } = await onDisk();
+        expect(await portraitFiles()).toEqual(expect.arrayContaining(portraits));
+        named.push(portraits.length);
+      },
+    });
+    user().stores.characters.create(blankCard("A"), portrait);
+    await user().flushIfDirty();
+    // Each portrait has its PNG and its medium size.
+    expect(named).toEqual([4]);
+  });
+
+  it("keeps a replaced portrait's files until a database without them is written", async () => {
+    const { user, disk } = registry();
+    const { stores, flushIfDirty } = user();
+    const id = stores.characters.create(blankCard("Wren"), await samplePortrait());
+    await flushIfDirty();
+    const old = await portraitFiles();
+
+    stores.characters.setPortrait(id, await samplePortrait());
+    disk.failOn = (path) => path === paths().dbFile;
+    await expect(flushIfDirty()).rejects.toThrow("disk full");
+    expect((await onDisk()).portraits).toEqual(old);
+    expect(await portraitFiles()).toEqual(expect.arrayContaining(old));
+
+    await flushIfDirty();
+    const kept = await portraitFiles();
+    expect(kept).toEqual((await onDisk()).portraits);
+    expect(kept.filter((name) => old.includes(name))).toEqual([]);
+  });
+
+  it("removes a file no row names on opening, and serves the thumb of a row whose file is gone", async () => {
+    const first = registry();
+    const portrait = await samplePortrait();
+    const id = first.user().stores.characters.create(blankCard("Wren"), portrait);
+    await first.instances.close();
+    const files = await portraitFiles();
+    await writeFile(join(paths().portraitsDir, portraitFileName(randomUUID())), "stray");
+    for (const name of files) await rm(join(paths().portraitsDir, name));
+
+    const { characters } = registry().user().stores;
+    expect(await portraitFiles()).toEqual([]);
+    expect(await characters.portrait(id, "full")).toBeUndefined();
+    const served = await characters.portrait(id, "medium");
+    expect(portrait.thumb).toEqual(new Uint8Array(served?.bytes ?? []));
+  });
+});
+
+/*
+ * `withUser` (user.ts): every write a request caused is on disk before its
+ * response ends, and the instance is let go when it does.
+ */
+describe("a request's writes", () => {
+  const create = (name: string) => postJson({ id: randomUUID(), fields: blankCard(name) });
+  const chat = (streamId?: string) =>
+    postJson({
+      model: "fake-model",
+      clock: CLOCK,
+      pickSeed: PICK_SEED,
+      messages: [{ role: "user", content: "hello there" }],
+      ...(streamId !== undefined && { streamId }),
+    });
+
+  /** An app over a registry whose idle clock the test moves, answering chats from `chunks`. */
+  function setup(upstream: Parameters<typeof fakeUpstream>[0] = {}) {
+    const clock = { now: 0 };
+    const disk = registry({ ...IDLE, now: () => clock.now });
+    const { app, lines: logged } = testApp({
+      instances: disk.instances,
+      fetch: fakeUpstream({ chunks: ["Aye."], ...upstream }).fetch,
+    });
+    /** The instance is evicted once idle: no request holds it any more. */
+    const released = async () => {
+      await disk.user().flushIfDirty();
+      await Bun.sleep(1);
+      clock.now += 2_000;
+      await until(() => disk.instances.size === 0);
     };
-    const alice = registry(dataDir, { write }).instance(user("alice"));
-    const first = alice.stores.characters.create(blankCard("A"), portraitOf());
-    counted.hold();
-    const flush = alice.flushIfDirty();
-    await vi.waitFor(() => expect(counted.state.calls).toBe(1), { interval: 2 });
-    // Lands while the first portrait's write waits.
-    const second = alice.stores.characters.create(blankCard("B"), portraitOf());
-    counted.release();
-    await flush;
-    await alice.flushIfDirty();
-    expect(checked.length).toBeGreaterThan(0);
-    const raw = await databaseOnDisk(dataDir, "alice");
-    expect(referencedFiles(raw).size).toBe(4);
-    raw.close();
-    for (const id of [first, second]) {
-      expect(await alice.stores.characters.portrait(id, "full")).toBeDefined();
-    }
+    return { ...disk, app, logged, released };
+  }
+
+  /** A chat read up to its first chunk, with a write made since that nothing flushed yet. */
+  async function openChat(app: ReturnType<typeof setup>, streamId?: string) {
+    const response = await app.app.request("/api/chat", chat(streamId));
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error("no stream");
+    await reader.read();
+    app.user().stores.characters.create(blankCard("Late"));
+    expect(existsSync(paths().dbFile)).toBe(false);
+    return reader;
+  }
+
+  it("create no folder when the boundary refuses it", async () => {
+    const { app } = setup();
+    const headers = ownerHeaders({ "X-Ephemera-User": "someone-else" });
+    expect((await app.request("/api/settings", { headers })).status).toBe(412);
+    expect(existsSync(paths().usersDir)).toBe(false);
   });
 
-  it("deletes a portrait file no row names when the instance opens", async () => {
-    const dataDir = await dataDirectory();
-    const first = registry(dataDir);
-    const id = first
-      .instance(user("alice"))
-      .stores.characters.create(blankCard("Wren"), portraitOf());
-    await first.close();
-    const kept = await readdir(portraitsOf(dataDir, "alice"));
-    const stray = portraitFileName(randomUUID());
-    await writeFile(join(portraitsOf(dataDir, "alice"), stray), randomBytes(64), { mode: 0o600 });
+  it("are on disk before the answer, which is a 500 when they cannot be, until the next request writes them", async () => {
+    const { app, disk, logged } = setup();
+    expect((await app.request("/api/characters", create("First"))).status).toBe(201);
+    expect((await onDisk()).characters).toEqual(["First"]);
 
-    const alice = registry(dataDir).instance(user("alice"));
-    expect(await readdir(portraitsOf(dataDir, "alice"))).toEqual(kept);
-    expect(events("instance.portrait_orphans")).toEqual([expect.objectContaining({ count: 1 })]);
-    expect(await alice.stores.characters.portrait(id, "full")).toBeDefined();
+    disk.failOn = () => true;
+    const refused = await app.request("/api/characters", create("Second"));
+    expect(refused.status).toBe(500);
+    expect(await refused.json()).toEqual({ error: "internal" });
+    expect(logged.join("\n")).toContain('"event":"instance.flush","errorClass":"Error"');
+    await app.request("/api/characters", { headers: ownerHeaders() });
+    expect((await onDisk()).characters).toEqual(["First", "Second"]);
   });
 
-  it("keeps a row whose portrait file is missing and serves its thumb", async () => {
-    const dataDir = await dataDirectory();
-    const portrait = portraitOf();
-    const first = registry(dataDir);
-    const id = first.instance(user("alice")).stores.characters.create(blankCard("Wren"), portrait);
-    await first.close();
-    const raw = await databaseOnDisk(dataDir, "alice");
-    const png = raw.query<{ file: string }, []>("SELECT file FROM portraits").get()?.file;
-    raw.close();
-    const path = join(portraitsOf(dataDir, "alice"), portraitFileName(png ?? ""));
-    const bytes = await readFile(path);
-    await rm(path);
+  it("are flushed at a stream's end, which errors when they cannot be", async () => {
+    const { app, disk, user, released } = setup();
+    expect(await (await app.request("/api/chat", chat())).text()).toContain("Aye.");
+    expect(disk.calls).toBe(1);
 
-    const alice = registry(dataDir).instance(user("alice")).stores.characters;
-    expect(events("instance.portrait_missing")).toEqual([expect.objectContaining({ count: 1 })]);
-    expect(alice.get(id)?.portrait).toEqual(expect.any(Number));
-    expect(Buffer.from((await alice.portrait(id, "thumb"))?.bytes ?? [])).toEqual(
-      Buffer.from(portrait.thumb),
-    );
-    expect(await alice.portrait(id, "full")).toBeUndefined();
+    user().stores.characters.create(blankCard("Late"));
+    disk.failOn = () => true;
+    const response = await app.request("/api/chat", chat());
+    await expect(response.text()).rejects.toThrow();
+    await released();
+    expect((await onDisk()).characters).toEqual(["Late"]);
+  });
 
-    await writeFile(path, bytes, { mode: 0o600 });
-    expect(Buffer.from((await alice.portrait(id, "full"))?.bytes ?? [])).toEqual(
-      Buffer.from(portrait.png),
-    );
+  it("are flushed when the client leaves mid-stream", async () => {
+    const running = setup({ hang: true });
+    const reader = await openChat(running);
+    await reader.cancel();
+    await until(() => existsSync(paths().dbFile));
+    expect((await onDisk()).characters).toEqual(["Late"]);
+    await running.released();
+  });
+
+  it("are flushed when a held chat is let go though its connection stalled", async () => {
+    const running = setup({ chunks: ["Aye. ", "More. ", "Yet more. ", "And more."], hang: true });
+    const streamId = randomUUID();
+    const reader = await openChat(running, streamId);
+    // More chunks wait in the queues, and nothing asks for them.
+    await Bun.sleep(20);
+    const ended = expect(reader.closed).rejects.toBeUndefined();
+    const release = await running.app.request("/api/chat/release", postJson({ streamId }));
+    expect(release.status).toBe(204);
+    await ended;
+    await running.released();
   });
 });

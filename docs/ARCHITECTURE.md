@@ -4,7 +4,7 @@
 - Web: [Presentation](WEB.md#presentation) · [Editors and navigation](WEB.md#editor-arrival-and-navigation) · [Chat layout](WEB.md#chat-layout) · [Browser baseline](#browser-baseline)
 - Models: [Generation](GENERATION.md) · [Memory](MEMORY.md) · [Cast](CAST.md) · [Usage](#usage-accounting) · [Creation](CREATION.md#ai-card-creation-and-rework) · [Images](CREATION.md#image-workflows) · [Rework](CREATION.md#ai-rework)
 - Data: [Users and storage](STORAGE.md#users-and-storage) · [Sign-in expiry](STORAGE.md#sign-in-expiry) · [Native files](#native-files) · [Retention matrix](#retention-matrix)
-- Operations: [Development](#development) · [Tests](#affected-tests) · [Deployment checks](#deployment-checks) · [Deployment](#deployment) · [Deploy checklist](#deploy-checklist) · [Local gateway](#local-gateway)
+- Operations: [Development](#development) · [Tests](#tests) · [Deployment checks](#deployment-checks) · [Deployment](#deployment) · [Deploy checklist](#deploy-checklist) · [Local gateway](#local-gateway)
 
 ## Topology
 
@@ -49,7 +49,7 @@ Bun workspace, strict TypeScript, ESM.
 | `apps/server` | Hono API: encrypted per-user SQLite storage (`src/persistence/`, migrations in `drizzle/`), model catalog, streaming chat, AI creation/rework, ComfyUI client, memory, cast, auth boundary, and static SPA serving. |
 | `apps/web` | React SPA: screens, theme system, 3D figure studio, and in-memory chat store. |
 | `infra/docker` | `@ephemera/infra`: Dockerfile, Compose file, healthcheck, and container security contract (`contract.ts`). |
-| `e2e` | Playwright browser flows and the 69-row retention matrix against mock model and ComfyUI servers. |
+| `e2e` | Playwright browser flows and the retention matrix against mock model and ComfyUI servers. |
 | `scripts` | Affected-test planner, dependency persistence audit, roleplay evaluation harnesses, and native card checks. |
 | `scripts/figure` | Pipeline for rebuilding the [3D figure](FIGURE.md#rebuilding-the-data) body model (`body.gnm`). |
 | `scripts/ephemera` | `./ephemera` CLI launcher, setup wizard, updater, and local gateway (`ephemera.cmd` and `install.ps1` at root for Windows). |
@@ -77,7 +77,6 @@ Major versions reflect architectural choices; manifests declare ranges,
 | Motion | Native CSS, View Transitions, Motion 15 | Panel presence, gestures, and layout transitions |
 | Type and art | Geist, Marcellus, Atkinson Hyperlegible Next, local SVG/WebP | Bundled fonts, icons, and engravings (zero external requests) |
 | Figure | three.js (WebGPU build), ONNX Runtime Web | On-demand [3D figure renderer](FIGURE.md) and [local portrait fitting](FIGURE.md#local-portrait-fitting) |
-| Tracked changes | jsdiff (`diff`) 10 | Bounded whitespace-preserving word diffs (`diffWordsWithSpace`) for AI Rework, memoized and cleared with the review |
 | Dates | dayjs (`utc`, `timezone`, `duration`, `relativeTime`) | Date/time macros in `packages/core` using browser timezone and DST |
 | API | Hono 5 (`@hono/bun`), Zod 4 | Validated routes, streaming, typed RPC client, precompressed static SPA |
 | LLM | AI SDK 7, `@ai-sdk/openai-compatible` | Streaming, abort handling, reasoning parts, provider compatibility |
@@ -190,35 +189,47 @@ the chat leave guard.
   differences. Both harnesses print numeric diagnostics only and write no
   artifacts.
 
-### Affected tests
+### Tests
 
-| Command | Scope |
+A test earns its place when its failure would matter to a user, a plausible
+edit could cause it unnoticed, and nothing cheaper proves it already. Each
+behavior is proven once, at the lowest level that can:
+
+| Level | Proves |
 |---|---|
-| `bun run check` | Merge gate: 4 parallel typechecks, Biome lint/format, Vitest unit tests, and `audit:persistence` (audits source, direct dependencies, and `apps/web/dist` when built). |
-| `bun run test:e2e` | Builds and audits the SPA, then runs the full Playwright browser and retention suite against mock upstream and mock ComfyUI servers. |
-| `bun run test:affected` | Runs `check`, then only the Playwright specs impacted by committed, staged, unstaged, or untracked changes since `origin/main` (or `--base <ref>`). Use `--dry-run` to print the plan. |
+| Types, Zod schemas, lint | Shapes, exhaustive cases, forbidden APIs. No test repeats them. |
+| `packages/core/src/**/*.test.ts` | The rules: imports, prompt assembly, lorebooks, memory, cast, figures. |
+| `apps/web/src/**/*.test.ts(x)` | Store and helper logic without a browser. |
+| `apps/server/test/*.test.ts` | Routes in process: storage, encryption, isolation between users, the boundary, failures of the services behind them. |
+| `e2e/*.spec.ts` | A few journeys for each feature, what only a real browser does (scroll following, keyboards, focus, policy, axe at phone and desktop width) and the [retention matrix](#retention-matrix). |
 
-Each Playwright test uses a fresh username on checkout-derived ports to avoid
-worktree collisions. `prompt-behavior`, `vast-lorebook`, and `art-transport`
-run in a single-worker serial project to isolate scripted queues and large
-payloads. Playwright retries a failed test once in isolation at the end; a
-test that passes only on retry is marked flaky and **fails the suite**.
-First-failure traces keep DOM snapshots and HAR data without screenshots.
-`figure-studio` draws a [3D figure](FIGURE.md) in full Chromium and needs a
-GPU.
+Copy, class names, pixel values, animation timings, prompt wording and
+combinations that take one path have no tests. A new case extends a table or a
+journey before it becomes a test of its own, and a change removes the tests it
+makes redundant.
 
-Playwright defaults to 75% of logical CPUs; override with
-`bun run test:affected --workers 2`. Run specific specs via
-`EPHEMERA_E2E_SPECS=characters.spec.ts bun run test:e2e` (unknown names fail
-before startup; both test execution and retention teardown use this filter).
-`e2e/areas.ts` maps source prefixes and specs (`SOURCE_AREAS`, `SPEC_AREAS`),
-and `scripts/affected/graph.ts` traces transitive runtime imports (excluding
-type-only imports). Shared or unplaced changes, deleted specs, and dependency
-or config edits select the full suite.
+| Command | Runs |
+|---|---|
+| `bun run test <files>` | The named unit test files. `--project` takes `core`, `server`, `web`, `figure`, `scripts` or `infra`. |
+| `bun run test:affected` | What a change calls for: typecheck, lint, unit tests, `audit:persistence` and the browser specs of the areas that own the changed files. The change is every committed, uncommitted and untracked file against `origin/main` (`--base <ref>`). `--dry-run` prints the plan, `--no-e2e` leaves the browser out, `--workers` sets Playwright's. |
+| `bun run check` | Typecheck, lint, all unit tests and `audit:persistence`. |
+| `bun run test:e2e` | Builds and audits the SPA, then runs every browser spec, or those named in `EPHEMERA_E2E_SPECS=chat.spec.ts,events.spec.ts`. |
 
-Unit tests wait on no production timers (`core` uses `isolate: false`;
-`server` and `web` keep per-file isolation). Lint forbids arbitrary sleeps
-and `networkidle` waits in Playwright specs.
+`e2e/areas.ts` is the one table of product areas: the source each is made of
+and the specs that prove it. A change runs the specs of the areas that own its
+files, not of everything that imports them, since types and unit tests answer
+for the users of a module. Source without an area, dependencies and compiler
+configuration take every spec. The `figure` project builds and settles bodies
+and takes most of the unit suite's time, so it runs only for figure and
+dependency changes.
+
+Each browser test signs in as a user of its own and runs beside the others, on
+ports derived from the checkout. The mock model and ComfyUI servers live in
+`e2e/support`. A failed test runs once more alone at the end. One that passes
+then counts as flaky and still fails the run, with a trace of the first
+failure. `figure-studio` and `figure-portrait` draw a [3D figure](FIGURE.md)
+in full Chromium and need a GPU. Unit tests wait on no production timer, and
+lint forbids sleeps and `networkidle` in specs outside `e2e/support/waits.ts`.
 
 ## Native files
 
@@ -261,139 +272,34 @@ How [Principle 1](PRINCIPLES.md#1-zero-retention) is enforced at each hop:
   and outputs in lease-scoped memory and removes them on release.
 - Automated checks: `scripts/persistence-audit.ts`
   (`scripts/persistence-audit.json`) audits dependencies, source, HTML, and
-  built SPA. The 69-row retention matrix below checks browser and server hops;
-  `e2e/retention.spec.ts` also checks affinity ID isolation.
+  built SPA. The retention matrix below checks browser and server hops.
 
 ### Retention matrix
 
-Each row sends a runtime canary (`zqcanary7w-<label>-<id>`), first proves the
-canary reached the target surface, and then scans every applicable hop (raw
-UTF-8, UTF-16LE, and all three base64 alignment offsets, verified by a
-positive control in `e2e/server-writes.check.ts`). Any hop that cannot be
-inspected fails as unverified.
+`MATRIX_ROWS` in `e2e/retention-matrix.ts` lists every row: a class of content
+or a way it ends, its canary label and the spec that produces it. Rows share a
+browser profile in journeys (`journey` in `e2e/support/retention.ts`). Each row
+proves its canary (`zqcanary7w-<label>-<id>`) reached its surface. The hops are
+then scanned for raw UTF-8, UTF-16LE and base64 forms. A hit names its rows,
+and a hop that cannot be read fails as unverified.
 
-Inspected hops:
+- After each row: `B-store` (localStorage, sessionStorage, IndexedDB, cookies,
+  Cache Storage, OPFS, storage buckets, service workers, `window.name`) and
+  `B-url` (URL, `history.state`, Navigation API entries).
+- When a page is left: `B-bf` goes away and back. The page must be empty, and
+  either restored or refused for `response-cache-control-no-store`.
+- At the end of a journey: `B-clip` (a clipboard sentinel is untouched) and
+  `B-disk` (raw bytes of the closed profile, compressed records not decoded).
+- Once per run, in `e2e/server-writes.check.ts`: `S-data` (raw bytes, and every
+  user's encrypted files decrypted), `S-tmp`, `S-log`, `S-home`, and `S-repo`
+  (repository files modified during the run).
 
-- `B-store` checks `localStorage`, `sessionStorage`, `IndexedDB`, cookies
-  (including HttpOnly), Cache Storage, OPFS, named storage buckets, service
-  workers, and `window.name`.
-- `B-url` checks the current URL, `history.state`, and Navigation API entries.
-- `B-bf` navigates away and back; a restored page must be empty or report
-  `response-cache-control-no-store`. `e2e/chat.spec.ts` also checks `pagehide`.
-- `B-clip` verifies a pre-written clipboard sentinel remains untouched.
-- `B-disk` scans raw bytes in the closed persistent browser profile directory
-  (compressed records are not decoded; read alongside `B-store`).
-- `S-data` scans raw bytes in the data directory and decrypts every
-  `users/<name>/ephemera.sqlite.enc`, portrait, album file, and temp file with
-  the test key (`dataDirContaining` in `e2e/support/scan.ts`). Undecryptable
-  files fail as unverified.
-- `S-tmp`, `S-log`, `S-home`, and `S-repo` scan server `TMPDIR`, stdout and
-  stderr, `HOME`, and repo files modified during the run (excluding `.git`,
-  `node_modules`, `.e2e`, and test reports or traces).
-
-| Row (class or failure path) | Label | B-store | B-url | B-bf | B-clip | B-disk | S-data | S-tmp | S-log | S-home | S-repo |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| Input (sent message) | `in` | M | M | M | M | M | S | S | S | S | S |
-| Draft | `draft` | M | M | M | M | M | S | S | S | S | S |
-| Output | `out` | M | M | M | M | M | S | S | S | S | S |
-| Reasoning | `think` | M | M | M | M | M | S | S | S | S | S |
-| Character's Note, and the chat sent beside it | `cnote` | M | M | M | M | M | S | S | S | S | S |
-| Inspector prompt (last sent, preview) | `prompt` | M | M | M | M | M | S | S | S | S | S |
-| Lorebook activation, matched text, from the card's book and a linked library book | `lore` | M | M | M | M | M | S | S | S | S | S |
-| Lorebook timed effects (sticky and cooldown state) | `timed` | M | M | M | M | M | S | S | S | S | S |
-| Event state, and an event's text as filled for a request | `event` | M | M | M | M | M | S | S | S | S | S |
-| Local and global macro variables | `macro` | M | M | M | M | M | S | S | S | S | S |
-| Swipes | `swipe` | M | M | M | M | M | S | S | S | S | S |
-| Edits | `edit` | M | M | M | M | M | S | S | S | S | S |
-| Continuations | `cont` | M | M | M | M | M | S | S | S | S | S |
-| Impersonated drafts | `imp` | M | M | M | M | M | S | S | S | S | S |
-| Upstream error | `err` | M | M | M | M | M | S | S | S | S | S |
-| Cancellation (Stop) | `stop` | M | M | M | M | M | S | S | S | S | S |
-| Clear during streaming | `clear` | M | M | M | M | M | S | S | S | S | S |
-| Connection lost mid-reply (the server holds the reply; the tab reads on) | `drop` | M | M | M | M | M | S | S | S | S | S |
-| Oversized chat (413, and a prompt past the window) | `big` | M | M | M | M | M | S | S | S | S | S |
-| Back/forward | `bf` | M | M | M | n/a | M | S | S | S | S | S |
-| Reload | `reload` | M | M | n/a | M | M | S | S | S | S | S |
-| Session expiry mid-send | `expiry` | M | M | M | M | M | S | S | S | S | S |
-| Server restart mid-stream | `rst` | R | R | R | R | R | R | R | R | R | S |
-| Malformed requests | `bad` | n/a | n/a | n/a | n/a | n/a | S | S | S | S | S |
-| Memory: the remembered span | `mem` | M | M | M | M | M | S | S | S | S | S |
-| Memory: upstream error | `memerr` | M | M | M | M | M | S | S | S | S | S |
-| Memory: Clear mid-call | `memclear` | M | M | M | M | M | S | S | S | S | S |
-| Memory: a span folded in a request | `memfold` | M | M | M | M | M | S | S | S | S | S |
-| Memory cast: source turns and scene state | `memcast` | CA | CA | CA | CA | CA | S | S | S | S | S |
-| Cast register: the keeper's answer | `cast` | CA | CA | CA | CA | CA | S | S | S | S | S |
-| Cast register: keeper upstream error | `casterr` | CA | CA | CA | CA | CA | S | S | S | S | S |
-| Cast register: Clear mid-call | `castclear` | CA | CA | CA | CA | CA | S | S | S | S | S |
-| Cast register: an owner correction | `castedit` | CA | CA | CA | CA | CA | S | S | S | S | S |
-| Cast sheet: character data | `castsheet` | CA | CA | CA | CA | CA | S | S | S | S | S |
-| Creation drafts: success before Keep | `crok` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: Discard | `crdiscard` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: Rewrite | `crrewrite` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: automatic retry | `crretry` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: Stop mid-stream | `crstop` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: upstream error | `crerr` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: ComfyUI error | `crcomfy` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: navigation away | `crnav` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: brainstorm | `crbrain` | C | C | C | C | C | S | S | S | S | S |
-| Creation drafts: reload | `crreload` | C | C | n/a | C | C | S | S | S | S | S |
-| Creation drafts: server restart mid-generation | `crrst` | CR | CR | CR | CR | CR | CR | CR | CR | CR | S |
-| Rework drafts: review before Apply | `rwok` | W | W | W | W | W | S | S | S | S | S |
-| Rework drafts: Discard | `rwdiscard` | W | W | W | W | W | S | S | S | S | S |
-| Rework drafts: Stop mid-stream | `rwstop` | W | W | W | W | W | S | S | S | S | S |
-| Rework drafts: upstream error | `rwerr` | W | W | W | W | W | S | S | S | S | S |
-| Rework drafts: navigation away | `rwnav` | W | W | W | W | W | S | S | S | S | S |
-| Rework drafts: reload | `rwreload` | W | W | n/a | W | W | S | S | S | S | S |
-| Rework drafts: Apply with a rejected change | `rwapply` | W | W | W | W | W | S | S | S | S | S |
-| Collection rework drafts: review before Apply | `rcok` | W | W | W | W | W | S | S | S | S | S |
-| Collection rework drafts: Discard | `rcdiscard` | W | W | W | W | W | S | S | S | S | S |
-| Collection rework drafts: navigation away | `rcnav` | W | W | W | W | W | S | S | S | S | S |
-| Collection rework drafts: reload | `rcreload` | W | W | n/a | W | W | S | S | S | S | S |
-| Collection rework drafts: Apply with a rejected change | `rcapply` | W | W | W | W | W | S | S | S | S | S |
-| Sheet art: candidates before Use | `saok` | SA | SA | SA | SA | SA | S | S | S | S | S |
-| Sheet art: Use as portrait | `sause` | SA | SA | SA | SA | SA | S | S | S | S | S |
-| Scene picture: painted | `scene` | P | P | P | P | P | S | S | S | S | S |
-| Scene picture: ComfyUI error | `sceneerr` | P | P | P | P | P | S | S | S | S | S |
-| Scene picture: a selected passage | `scenepassage` | P | P | P | P | P | S | S | S | S | S |
-| Scene picture: Stop mid-paint | `scenestop` | P | P | P | P | P | S | S | S | S | S |
-| Scene picture: Clear mid-paint | `sceneclear` | P | P | P | P | P | S | S | S | S | S |
-| Imported workflow: the prompt place's text | `wf` | WF | WF | WF | WF | WF | S | S | S | S | S |
-| Image card: kept | `icok` | n/a | n/a | n/a | n/a | n/a | I | I | I | I | I |
-| Image card: upstream error | `icerr` | n/a | n/a | n/a | n/a | n/a | I | I | I | I | I |
-| Image card: unusable answer | `icinvalid` | n/a | n/a | n/a | n/a | n/a | I | I | I | I | I |
-| Image card: caller disconnect | `icstop` | n/a | n/a | n/a | n/a | n/a | I | I | I | I | I |
-
-Producer legend (`MATRIX_ROWS` in `e2e/retention-matrix.ts`, marker files in
-`.e2e/classes/`):
-
-- `M` (`e2e/retention.spec.ts`): browser chat, memory, timed lorebook, event,
-  macro, drop/reconnect (`drop` cuts connection 3 times plus Stop while
-  reconnecting), malformed API (`bad`), and session expiry (`expiry`, via
-  `e2e/support/signin.ts`).
-- `S` (`e2e/server-writes.check.ts`): teardown scanning both main and serial
-  server hops plus positive controls.
-- `R` (`e2e/restart.spec.ts`): dedicated server process under `.e2e/restart/`
-  killed with SIGKILL and SIGTERM mid-stream, then restarted.
-- `CA` (`e2e/cast-retention.spec.ts`): cast keeper, errors, Clear mid-call,
-  corrections, memory cast context, and cast sheet persistence.
-- `C` and `CR` (`e2e/creator-retention.spec.ts`): creation drafts,
-  brainstorms, ComfyUI cleanup, plus `crrst` (dedicated process under
-  `.e2e/creator-restart/` killed with SIGTERM and SIGKILL, verifying plain
-  ComfyUI's hard-kill residual risk). `e2e/creator.spec.ts` also verifies Keep
-  persists only the final card and chosen portrait.
-- `W` (`e2e/rework-retention.spec.ts`): single-card and collection rework
-  drafts, rejections, and Apply.
-- `SA` (`e2e/sheet-art-retention.spec.ts`): saved-character New art candidates
-  and Use as portrait (verifying unpicked candidates and vision JPEGs vanish).
-- `P` (`e2e/scene-retention.spec.ts`): scene pictures on private worker, album
-  WebP encryption, errors, passages, Stop, and Clear.
-- `WF` (`e2e/workflows-retention.spec.ts`): imported workflow prompt text
-  stripped to `{{prompt}}` on Save.
-- `I` (`e2e/image-card-retention.spec.ts`): server-only Atelier integration
-  requests (kept card and re-encoded portrait only; notes, direction, and
-  vision JPEG vanish).
-- `n/a`: path does not reach that hop. Process RAM, swap, and browser
-  internals remain outside local matrix claims.
+Image cards and malformed requests never touch a tab, so they have server hops
+only. `e2e/restart.spec.ts` stops servers of its own with SIGTERM and SIGKILL
+and scans their hops itself. Content without a canary (image fragments, stored
+memories) is looked for by value, with stored data as the positive control. In
+a whole run a missing row fails. A focused run skips the rows of specs it left
+out. Process RAM, swap and browser internals stay outside the matrix.
 
 ### Deployment checks
 
@@ -530,8 +436,9 @@ Run from `infra/docker` in a clean checkout of the target commit:
    ```
    Check health probes with
    `docker container inspect --format '{{json .State.Health}}' ephemera`
-   (the container keeps no stdout logs by design), then test sign-in in a
-   browser. Keep `ephemera:previous` until verification passes.
+   (the container keeps no stdout logs by design). A healthy container that
+   passes the contract is a finished deploy. After the first one, also sign in
+   once through your proxy.
 7. Roll back if needed. Stop the container. If upgrades may have modified
    databases, move live `users/` aside for inspection and restore the
    snapshot's `users/` directory as an exact copy (not an overlay). Retag the
@@ -600,7 +507,7 @@ shortcuts, and runs `setup` (or `update` on reruns).
 Ephemera targets current Chromium-based browsers on desktop and Android, and
 Safari on iPhone from iOS 27, in the browser and as a Home Screen app.
 Playwright tests run against bundled desktop Chromium, where
-`touch-keyboard` plays the order in which Safari lays out, scrolls and
+`story-scroll` plays the order in which Safari lays out, scrolls and
 observes; what only Safari paints (its bars, its share sheet) is checked by
 hand on an iPhone or its simulator. The simulator offers no WebGPU, so
 [3D figures](FIGURE.md) need a real one.

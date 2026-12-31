@@ -6,7 +6,7 @@ import { expect, unsafe } from "./test.ts";
 
 /*
  * A character's album as the owner meets it (e2e/album.spec.ts,
- * e2e/scene-retention.spec.ts).
+ * e2e/pictures-retention.spec.ts).
  */
 
 /** The album as the server keeps it. */
@@ -17,7 +17,7 @@ export async function storedAlbum(request: APIRequestContext, characterId: strin
 }
 
 /** Paints a picture of the character by the scene route, as a chat asks for it; its id in the album. */
-export async function paintInto(request: APIRequestContext, characterId: string): Promise<string> {
+async function paintInto(request: APIRequestContext, characterId: string): Promise<string> {
   const picture = crypto.randomUUID();
   const response = await request.post("/api/scene", {
     headers: unsafe(),

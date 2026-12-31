@@ -13,13 +13,7 @@ import type { ReworkCard } from "./schema.ts";
  */
 
 /** The text fields a change can name directly; `characterNote` is the note's prompt. */
-export const TEXT_KEYS = [
-  "name",
-  "description",
-  "firstMessage",
-  "creatorNotes",
-  "characterNote",
-] as const;
+const TEXT_KEYS = ["name", "description", "firstMessage", "creatorNotes", "characterNote"] as const;
 export type TextKey = (typeof TEXT_KEYS)[number];
 
 /** The parts of a lorebook entry a change can name: its content, title or keywords. */

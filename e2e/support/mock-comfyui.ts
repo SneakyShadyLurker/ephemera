@@ -3,7 +3,7 @@
  * recorded queue, history and lease state) behind a real HTTP and WebSocket
  * port, in memory only. Each test makes a scope of its own under
  * `/__scopes/<id>` and saves `http://127.0.0.1:<port>/c/<id>` as the address,
- * so serial groups running side by side never share one. A scope's run sends
+ * so tests running side by side never share one. A scope's run sends
  * as many portraits as the graph's batch (four, or a scene's one) whose
  * marks follow from the image prompt's mark (e2e/support/creator-fixtures.ts);
  * it can be told to fail or to stall, or to paint ones that differ in their
@@ -14,7 +14,7 @@ import type { ComfySocket } from "../../apps/server/src/comfyui/socket.ts";
 import { fakeComfyui } from "../../apps/server/test/fake-comfyui.ts";
 import { CREATOR_ART } from "../../packages/core/src/creator/limits.ts";
 import { baseOf, mark, noisyPortraitPng, portraitPng } from "./creator-fixtures.ts";
-import { COMFYUI_PORT, SERIAL_COMFYUI_PORT } from "./env.ts";
+import { COMFYUI_PORT } from "./env.ts";
 
 export interface ScopeOptions {
   mode?: "plain" | "private";
@@ -22,16 +22,10 @@ export interface ScopeOptions {
   fail?: boolean;
   /** The run samples until it is interrupted or its lease released. */
   stall?: boolean;
-  /** `fail`, `stall` and `hold` begin once this many pictures were painted: none without it. */
+  /** `fail` and `stall` begin once this many pictures were painted: none without it. */
   after?: number;
-  /** A submitted prompt waits, unanswered, until the scope is released (a plain instance's only). */
-  hold?: boolean;
   /** Each portrait's top rows are random pixels, so the four differ and each is unique to its run. */
   distinct?: true;
-  /** Actual incompressible PNGs above 4MiB, within the image and batch caps. */
-  large?: boolean;
-  dropSocket?: boolean;
-  silent?: boolean;
   /**
    * A stock ComfyUI's `/object_info`, such as a workflow fixture's
    * `object_info.json`: its classes, `output_node` flags and model files are
@@ -57,15 +51,8 @@ export interface ScopeState {
   containing: number;
 }
 
-interface Scope {
-  fake: Fake;
-  /** Settles once a prompt may go in; null when none waits any more. */
-  gate: () => Promise<void> | null;
-  release: () => void;
-}
-
 type Fake = ReturnType<typeof fakeComfyui>;
-const scopes = new Map<string, Scope>();
+const scopes = new Map<string, Fake>();
 
 /** The submitted graph's `batch_size`: four for card art, one for a scene picture. */
 function batchSize(graph: unknown): number {
@@ -81,15 +68,13 @@ function batchSize(graph: unknown): number {
 }
 
 /** The graph's batch of portraits marked from the image prompt in it; `distinct`: noisy ones. */
-function portraits(graph: unknown, distinct: boolean, large: boolean, index: number): Uint8Array[] {
+function portraits(graph: unknown, distinct: boolean, index: number): Uint8Array[] {
   const base = baseOf(JSON.stringify(graph), "prompt") ?? "unmarked";
   const paint = distinct ? noisyPortraitPng : portraitPng;
   // H3 paints one picture per job, including scenes without an EmptyImage.
   const h3 = JSON.stringify(graph).includes('"class_type":"MiniMaxH3ImageConditioning"');
   return Array.from({ length: h3 ? 1 : batchSize(graph) }, (_, i) =>
-    large
-      ? noisyPortraitPng(mark(base, `img${h3 ? index : i}`), CREATOR_ART.height)
-      : paint(mark(base, `img${h3 ? index : i}`)),
+    paint(mark(base, `img${h3 ? index : i}`)),
   );
 }
 
@@ -140,11 +125,9 @@ function bridge(fake: Fake, url: string, authorization: string | null): Bridge {
   return link;
 }
 
-const port = process.argv[2] === "serial" ? SERIAL_COMFYUI_PORT : COMFYUI_PORT;
-
 Bun.serve({
   hostname: "127.0.0.1",
-  port,
+  port: COMFYUI_PORT,
   idleTimeout: 0,
   async fetch(request, server) {
     const url = new URL(request.url);
@@ -154,13 +137,9 @@ Bun.serve({
         const options = (await request.json()) as ScopeOptions;
         let picture = 0;
         const due = () => picture >= (options.after ?? 0);
-        const released = Promise.withResolvers<void>();
-        let held = options.hold === true;
         const fake = fakeComfyui({
           installedWorkflow: "h3-image",
           mode: options.mode ?? "plain",
-          dropSocket: options.dropSocket === true,
-          silent: options.silent === true,
           // Read as each prompt runs, so they can begin part way through a batch.
           get executionError() {
             return options.fail === true && due();
@@ -169,22 +148,10 @@ Bun.serve({
             return options.stall === true && due();
           },
           images: (graph) =>
-            portraits(
-              graph,
-              options.distinct === true,
-              options.large === true,
-              picture++ % CREATOR_ART.count,
-            ),
+            portraits(graph, options.distinct === true, picture++ % CREATOR_ART.count),
           ...(options.objectInfo === undefined ? {} : { objectInfo: options.objectInfo }),
         });
-        scopes.set(control, {
-          fake,
-          gate: () => (held && due() ? released.promise : null),
-          release: () => {
-            held = false;
-            released.resolve();
-          },
-        });
+        scopes.set(control, fake);
         return new Response(null, { status: 204 });
       }
       if (request.method === "DELETE") {
@@ -193,18 +160,13 @@ Bun.serve({
       }
       const found = scopes.get(control);
       if (found === undefined) return new Response(null, { status: 404 });
-      if (request.method === "POST") {
-        found.release();
-        return new Response(null, { status: 204 });
-      }
-      return Response.json(scopeState(found.fake, url.searchParams.get("contains") ?? ""));
+      return Response.json(scopeState(found, url.searchParams.get("contains") ?? ""));
     }
     const [, scope, path] = /^\/c\/([\w-]+)(\/.*)$/.exec(url.pathname) ?? [];
-    const found = scope === undefined ? undefined : scopes.get(scope);
-    if (path === undefined || found === undefined) {
+    const fake = scope === undefined ? undefined : scopes.get(scope);
+    if (path === undefined || fake === undefined) {
       return new Response("not found", { status: 404 });
     }
-    const { fake } = found;
     // The fake sees ComfyUI's own paths, as the client would send them to a real instance.
     const forwarded = `http://comfyui.mock${path}${url.search}`;
     if (path === "/ws") {
@@ -216,7 +178,6 @@ Bun.serve({
       return new Response("upgrade failed", { status: 400 });
     }
     const body = request.method === "GET" ? null : await request.arrayBuffer();
-    if (path === "/prompt" && request.method === "POST") await found.gate();
     return fake.fetch(
       new Request(forwarded, { method: request.method, headers: request.headers, body }),
     );

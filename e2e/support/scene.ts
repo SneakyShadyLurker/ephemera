@@ -16,7 +16,7 @@ import type { UpstreamRecordView } from "./upstream.ts";
 
 /*
  * Picture this scene as the owner drives it (e2e/scene.spec.ts,
- * e2e/scene-retention.spec.ts): a chat with a saved character from a
+ * e2e/pictures-retention.spec.ts): a chat with a saved character from a
  * non-canary `kept-` base, whose line carries a `-steer` mark. The scene
  * source holds the card's `-card` mark before the excerpt, and the line's
  * mark outranks it, so the image prompt carries `<base>-prompt` and the one

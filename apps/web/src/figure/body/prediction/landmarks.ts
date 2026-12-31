@@ -61,7 +61,7 @@ function bounds(points: Float32Array) {
 
 /** Combine native, mirrored and wider views as in PhotoHuman. Disagreement
  * increases uncertainty even when the network was confident on each view. */
-export function combine(views: Float32Array[], marks: Uint16Array) {
+function combine(views: Float32Array[], marks: Uint16Array) {
   const out = new Float32Array(3 * marks.length);
   marks.forEach((mark, i) => {
     const at = 3 * mark;

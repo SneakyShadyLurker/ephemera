@@ -221,7 +221,7 @@ interface OpeningSource {
  */
 export function NotebookEditor({
   fields,
-  readOnly = false,
+  readOnly,
   persona,
   source,
   onChange,
@@ -230,14 +230,14 @@ export function NotebookEditor({
   onSectionTarget,
 }: {
   fields: NotebookFields;
-  readOnly?: boolean;
+  readOnly: boolean;
   /** Whom the story is told to: who `{{user}}` stands for now. */
-  persona?: string | undefined;
-  /** Regenerate's source; without one the opening is edited by hand alone. */
-  source?: OpeningSource;
+  persona: string | undefined;
+  /** Regenerate's source. */
+  source: OpeningSource;
   onChange: (patch: Partial<NotebookFields>) => void;
-  onCommit?: () => Promise<boolean>;
-  saveStatus?: SaveStatus;
+  onCommit: () => Promise<boolean>;
+  saveStatus: SaveStatus;
   onSectionTarget: RegisterMemorySection;
 }) {
   const situationId = useId();
@@ -248,12 +248,12 @@ export function NotebookEditor({
   /** What was edited last, a list's line by its number or the list for a line removed: it says how its save stands. */
   const [edited, setEdited] = useState<string | null>(null);
   const saved = (key: string): ReactNode =>
-    edited === key && saveStatus ? <InlineSave status={saveStatus} noun="notebook" /> : null;
+    edited === key ? <InlineSave status={saveStatus} noun="notebook" /> : null;
   return (
     <div
       className="group/notebook grid gap-6"
       onBlurCapture={() => {
-        void onCommit?.();
+        void onCommit();
       }}
     >
       <fieldset
@@ -401,7 +401,7 @@ function OpeningField({
   readOnly: boolean;
   write: OpeningWrite;
   dispatch: (event: OpeningWriteEvent) => void;
-  source: OpeningSource | undefined;
+  source: OpeningSource;
   onChange: (opening: string) => void;
   /** How the last edit's save stands, beside the field. */
   saved: ReactNode;
@@ -413,15 +413,13 @@ function OpeningField({
   const coarse = useCoarsePointer();
   const settings = useSettings();
   const running = useRef<AbortController | null>(null);
-  const characterId = source?.characterId;
-  // Leaving the screen, or another character, ends the call; its answer goes nowhere.
+  // Leaving the screen, or another character (the book remounts), ends the call; its answer goes nowhere.
   useEffect(() => {
-    if (characterId === undefined) return;
     return () => {
       running.current?.abort();
       running.current = null;
     };
-  }, [characterId]);
+  }, []);
   // Memory turning off ends the call too: its answer would land in a notebook closing.
   useEffect(() => {
     if (!readOnly || running.current === null) return;
@@ -430,17 +428,14 @@ function OpeningField({
     dispatch({ type: "stopped" });
   }, [readOnly, dispatch]);
   const writing = write.kind === "writing";
-  const reason =
-    source === undefined
-      ? null
-      : regenerateReason({
-          name: source.name,
-          on: source.on,
-          remembered: source.remembered,
-          model: openingRequestFor(settings)?.model ?? null,
-        });
+  const reason = regenerateReason({
+    name: source.name,
+    on: source.on,
+    remembered: source.remembered,
+    model: openingRequestFor(settings)?.model ?? null,
+  });
   const regenerate = async () => {
-    if (source === undefined || writing || readOnly) return;
+    if (writing || readOnly) return;
     running.current?.abort();
     const controller = new AbortController();
     running.current = controller;
@@ -482,7 +477,7 @@ function OpeningField({
     onChange(outcome.opening);
   };
   const note = write.kind === "failed" ? openingFailureNote(write.reason) : null;
-  const button = source !== undefined && (
+  const button = (
     <Button
       variant="quiet"
       className={cn(OPENING_ACTION, "-mr-2")}
@@ -506,8 +501,7 @@ function OpeningField({
         <label id={labelId} htmlFor={fieldId} className={cn(MARGIN_LABEL, SECTION_LABEL, "mb-0")}>
           {MEMORY_SECTIONS.opening}
         </label>
-        {button !== false &&
-          (reason === null || coarse ? button : <Tooltip label={reason}>{button}</Tooltip>)}
+        {reason === null || coarse ? button : <Tooltip label={reason}>{button}</Tooltip>}
       </div>
       <div className="grid gap-1">
         {/* While it is written, one light passes along the field's lower edge; the others hold still. */}
@@ -536,7 +530,7 @@ function OpeningField({
           className="flex flex-wrap items-center gap-x-1 empty:hidden [&>p]:py-1.5"
         >
           {writing && (
-            <p className="sr-only">Writing a new opening from what {source?.name} remembers…</p>
+            <p className="sr-only">Writing a new opening from what {source.name} remembers…</p>
           )}
           {write.kind === "done" && (
             <>
@@ -556,7 +550,7 @@ function OpeningField({
               </Button>
             </>
           )}
-          {note !== null && source !== undefined && (
+          {note !== null && (
             <>
               <p className="text-pretty">{note.text}</p>
               {note.action === "retry" ? (
@@ -592,7 +586,7 @@ function OpeningField({
  * given (Backspace's line before), else the line that takes its place, else
  * the line before; null when none is left, for the Add button.
  */
-export function focusAfterRemoval(at: number, length: number, then?: number): number | null {
+function focusAfterRemoval(at: number, length: number, then?: number): number | null {
   const left = length - 1;
   if (left === 0) return null;
   return Math.min(then ?? at, left - 1);
@@ -625,7 +619,7 @@ function Lines({
   pending: boolean;
   /** `at` is the line whose words changed; none for one added or removed. */
   onChange: (lines: string[], at?: number) => void;
-  onCommit?: (() => Promise<boolean>) | undefined;
+  onCommit: () => Promise<boolean>;
   /** How the last edit's save stands, beside its line, or without one, beside the list. */
   saved: (at?: number) => ReactNode;
 }) {
@@ -671,7 +665,7 @@ function Lines({
                 className="group/line grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-start gap-1 border-rush border-b py-1"
               >
                 <ProseField
-                  onBlur={() => void onCommit?.()}
+                  onBlur={() => void onCommit()}
                   ref={(element) => {
                     fields.current[at] = element;
                   }}

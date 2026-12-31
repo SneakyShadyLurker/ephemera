@@ -1,11 +1,11 @@
 import { areaNormals, type BodyModel, inRegion, long } from "./model.ts";
 import type { Work } from "./work.ts";
 
-export const COLLIDER_CELL = 0.011;
+const COLLIDER_CELL = 0.011;
 /** Cells around each skin vertex that learn their distance to it. */
 const REACH = 3;
 /** Metres reported where no skin is near. */
-export const COLLIDER_FAR = 0.06;
+const COLLIDER_FAR = 0.06;
 
 /** Distances to the skin at the corners of cubes, `cell` metres apart. */
 export interface Grid {

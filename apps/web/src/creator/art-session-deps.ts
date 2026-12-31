@@ -41,7 +41,7 @@ export async function prepare<T>(
 }
 
 /** Reuse the picker's catalog, but never wait on a paused query or overwrite a newer answer. */
-export async function modelInfo(model: string, signal: AbortSignal) {
+async function modelInfo(model: string, signal: AbortSignal) {
   const key = modelsQuery.queryKey;
   try {
     const models = await prepare(

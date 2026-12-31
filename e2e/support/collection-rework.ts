@@ -23,7 +23,6 @@ export async function createCollection(
     name: string;
     script: CollectionScript;
     gate?: boolean;
-    creator?: string;
     tags?: string[];
   }[],
 ): Promise<string[]> {
@@ -68,8 +67,7 @@ export async function releaseGate(requestBase: string) {
 }
 
 /** The gallery's AI Rework: the header action from tablet up, beside Filter and order on phones. */
-export const reworkEntry = (page: Page) =>
-  page.getByRole("button", { name: "AI Rework", exact: true });
+const reworkEntry = (page: Page) => page.getByRole("button", { name: "AI Rework", exact: true });
 
 /** Opens the screen from the gallery; the request field has focus on a fine pointer. */
 export async function openCollectionRework(page: Page) {
@@ -88,20 +86,16 @@ export const dockLine = (page: Page) => collectionDock(page).locator("p").first(
 export const rows = (page: Page) =>
   page.getByRole("list", { name: "Characters" }).getByRole("listitem");
 
-/** The row holding `text`: a name, or a creator caption where names repeat. */
+/** The row holding `text`, such as a name. */
 export const row = (page: Page, text: string) => rows(page).filter({ hasText: text });
 
 /** A row's disclosure: the button named by its name, caption and status. */
 export const rowButton = (page: Page, text: string) =>
   row(page, text).locator("button[aria-expanded]").first();
 
-/** A card's review, labelled by its name (and caption where names repeat). */
+/** A card's review, labelled by its name. */
 export const review = (page: Page, label: string) =>
   page.getByRole("group", { name: label, exact: true });
-
-/** The review filter's radio, named with its count. */
-export const showFilter = (page: Page, name: string) =>
-  page.getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name, exact: true });
 
 /** Writes the request, picks the model and sends it; the dock's line then has focus. */
 export async function submitCollection(

@@ -38,7 +38,7 @@ export function useKeeping(item: SceneItem | undefined): Keeping {
 }
 
 /** The sentence for a dialog that closes the chat, "" when it has no finished picture. */
-export function keepingText(pictures: readonly Keeping[]): string {
+function keepingText(pictures: readonly Keeping[]): string {
   const count = pictures.length;
   const [kept, unknown] = (["kept", "unknown"] as const).map(
     (state) => pictures.filter((own) => own === state).length,

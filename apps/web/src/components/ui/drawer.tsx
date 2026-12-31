@@ -8,7 +8,8 @@ import { cn } from "@/lib/cn";
 type DrawerContextProps = {
   keyboardAware: boolean;
   showSwipeHandle: boolean;
-  swipeDirection: NonNullable<DrawerPrimitive.Root.Props["swipeDirection"]>;
+  /** A bottom sheet goes down, a side panel right. */
+  swipeDirection: "down" | "right";
 };
 
 const DrawerContext = React.createContext<DrawerContextProps | null>(null);
@@ -29,14 +30,16 @@ function Drawer({
   showSwipeHandle = false,
   swipeDirection = "down",
   ...props
-}: Omit<DrawerPrimitive.Root.Props, "modal" | "snapPoints"> & {
+}: Omit<DrawerPrimitive.Root.Props, "modal" | "snapPoints" | "swipeDirection"> & {
   /**
    * A bottom sheet with form fields: the focused field is kept in view
    * above a software keyboard, and the sheet rises over it, its header and
    * footer in place while the body scrolls (Base UI's VirtualKeyboardProvider).
    */
   keyboardAware?: boolean;
+  /** On a bottom sheet only. */
   showSwipeHandle?: boolean;
+  swipeDirection?: DrawerContextProps["swipeDirection"];
 }) {
   return (
     <DrawerContext value={{ keyboardAware, showSwipeHandle, swipeDirection }}>
@@ -76,7 +79,7 @@ function DrawerSwipeHandle({ className, ...props }: React.ComponentProps<"div">)
       data-slot="drawer-swipe-handle"
       aria-hidden="true"
       className={cn(
-        "relative z-(--z-raised) flex shrink-0 cursor-grab transition-opacity duration-(--duration-arrive) ease-fade group-data-nested-drawer-open/drawer-popup:opacity-0 group-data-nested-drawer-swiping/drawer-popup:opacity-100 group-data-[swipe-axis=x]/drawer-popup:h-full group-data-[swipe-axis=x]/drawer-popup:w-3 group-data-[swipe-axis=x]/drawer-popup:items-center group-data-[swipe-axis=y]/drawer-popup:h-4 group-data-[swipe-axis=y]/drawer-popup:w-full group-data-[swipe-axis=y]/drawer-popup:justify-center group-data-[swipe-direction=down]/drawer-popup:items-end group-data-[swipe-direction=left]/drawer-popup:order-last group-data-[swipe-direction=left]/drawer-popup:justify-start group-data-[swipe-direction=right]/drawer-popup:justify-end group-data-[swipe-direction=up]/drawer-popup:order-last group-data-[swipe-direction=up]/drawer-popup:items-start after:block after:shrink-0 after:rounded-full after:bg-control-edge group-data-[swipe-axis=x]/drawer-popup:after:h-8 group-data-[swipe-axis=x]/drawer-popup:after:w-1 group-data-[swipe-axis=y]/drawer-popup:after:h-1 group-data-[swipe-axis=y]/drawer-popup:after:w-8 active:cursor-grabbing",
+        "relative z-(--z-raised) flex shrink-0 cursor-grab transition-opacity duration-(--duration-arrive) ease-fade group-data-nested-drawer-open/drawer-popup:opacity-0 group-data-nested-drawer-swiping/drawer-popup:opacity-100 group-data-[swipe-axis=y]/drawer-popup:h-4 group-data-[swipe-axis=y]/drawer-popup:w-full group-data-[swipe-axis=y]/drawer-popup:justify-center group-data-[swipe-direction=down]/drawer-popup:items-end after:block after:shrink-0 after:rounded-full after:bg-control-edge group-data-[swipe-axis=y]/drawer-popup:after:h-1 group-data-[swipe-axis=y]/drawer-popup:after:w-8 active:cursor-grabbing",
         className,
       )}
       {...props}
@@ -106,7 +109,7 @@ function DrawerPopupElement({
 
 function DrawerContent({ className, children, render, ...props }: DrawerPrimitive.Popup.Props) {
   const { keyboardAware, showSwipeHandle, swipeDirection } = useDrawer();
-  const swipeAxis = swipeDirection === "down" || swipeDirection === "up" ? "y" : "x";
+  const swipeAxis = swipeDirection === "down" ? "y" : "x";
 
   const portal = (
     <DrawerPortal data-slot="drawer-portal">
@@ -123,13 +126,13 @@ function DrawerContent({ className, children, render, ...props }: DrawerPrimitiv
           data-swipe-axis={swipeAxis}
           className={cn(
             // Base.
-            "group/drawer-popup pointer-events-auto fixed z-(--z-overlay) m-(--drawer-inset,0px) flex h-(--drawer-content-height) max-h-(--drawer-content-max-height,none) min-h-0 w-(--drawer-content-width,auto) transform-[translate3d(var(--translate-x,0px),var(--translate-y,0px),0)_scale(var(--stack-scale))] flex-col border-rush bg-surface text-ink shadow-overlay transition-[transform,height,opacity,filter] duration-(--duration-panel-in) ease-spring motion-reduce:data-ending-style:opacity-0 motion-reduce:data-ending-style:transform-none motion-reduce:data-starting-style:opacity-0 motion-reduce:data-starting-style:transform-none data-starting-style:will-change-transform data-ending-style:will-change-transform data-swiping:will-change-transform outline-none select-none [interpolate-size:allow-keywords] data-[swipe-direction=down]:rounded-t-xl data-[swipe-direction=down]:border-t data-[swipe-direction=left]:rounded-r-xl data-[swipe-direction=left]:border-r data-[swipe-direction=right]:rounded-l-xl data-[swipe-direction=right]:border-l data-[swipe-direction=up]:rounded-b-xl data-[swipe-direction=up]:border-b",
+            "group/drawer-popup pointer-events-auto fixed z-(--z-overlay) m-(--drawer-inset,0px) flex h-(--drawer-content-height) max-h-(--drawer-content-max-height,none) min-h-0 w-(--drawer-content-width,auto) transform-[translate3d(var(--translate-x,0px),var(--translate-y,0px),0)_scale(var(--stack-scale))] flex-col border-rush bg-surface text-ink shadow-overlay transition-[transform,height,opacity,filter] duration-(--duration-panel-in) ease-spring motion-reduce:data-ending-style:opacity-0 motion-reduce:data-ending-style:transform-none motion-reduce:data-starting-style:opacity-0 motion-reduce:data-starting-style:transform-none data-starting-style:will-change-transform data-ending-style:will-change-transform data-swiping:will-change-transform outline-none select-none [interpolate-size:allow-keywords] data-[swipe-direction=down]:rounded-t-xl data-[swipe-direction=down]:border-t data-[swipe-direction=right]:rounded-l-xl data-[swipe-direction=right]:border-l",
             // Measurements change size instantly under reduced motion, including on close.
             "motion-reduce:transition-opacity",
             // Nested.
             "data-nested-drawer-open:overflow-hidden data-nested-drawer-open:brightness-95",
             // Bleed.
-            "after:pointer-events-none after:absolute after:bg-(--drawer-bleed-background,var(--color-surface)) data-[swipe-axis=x]:after:inset-y-0 data-[swipe-axis=x]:after:w-(--bleed) data-[swipe-axis=y]:after:inset-x-0 data-[swipe-axis=y]:after:h-(--bleed) data-[swipe-direction=down]:after:top-full data-[swipe-direction=left]:after:right-full data-[swipe-direction=right]:after:left-full data-[swipe-direction=up]:after:bottom-full",
+            "after:pointer-events-none after:absolute after:bg-(--drawer-bleed-background,var(--color-surface)) data-[swipe-axis=x]:after:inset-y-0 data-[swipe-axis=x]:after:w-(--bleed) data-[swipe-axis=y]:after:inset-x-0 data-[swipe-axis=y]:after:h-(--bleed) data-[swipe-direction=down]:after:top-full data-[swipe-direction=right]:after:left-full",
             // Sizing.
             "[--drawer-content-height:var(--drawer-height,auto)] data-[swipe-axis=x]:[--drawer-content-width:min(22.5rem,calc(100vw-6rem))] data-[swipe-axis=y]:[--drawer-content-max-height:80dvh] sliver:data-[swipe-axis=y]:[--drawer-content-max-height:100dvh]",
             // Stack.
@@ -145,10 +148,6 @@ function DrawerContent({ className, children, render, ...props }: DrawerPrimitiv
             "data-[swipe-direction=down]:bottom-(--drawer-keyboard-inset,0px) data-[swipe-direction=down]:max-h-[calc(var(--drawer-content-max-height)-var(--drawer-keyboard-inset,0px))]",
             // Direction: down.
             "data-[swipe-direction=down]:origin-bottom data-[swipe-direction=down]:pr-[env(safe-area-inset-right)] data-[swipe-direction=down]:pl-[env(safe-area-inset-left)] data-[swipe-direction=down]:[--closed-transform:translate3d(0,calc(100%+var(--drawer-inset,0px)+2px),0)] data-[swipe-direction=down]:[--translate-y:calc(var(--drawer-snap-point-offset,0px)+var(--drawer-swipe-movement-y)-var(--stack-peek-offset)-(var(--stack-shrink)*var(--stack-height)))]",
-            // Direction: up.
-            "data-[swipe-direction=up]:top-0 data-[swipe-direction=up]:origin-top data-[swipe-direction=up]:pt-[env(safe-area-inset-top)] data-[swipe-direction=up]:pr-[env(safe-area-inset-right)] data-[swipe-direction=up]:pl-[env(safe-area-inset-left)] data-[swipe-direction=up]:[--closed-transform:translate3d(0,calc(-100%-var(--drawer-inset,0px)-2px),0)] data-[swipe-direction=up]:[--translate-y:calc(var(--drawer-snap-point-offset,0px)+var(--drawer-swipe-movement-y)+var(--stack-peek-offset)+(var(--stack-shrink)*var(--stack-height)))]",
-            // Direction: left.
-            "data-[swipe-direction=left]:left-0 data-[swipe-direction=left]:origin-left data-[swipe-direction=left]:pt-[env(safe-area-inset-top)] data-[swipe-direction=left]:pl-[env(safe-area-inset-left)] data-[swipe-direction=left]:[--closed-transform:translate3d(calc(-100%-var(--drawer-inset,0px)-2px),0,0)] data-[swipe-direction=left]:[--translate-x:calc(var(--drawer-swipe-movement-x)+var(--stack-peek-offset)+(var(--stack-shrink)*100%))]",
             // Direction: right.
             "data-[swipe-direction=right]:right-0 data-[swipe-direction=right]:origin-right data-[swipe-direction=right]:pt-[env(safe-area-inset-top)] data-[swipe-direction=right]:pr-[env(safe-area-inset-right)] data-[swipe-direction=right]:[--closed-transform:translate3d(calc(100%+var(--drawer-inset,0px)+2px),0,0)] data-[swipe-direction=right]:[--translate-x:calc(var(--drawer-swipe-movement-x)-var(--stack-peek-offset)-(var(--stack-shrink)*100%))]",
             className,

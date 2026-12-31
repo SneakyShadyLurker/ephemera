@@ -404,9 +404,8 @@ fitter holds the stated measurements.
    Up to nine survey distances shift the centre of this draw. The fit
    accounts for the part already supplied by the group shapes and skips
    features the card specifies. The same seed gives stable variation in
-   individual features such as the eyelids, lips and brows. Both sparse
-   and dense portrait fits bypass these adjustments. Removing a match
-   restores them.
+   individual features such as the eyelids, lips and brows. A portrait
+   match bypasses these adjustments. Removing it restores them.
    Twenty measurements constrain all 100 face directions. If the card
    leaves one open, its slider shifts the generated feature. On a head
    with a reference, the viewer fits and limits the starting shape first.
@@ -736,15 +735,10 @@ equilibrium. It weights the vertical error by mass and fits a restoring
 force for each side. Both CPU and GPU apply it along the moving torso,
 leaving sideways motion and contact free.
 
-`sim/engine.test.ts` checks height, girths, displaced volume, landmark
-direction and equilibrium, and `sim/engine.shapes.test.ts` the named shapes.
-`sim/contact.test.ts`, `sim/dynamic.test.ts` and `sim/nipple.test.ts` check the
-transfer of material properties, contact, viscoelastic nipple response, motion
-and convergence,
-`sim/dynamic.clips.test.ts` whole clips, and `sim/orientation*.test.ts` that
-no active breast or gluteal cell of an extreme body turns inside out as it
-bends and walks. A test file runs on one worker,
-so files near 20 seconds are split and share `sim/testing.ts`.
+`sim/engine.test.ts` checks height, girths, displaced volume and the named
+shapes at rest, `sim/contact.test.ts` the contact model, and
+`sim/dynamic.test.ts` motion: settling, contact, planted feet, clip changes
+and that no breast or gluteal cell of an extreme body turns inside out.
 `render/anatomy.test.ts` checks attachment geometry through deformation
 and state changes.
 
@@ -819,34 +813,6 @@ One view cannot reveal hidden depth. A second angle helps constrain shape
 but cannot recover obscured features or separate all lighting from pigment.
 Use clear, evenly lit pictures with both eyes visible. Enlarging a small
 crop cannot restore lost detail.
-
-#### Supplying landmarks directly
-
-The optional fourth argument to `Studio.invite(id, spec, signal, landmarks)`
-accepts supplied `PortraitLandmarks`. Offline callers can pass the same
-argument to `Engine.build(spec, landmarks)`. Omit it for the ordinary seeded
-character. The sparse coordinate interface below remains available alongside
-the dense `kind: "gnm"` surface produced by the worker.
-
-Use an upright, unmirrored, near-frontal view. Coordinates are in any common
-unit, with x increasing rightward and y downward. Left and right refer to the
-subject. Each mark is `[x, y]` or `[x, y, confidence]` with confidence from
-0 (ignore) to 1. Supply at least five usable marks including both eyes and
-a point below them. The two accepted forms are
-
-- An object with `leftEye` and `rightEye` at the centres of the eye openings.
-  Other names, such as `noseTip`, `leftMouth`, `rightMouth` and `chin`, are
-  listed in [portrait.ts](../apps/web/src/figure/body/portrait.ts).
-- An array in [GNM Shape's 68-point order](https://github.com/google/GNM/blob/69a73d4e70c0daacdb2af9e71cc8e52260868781/gnm/shape/data/landmarks/head_sparse_68.txt)
-  with `null` for missing points. Keep at least two points on each eye contour.
-
-The sparse fitter aligns the eyes and robustly estimates changes to all 100 face
-directions around the person's existing head. Camera and expression terms
-absorb scale, roll, small off-axis rotations, lid closure and expression.
-Only identity changes reach the head and eye pivots. A single scale limits
-the largest movement to 5 mm. Invalid or insufficient marks raise `RangeError`.
-`projectPortrait` and `projectPortrait68` return frontal measurements in mm
-for tests. One view does not determine depth, texture or a unique likeness.
 
 ### Motion and live soft-tissue physics
 

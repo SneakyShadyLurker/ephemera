@@ -6,12 +6,12 @@ import { queryClient } from "../../app/query.ts";
 import { refreshCharacters, saveCharacter } from "../../characters/queries.ts";
 import { signIn } from "../../signin/signin.ts";
 import { streamRework } from "../stream.ts";
-import { createCardRead } from "./read.ts";
+import { readCard } from "./read.ts";
 import { type CollectionState, createCollectionStore, followSignIn, maySend } from "./store.ts";
 
 /** The tab's one collection rework; the screen clears it on leaving. */
 export const collectionStore = createCollectionStore({
-  fetchCard: createCardRead(),
+  fetchCard: readCard,
   streamRework: trackedStream("rework", streamRework),
   saveCharacter,
   refresh: (id) => void refreshCharacters(queryClient, id),

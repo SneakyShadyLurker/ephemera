@@ -1030,7 +1030,7 @@ function readButt(
   };
 }
 
-export interface NipplePreset {
+interface NipplePreset {
   areolaScale: number;
   papillaScale: number;
   papillaWidth: number;

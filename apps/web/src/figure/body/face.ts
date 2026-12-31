@@ -21,7 +21,6 @@ import {
   inRegion,
 } from "./model.ts";
 import type { Person } from "./person.ts";
-import type { PreparedPortrait } from "./portrait.ts";
 import { protectSurface } from "./surface.ts";
 
 /*
@@ -152,7 +151,7 @@ function measures(model: BodyModel): Record<MeasuredFaceTrait, Term[]> {
 }
 
 /** Linearise each landmark distance along its own 3D direction at rest.
- * The 68 points are the same barycentric landmarks used in portrait fitting.
+ * The 68 points are barycentric landmarks.
  * Use the lateral jaw and alar extrema rather than the more medial contour
  * points on the chin and nostrils. */
 function referenceMeasures(
@@ -222,11 +221,7 @@ const groupShares = (groups: number[], male: number) =>
 /** GNM Shape's 64 latent coordinates plus two body and four group shares.
  * First 100 outputs are Body coefficients. The same draw produces the eye
  * and dental shape. No runtime model download or per-frame evaluation. */
-export function sampleIdentity(
-  model: BodyModel,
-  person: Identity,
-  portrait?: PreparedPortrait["kind"],
-) {
+export function sampleIdentity(model: BodyModel, person: Identity, portrait = false) {
   const { seed, male } = person;
   const groups = portrait ? person.groups : (person.faceGroups ?? person.groups);
   const next = random(seed ^ 0x301195ab);
@@ -453,7 +448,7 @@ export class Faces {
   }
 
   /** Materialise a single stable draw in neutral space, before posing. */
-  shape(person: Identity, portrait?: PreparedPortrait["kind"]): Float32Array {
+  shape(person: Identity, portrait = false): Float32Array {
     const { body, shares, eyes } = sampleIdentity(this.model, person, portrait);
     const { faceReference, face } = person;
     if (!portrait && faceReference) {
@@ -478,7 +473,7 @@ export class Faces {
       });
       adjust(body, changes, TOLERANCE);
     }
-    const shifts = portrait === "gnm" ? undefined : person.faceLocks;
+    const shifts = portrait ? undefined : person.faceLocks;
     const { details, strength } = shapeControls(
       portrait ? { face, seed: person.seed } : person,
       shifts,

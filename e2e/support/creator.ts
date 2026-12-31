@@ -28,45 +28,16 @@ export const COPY = {
   },
 } as const satisfies Record<CreatorKind, { field: string; create: string; keep: string }>;
 
-/** The brainstorm's copy (the design spec's table), as the specs find its controls and notes. */
+/** The brainstorm's copy, as the specs find its controls and notes. */
 export const BRAINSTORM_COPY = {
-  tile: "Brainstorm",
-  change: "Change from Brainstorm",
   field: "What are you in the mood for?",
   submit: "Brainstorm ideas",
-  requestPrefix: "Your request:",
-  editRequest: "Edit request",
-  startOver: "Start over",
   kind: "Kind of ideas",
-  kindHint: "Changing the kind brings ten new ideas.",
   kinds: { subject: "Subject", group: "Multiple Subjects", scenario: "Scenario" },
-  classifying: "Reading your request",
-  thinking: "Thinking",
-  writing: "Writing ideas",
   complete: "Ten ideas.",
-  waiting: "Not sent yet: waiting for you to sign in.",
-  retry: "The first list was missing ideas, so it is being written again.",
-  short: (count: number) =>
-    `${count} ${count === 1 ? "idea" : "ideas"} instead of ten. New ideas tries for the full ten.`,
-  stoppedWith: (count: number) => `Stopped. ${count} ${count === 1 ? "idea" : "ideas"} so far.`,
-  stoppedWithout: "Stopped before any idea arrived.",
   list: "Ideas",
-  row: (n: number, pitch: string) => `${n}. ${pitch}`,
   feedback: "Adjust the ideas",
-  more: "New ideas",
-  stop: "Stop",
   back: "Back to ideas",
-  alerts: {
-    upstream: "The model stopped before the ideas were done. New ideas to try again.",
-    cut: "The model ran out of room before the ten were done. New ideas to try again, or choose a lower reasoning effort.",
-    filtered:
-      "The provider's filter stopped the ideas. New ideas to try again, or choose another model.",
-    too_large:
-      "The request and the earlier lists are too long for this model's context window. Start over, or choose another model.",
-    kind_unclear: "This could be one person, several, or a place to go. Choose above.",
-    unusable:
-      "The ideas came back in a form the app cannot read. New ideas to try again, or choose another model.",
-  },
 } as const;
 
 /** From the gallery: Create with AI, the Brainstorm tile, the request, the model, then Brainstorm ideas. */
@@ -88,25 +59,16 @@ export async function brainstorm(
 export const ideaRows = (page: Page) =>
   page.getByRole("list", { name: BRAINSTORM_COPY.list }).getByRole("listitem");
 
-/**
- * The kind control, whichever form the viewport gives it: a Select below the
- * tablet width (45rem), a toggle group of the three kinds from it on.
- */
+/** The kind control as the toggle group it is from the tablet width (45rem) on. */
 export function kindControl(page: Page) {
-  const narrow = (page.viewportSize()?.width ?? Number.POSITIVE_INFINITY) < 720;
-  const select = page.getByRole("combobox", { name: BRAINSTORM_COPY.kind, exact: true });
-  const group = page.getByRole("group", { name: BRAINSTORM_COPY.kind, exact: true });
   const item = (kind: CreatorKind) =>
-    group.getByRole("button", { name: BRAINSTORM_COPY.kinds[kind], exact: true });
+    page
+      .getByRole("group", { name: BRAINSTORM_COPY.kind, exact: true })
+      .getByRole("button", { name: BRAINSTORM_COPY.kinds[kind], exact: true });
   return {
-    choose: async (kind: CreatorKind) => {
-      if (narrow) await choose(page, BRAINSTORM_COPY.kind, BRAINSTORM_COPY.kinds[kind]);
-      else await item(kind).click();
-    },
-    expectSelected: async (kind: CreatorKind) => {
-      if (narrow) await expect(select).toContainText(BRAINSTORM_COPY.kinds[kind]);
-      else await expect(item(kind)).toHaveAttribute("aria-pressed", "true");
-    },
+    choose: (kind: CreatorKind) => item(kind).click(),
+    expectSelected: (kind: CreatorKind) =>
+      expect(item(kind)).toHaveAttribute("aria-pressed", "true"),
   };
 }
 
@@ -127,8 +89,6 @@ export interface ComfyScope {
   address: string;
   /** Replaces the scope's fake, as when ComfyUI is restarted with other behaviour. */
   configure: (options: ScopeOptions) => Promise<void>;
-  /** Lets the prompts a `hold` keeps waiting go in. */
-  release: () => Promise<void>;
   /** What the fake recorded; `contains` counts submitted graphs holding the text. */
   state: (contains?: string) => Promise<ScopeState>;
   /** No queued or running prompt, no history entry and no lease is left (cleanup has its own deadline). */
@@ -136,11 +96,8 @@ export interface ComfyScope {
   remove: () => Promise<void>;
 }
 
-export async function comfyScope(
-  options: ScopeOptions = {},
-  port = COMFYUI_PORT,
-): Promise<ComfyScope> {
-  const origin = `http://127.0.0.1:${port}`;
+export async function comfyScope(options: ScopeOptions = {}): Promise<ComfyScope> {
+  const origin = `http://127.0.0.1:${COMFYUI_PORT}`;
   const id = crypto.randomUUID();
   const control = `${origin}/__scopes/${id}`;
   const configure = async (next: ScopeOptions) => {
@@ -156,9 +113,6 @@ export async function comfyScope(
   return {
     address: `${origin}/c/${id}`,
     configure,
-    release: async () => {
-      expect((await fetch(control, { method: "POST" })).status).toBe(204);
-    },
     state,
     expectClean: () =>
       expect
@@ -176,20 +130,9 @@ export async function comfyScope(
 /** From the gallery: Create with AI, the kind, the description, the model, then Create. */
 export async function createCard(
   page: Page,
-  {
-    kind,
-    description,
-    model,
-    onGallery = false,
-  }: {
-    kind: CreatorKind;
-    description: string;
-    model: MockModel;
-    /** Start from the gallery already open, without loading the page again. */
-    onGallery?: boolean;
-  },
+  { kind, description, model }: { kind: CreatorKind; description: string; model: MockModel },
 ) {
-  if (!onGallery) await page.goto("/characters");
+  await page.goto("/characters");
   await page.getByRole("button", { name: "Create with AI" }).first().click();
   if (kind !== "subject") {
     await page.getByRole("button", { name: "Change from Subject" }).click();
@@ -225,7 +168,6 @@ export async function openArtOptions(scope: Page | Locator) {
 export async function recordArt(page: Page) {
   const stream = await recordArtStream(page, "**/api/creator/art");
   return {
-    contentType: stream.contentType,
     expectPortraits: async (base: string, count = 1) => {
       await expect.poll(() => stream.bodies.length, { timeout: ART_TIMEOUT }).toBe(count);
       const body = stream.bodies.at(-1) ?? Buffer.alloc(0);

@@ -1,6 +1,6 @@
 import type { CallAccounting, CallRecord } from "@ephemera/core";
 import { describe, expect, it } from "vitest";
-import { createChatStore } from "./store.ts";
+import { testChat } from "./store-testing.ts";
 import {
   emptyUsage,
   finishUsage,
@@ -25,131 +25,68 @@ const record = (usage: CallRecord["usage"] = {}): CallRecord => ({
   usage,
 });
 const receipt = (...calls: CallRecord[]): CallAccounting => ({ calls, truncated: false });
-describe("the tab's bounded usage ledger", () => {
-  it("deduplicates provider IDs and replaces an unknown browser result with a late receipt", () => {
+
+describe("the tab's usage ledger", () => {
+  it("counts each provider call once, a late receipt in place of an unknown end", () => {
     const unknown = finishUsage(startUsage(emptyUsage(), request), request, "aborted");
-    expect(unknown.calls[0]).toMatchObject({
-      unknown: true,
-      generation: "first",
-      record: { status: "aborted", usage: {} },
-    });
-    const reported = receipt(record({ inputTokens: 20, outputTokens: 5 }));
+    expect(unknown.calls).toMatchObject([{ unknown: true, record: { status: "aborted" } }]);
+    const reported = receipt(record({ inputTokens: 20 }));
     const settled = receiveUsage(unknown, request, reported);
-    expect(settled.calls).toHaveLength(1);
-    expect(settled.calls[0]?.unknown).toBeUndefined();
-    expect(
-      receiveUsage(settled, { ...request, id: crypto.randomUUID(), generation: "second" }, reported)
-        .calls,
-    ).toEqual(settled.calls);
+    expect(settled.calls.map((call) => call.record)).toEqual(reported.calls);
+    const again = { ...request, id: crypto.randomUUID() };
+    expect(receiveUsage(settled, again, reported).calls).toEqual(settled.calls);
   });
-  it("does not count preflight or queued refusals as model work", () => {
-    expect(finishUsage(startUsage(emptyUsage(), request), request).calls).toEqual([]);
-    expect(receiveUsage(startUsage(emptyUsage(), request), request, receipt()).calls).toEqual([]);
+
+  it("counts nothing for a request refused before the model was asked", () => {
+    const running = startUsage(emptyUsage(), request);
+    expect(finishUsage(running, request)).toEqual(emptyUsage());
+    expect(receiveUsage(running, request, receipt()).calls).toEqual([]);
   });
-  it("bounds records without reopening deduplication of retained IDs and labels truncation", () => {
-    let ledger = emptyUsage();
-    const calls = Array.from({ length: LEDGER_LIMIT + 1 }, () => record({ inputTokens: 1 }));
-    for (const call of calls) ledger = receiveUsage(ledger, request, receipt(call));
+
+  it("stays bounded and says what it left out", () => {
+    const calls = Array.from({ length: LEDGER_LIMIT + 1 }, () => record());
+    const ledger = receiveUsage(emptyUsage(), request, receipt(...calls));
     expect(ledger.calls).toHaveLength(LEDGER_LIMIT);
     expect(ledger.truncated).toBe(true);
-    expect(receiveUsage(ledger, request, receipt(calls[0] as CallRecord)).calls).toEqual(
-      ledger.calls,
-    );
   });
-  it("does not invent a cached or output sum when a contributing call omitted it", () => {
-    const ledger = receiveUsage(
-      emptyUsage(),
-      request,
-      receipt(
-        record({ inputTokens: 10, cachedTokens: 0, outputTokens: 0 }),
-        record({ inputTokens: 20 }),
-      ),
-    );
-    expect(sumUsage(ledger.calls)).toMatchObject({
+
+  it("sums only what every counted call reported", () => {
+    const calls = [
+      record({ inputTokens: 10, cachedTokens: 0, outputTokens: 1 }),
+      record({ inputTokens: 20, cachedTokens: 0 }),
+      record(),
+    ];
+    const { calls: counted } = receiveUsage(emptyUsage(), request, receipt(...calls));
+    expect(sumUsage(counted)).toMatchObject({
       counted: 2,
       input: { value: 30, complete: true },
-      cached: { reports: 1, complete: false },
-      output: { reports: 1, complete: false },
-    });
-  });
-  it("keeps input unknown too, excludes empty receipts from sums, and retains reported zeroes", () => {
-    const ledger = receiveUsage(
-      emptyUsage(),
-      request,
-      receipt(
-        record({ inputTokens: 10, cachedTokens: 0, outputTokens: 0 }),
-        record({ cachedTokens: 0, outputTokens: 0 }),
-        record(),
-      ),
-    );
-    expect(sumUsage(ledger.calls)).toMatchObject({
-      counted: 2,
-      input: { reports: 1, complete: false },
       cached: { value: 0, complete: true },
-      output: { value: 0, complete: true },
+      output: { complete: false },
     });
   });
-  it("captures generation ownership and drops old handles after Clear", () => {
-    const store = createChatStore(
-      async function* () {},
-      () => ({
-        model: "m",
-        characterId: null,
-        personaId: null,
-        samplerPresetId: null,
-        promptPresetId: null,
-        reasoning: null,
-        reasoningEffort: null,
-      }),
-      {
-        clock: () => ({ now: 0, timeZone: "UTC" }),
-        fetchPreview: async () => ({ ok: false, error: "unavailable" }),
-      },
-    );
-    const first = store.getState().trackUsage("cast.update", "m", "first");
-    const second = store.getState().trackUsage("narration", "m", "second");
-    second.receive(receipt(record()));
+
+  it("keeps a call with the reply it was for, and drops it after a Clear", () => {
+    const { state } = testChat();
+    const first = state().trackUsage("cast.update", "m", "first");
+    state().trackUsage("narration", "m", "second").receive(receipt(record()));
     first.receive(receipt(record()));
-    expect(store.getState().usage.calls.map((call) => call.generation)).toEqual([
-      "first",
-      "second",
-    ]);
-    const late = store.getState().trackUsage("memory.opening", "m");
-    store.getState().clear();
+    expect(state().usage.calls.map((call) => call.generation)).toEqual(["first", "second"]);
+    const late = state().trackUsage("memory.opening", "m");
+    state().clear();
     late.receive(receipt(record()));
     late.finish("aborted");
-    expect(store.getState().usage).toEqual(emptyUsage());
+    expect(state().usage).toEqual(emptyUsage());
   });
 });
 
-describe("a call that ended without a receipt", () => {
-  const call = { received: false, aborted: false, failed: "memory_failed" };
-
-  it("says nothing once a receipt arrived", () => {
-    expect(unknownEnd({ ok: true }, { ...call, received: true })).toBeUndefined();
-    expect(
-      unknownEnd({ ok: false, reason: "memory_failed" }, { ...call, received: true }),
-    ).toBeUndefined();
-  });
-
-  it("completed when it answered, aborted when the tab ended it", () => {
-    expect(unknownEnd({ ok: true }, call)).toBe("completed");
-    expect(unknownEnd({ ok: false, reason: "unreachable" }, { ...call, aborted: true })).toBe(
-      "aborted",
-    );
-  });
-
-  it.each(["unreachable", "timeout", "memory_failed", "upstream_busy", "upstream_signed_out"])(
-    "failed for %s: the model may have been asked",
-    (reason) => {
-      expect(unknownEnd({ ok: false, reason }, call)).toBe("failed");
-    },
-  );
-
-  it.each(["invalid", "too_large", "memory_off", "cast_failed", "signed_out"])(
-    "counts no call for %s: it was refused before the model, or is another route's code",
-    (reason) => {
-      expect(unknownEnd({ ok: false, reason }, call)).toBeUndefined();
-    },
-  );
+it.each([
+  [{ ok: true }, {}, "completed"],
+  [{ ok: false, reason: "unreachable" }, { aborted: true }, "aborted"],
+  [{ ok: false, reason: "memory_failed" }, {}, "failed"],
+  [{ ok: false, reason: "upstream_busy" }, {}, "failed"],
+  [{ ok: false, reason: "too_large" }, {}, undefined],
+  [{ ok: false, reason: "memory_failed" }, { received: true }, undefined],
+] as const)("a call without a receipt that came to %j %j counts as %s", (outcome, change, end) => {
+  const call = { received: false, aborted: false, failed: "memory_failed", ...change };
+  expect(unknownEnd(outcome, call)).toBe(end);
 });

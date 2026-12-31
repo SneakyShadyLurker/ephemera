@@ -17,9 +17,9 @@ export type Vec = readonly [number, number, number];
 export type Quat = readonly [number, number, number, number];
 
 /** 64 control joints + 24 procedural limb-twist helpers (3 per limb × 8 limbs). */
-export const RIG_JOINTS = 88;
+const RIG_JOINTS = 88;
 /** Number of scalar anatomical pose-corrective / expression drivers. */
-export const DRIVER_COUNT = 16;
+const DRIVER_COUNT = 16;
 /**
  * Hip-localized bulge-free DQS-LBS blend factor (`(1 - β) * DQS + β * twist-LBS`, Kavan & Sorkine 2012).
  * Only the hip-pelvis junction (`ty ∈ [0.60, 0.98]`) exhibits significant DQS radial bulging (~4.5% in deep squats);
@@ -115,7 +115,7 @@ export interface SoleLandmark {
 }
 
 /** Per-model procedural 88-joint skinning weights derived once from GNM's 64-joint template. */
-export interface TwistSkinning {
+interface TwistSkinning {
   readonly boneIndex: Uint8Array<ArrayBuffer>;
   readonly boneWeight: Float32Array<ArrayBuffer>;
   /** For each of the 8 twistable limbs: `[boneIdx, childIdx, twistDriverIdx, twistBase, keepBaseTwist]`. */
@@ -149,7 +149,7 @@ const cross = (a: Vec, b: Vec): Vec => [
 const IDENTITY_Q: Quat = [0, 0, 0, 1];
 
 /** Unit quaternion from axis and angle (radians). */
-export function quatAxisAngle(axis: Vec, angle: number): Quat {
+function quatAxisAngle(axis: Vec, angle: number): Quat {
   const len = long(axis[0], axis[1], axis[2]);
   if (len < 1e-12 || Math.abs(angle) < 1e-12) return IDENTITY_Q;
   const half = 0.5 * angle;
@@ -158,7 +158,7 @@ export function quatAxisAngle(axis: Vec, angle: number): Quat {
 }
 
 /** Unit quaternion from compact axis-angle vector `v` (`|v|` = angle in radians). */
-export function quatFromAxisAngleVec(v: Vec): Quat {
+function quatFromAxisAngleVec(v: Vec): Quat {
   const angle = long(v[0], v[1], v[2]);
   if (angle < 1e-12) return IDENTITY_Q;
   const s = Math.sin(0.5 * angle) / angle;
@@ -166,7 +166,7 @@ export function quatFromAxisAngleVec(v: Vec): Quat {
 }
 
 /** Quaternion multiplication `a * b` (`b` applied first, then `a`). */
-export function quatMul(a: Quat, b: Quat): Quat {
+function quatMul(a: Quat, b: Quat): Quat {
   const [ax, ay, az, aw] = a;
   const [bx, by, bz, bw] = b;
   return [
@@ -236,7 +236,7 @@ export function quatRotate(q: Quat, v: Vec): Vec {
  * Exact Swing-Twist decomposition of unit quaternion `q` about unit bone axis `axis`:
  * returns `{ swing, twist, twistAngle }` such that `q === quatMul(swing, twist)`.
  */
-export function swingTwist(q: Quat, axis: Vec): { swing: Quat; twist: Quat; twistAngle: number } {
+function swingTwist(q: Quat, axis: Vec): { swing: Quat; twist: Quat; twistAngle: number } {
   const proj = q[0] * axis[0] + q[1] * axis[1] + q[2] * axis[2];
   let tx = axis[0] * proj;
   let ty = axis[1] * proj;

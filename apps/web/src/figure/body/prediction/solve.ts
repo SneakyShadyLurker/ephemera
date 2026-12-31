@@ -286,7 +286,3 @@ export function fitViews(
   const coefficients = Array.from(shared, (x) => Math.round(x * 1e5) / 1e5 || 0);
   return { portrait: synthesizeHead(head, coefficients), coefficients };
 }
-
-export function fitHead(head: Head, points: Float32Array, focal: number) {
-  return fitViews(head, [{ points, focal }]);
-}

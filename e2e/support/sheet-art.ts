@@ -5,7 +5,7 @@ import { createCharacterViaApi, setPortraitViaApi } from "./entities.ts";
 
 /*
  * New art for a saved character as the owner drives it (e2e/sheet-art.spec.ts,
- * e2e/sheet-art-retention.spec.ts): a character whose description carries
+ * e2e/creator-retention.spec.ts): a character whose description carries
  * `<base>-card`, so the image prompt and the portraits follow from that base
  * (e2e/support/creator-fixtures.ts), unless a direction typed in the studio
  * carries a `-steer` mark of its own, which outranks it.
@@ -46,10 +46,6 @@ export const sheetNewArt = (page: Page) =>
 /** The studio's New art, in its footer: the primary before a batch, beside Use as portrait after. */
 export const newArt = (page: Page) =>
   studio(page).getByRole("button", { name: "New art", exact: true });
-
-/** The footer's Close; the header's icon button carries the same name. */
-export const footerClose = (page: Page) =>
-  studio(page).getByRole("button", { name: "Close", exact: true }).last();
 
 /** The sheet's portrait, as the field shows it. */
 export const sheetPortrait = (page: Page) =>

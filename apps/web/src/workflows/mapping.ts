@@ -63,7 +63,7 @@ const quoted = (text: string): string => {
 };
 
 /** A graph value as the panel shows it: a list's inner values, a link by its node, text quoted. */
-export function fileValue(value: unknown, titles: NodeTitles): string {
+function fileValue(value: unknown, titles: NodeTitles): string {
   if (isLink(value)) return `from ${nodeName(titles, value[0])}`;
   if (typeof value === "object" && value !== null && "__value__" in value) {
     const inner = value.__value__;

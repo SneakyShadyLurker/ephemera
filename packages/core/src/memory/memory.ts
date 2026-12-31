@@ -547,7 +547,7 @@ export const openingResponseSchema = z.strictObject({
 export type OpeningResponse = z.infer<typeof openingResponseSchema>;
 
 /** Why the server wrote no memory for a remember request, as its body names it. */
-export const MEMORY_REFUSALS = [
+const MEMORY_REFUSALS = [
   "memory_off",
   ...COMMON_REFUSALS,
   /** The character's book is full. */
@@ -562,7 +562,7 @@ export type MemoryRefusal = (typeof MEMORY_REFUSALS)[number];
 export const rememberRefusalSchema = refusalBodySchema(MEMORY_REFUSALS);
 
 /** Why the server wrote no opening for an opening request, as its body names it. */
-export const OPENING_REFUSALS = [
+const OPENING_REFUSALS = [
   "memory_off",
   ...COMMON_REFUSALS,
   /** No notebook content and no memories: nothing to write it from. */

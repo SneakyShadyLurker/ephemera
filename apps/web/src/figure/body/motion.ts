@@ -142,7 +142,7 @@ function breathCycle(t: number, rateHz = 0.235, phase = 0): number {
 }
 
 /** GNM actions in smile, brow, jaw order. Driven by the same clock as the body. */
-export function expressionAt(
+function expressionAt(
   motion: FigureMotion,
   time: number,
   phase: number,

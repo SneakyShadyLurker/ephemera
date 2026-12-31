@@ -110,7 +110,7 @@ export function SeamSlot({ here }: { here: boolean }) {
   return <AnimatePresence initial={false}>{here && <MemorySeam key="seam" />}</AnimatePresence>;
 }
 
-export function MemorySeam() {
+function MemorySeam() {
   const memory = useChat((state) => state.memory);
   const folded = useChat(foldedTurns);
   const held = useChat(heldTurns);

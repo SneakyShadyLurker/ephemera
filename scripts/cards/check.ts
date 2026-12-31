@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { pngCardJson } from "../../apps/server/src/cards.ts";
 import { isPng } from "../../apps/server/src/png.ts";
-import { type FakeUpstreamOptions, fakeUpstream } from "../../apps/server/test/fake-upstream.ts";
+import { fakeUpstream } from "../../apps/server/test/fake-upstream.ts";
 import {
   CLOCK,
   fileForm,
@@ -37,7 +37,7 @@ import {
 const MODEL = "fake-model";
 const EXTENSIONS = new Set([".png", ".json"]);
 
-export interface CardCheckReport {
+interface CardCheckReport {
   /** Card files found (.png and .json, symlinks followed). */
   files: number;
   /** Files read as cards, by container (from the bytes) and spec. */
@@ -117,7 +117,7 @@ function logStrings(line: string): string[] {
  * Whether any of these log lines carries the card's text: its name as a
  * whole value, or the opening of a longer field anywhere in a value.
  */
-export function leaks(lines: string[], card: CharacterCard): boolean {
+function leaks(lines: string[], card: CharacterCard): boolean {
   const openings = [card.name, card.description, card.firstMessage]
     .map((text) => text.trim().slice(0, 40))
     .filter((text) => text.length >= 6);
@@ -159,10 +159,7 @@ const wire = (messages: Wire[]) =>
     name === undefined ? { role, content } : { role, content, name },
   );
 
-export async function checkCards(
-  dir: string,
-  options: { upstream?: FakeUpstreamOptions } = {},
-): Promise<CardCheckReport> {
+async function checkCards(dir: string): Promise<CardCheckReport> {
   const names = await cardFiles(dir);
   const report: CardCheckReport = {
     files: names.length,
@@ -185,7 +182,7 @@ export async function checkCards(
     logged: 0,
     failed: {},
   };
-  const upstream = fakeUpstream(options.upstream ?? { chunks: ["Synthetic."] });
+  const upstream = fakeUpstream({ chunks: ["Synthetic."] });
   const { app, lines } = testApp({
     fetch: upstream.fetch,
     // {{random}} then chooses alike in the preview and the reply it is compared with.
@@ -356,7 +353,7 @@ export async function checkCards(
 }
 
 /** Every file imported, round-tripped both ways and assembled, and no card text logged. */
-export function passed(report: CardCheckReport): boolean {
+function passed(report: CardCheckReport): boolean {
   const imported = report.imported.png + report.imported.json;
   return (
     report.files > 0 &&

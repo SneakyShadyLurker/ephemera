@@ -28,7 +28,7 @@ const REFUSALS = [
 ] as const satisfies readonly (ReworkErrorCode | Refused)[];
 
 /** Why the server refused a run before the model wrote: said in the composer, which reopens. */
-export type Refusal = (typeof REFUSALS)[number];
+type Refusal = (typeof REFUSALS)[number];
 
 /** A failure the composer explains rather than the dock: the run never reached the model. */
 export const isRefusal = oneOf(REFUSALS);

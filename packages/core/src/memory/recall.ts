@@ -115,14 +115,14 @@ const SCORE_STEP = 1e6;
  * episode tied with a chapter that holds it goes first, the more specific
  * telling. A match counts toward `RECALL_MIN` whole, and toward the score
  * divided by the square root of how many candidates hold it. The last
- * `limits.depth` turns are scanned, their last `limits.words` words only.
+ * `MEMORY_LIMITS.recall.depth` turns are scanned, their last `words` words only.
  * How many go in, and which of a chapter and its members, is `fitRecall`'s.
  */
 export function rankRecall(
   candidates: readonly StoredEpisode[],
   turns: readonly Pick<ChatTurn, "content">[],
-  limits: { depth: number; words: number } = MEMORY_LIMITS.recall,
 ): StoredEpisode[] {
+  const limits = MEMORY_LIMITS.recall;
   const scanned = words(
     turns
       .slice(Math.max(0, turns.length - limits.depth))

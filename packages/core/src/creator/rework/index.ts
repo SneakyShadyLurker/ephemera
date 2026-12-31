@@ -20,7 +20,6 @@ export {
   type ReworkCard,
   type ReworkErrorCode,
   type ReworkEvent,
-  type ReworkProblem,
   type ReworkRequest,
   reworkCardSchema,
   reworkEventSchema,

@@ -323,7 +323,7 @@ export const CURATED_NODE_CLASSES: ReadonlySet<string> = new Set([
 ]);
 
 /** Any class named like a save or preview node is refused, whatever list holds it, `OUTPUT_CLASS` aside. */
-export const REFUSED_PATTERN = /^(Save|Preview)|Save$/;
+const REFUSED_PATTERN = /^(Save|Preview)|Save$/;
 
 /** The classes that write files, show output in ComfyUI or read its outputs under another name. */
 export const REFUSED_NODE_CLASSES: ReadonlySet<string> = new Set([

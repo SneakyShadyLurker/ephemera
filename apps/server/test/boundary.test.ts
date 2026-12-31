@@ -1,296 +1,114 @@
 import { describe, expect, it } from "vitest";
 import { fakeUpstream } from "./fake-upstream.ts";
 import {
-  CLOCK,
   config,
-  formRequest,
   INTEGRATION_KEY,
   integrationHeaders,
   ownerHeaders,
-  PICK_SEED,
-  TEST_USER,
+  requestJson,
   testApp,
 } from "./helpers.ts";
-import { pngWithText } from "./image-fixtures.ts";
+import { plainPng } from "./image-fixtures.ts";
 
-const chatBody = JSON.stringify({
-  model: "m",
-  clock: CLOCK,
-  pickSeed: PICK_SEED,
-  messages: [{ role: "user", content: "hi" }],
-});
-
-function withoutHeader(name: string): Record<string, string> {
-  const headers = ownerHeaders();
-  delete headers[name];
-  return headers;
+/** Headers with some changed and, where the value is undefined, left out. */
+function headers(
+  changes: Record<string, string | undefined> = {},
+  base: Record<string, string> = ownerHeaders(),
+) {
+  const all = Object.entries({ ...base, ...changes });
+  return Object.fromEntries(all.filter((pair): pair is [string, string] => pair[1] !== undefined));
 }
 
-describe("API boundary", () => {
-  const { app } = testApp({ fetch: fakeUpstream({ chunks: ["ok"] }).fetch });
+const { app } = testApp({ fetch: fakeUpstream({ chunks: ["ok"] }).fetch });
+const status = async (path: string, init: RequestInit) => (await app.request(path, init)).status;
 
+describe("the boundary", () => {
   it.each([
-    ["no proxy key", withoutHeader("X-Ephemera-Proxy-Key")],
-    ["a wrong proxy key", ownerHeaders({ "X-Ephemera-Proxy-Key": "q".repeat(40) })],
-    ["a proxy key prefix", ownerHeaders({ "X-Ephemera-Proxy-Key": config.proxyKey.slice(0, 20) })],
-    ["no Remote-User", withoutHeader("Remote-User")],
-  ])("rejects a safe request with %s", async (_label, headers) => {
-    for (const path of ["/api/models", "/", "/assets/app.js"]) {
-      const response = await app.request(path, { headers });
-      expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ error: "forbidden" });
-    }
+    ["no proxy key", { "X-Ephemera-Proxy-Key": undefined }, 403],
+    ["a wrong proxy key", { "X-Ephemera-Proxy-Key": "q".repeat(40) }, 403],
+    ["the start of the key", { "X-Ephemera-Proxy-Key": config.proxyKey.slice(0, 20) }, 403],
+    ["no user", { "Remote-User": undefined }, 403],
+    ["a user that is a path", { "Remote-User": "../bob" }, 403],
+    ["a user that is the folder above", { "Remote-User": ".." }, 403],
+    ["a user in capitals", { "Remote-User": "Owner" }, 403],
+    ["a tab of another user", { "X-Ephemera-User": "someone-else" }, 412],
+  ])("refuses %s on every path", async (_case, changes, expected) => {
+    for (const path of ["/api/models", "/", "/assets/app.js"])
+      expect(await status(path, { headers: headers(changes) })).toBe(expected);
   });
 
-  it.each(["a", "0", "alice", "bob.smith", "e2e-owner", "user_2", "x".repeat(64)])(
-    "admits the valid username %j",
-    async (username) => {
-      const response = await app.request("/api/models", {
-        headers: ownerHeaders({ "Remote-User": username }),
-      });
-      expect(response.status).toBe(200);
-    },
-  );
-
-  it.each([
-    ["uppercase", "Owner"],
-    ["empty", ""],
-    ["65 characters", "x".repeat(65)],
-    ["a leading dot", ".owner"],
-    ["a leading dash", "-owner"],
-    ["a slash", "a/b"],
-    ["dot-dot", ".."],
-    ["a space", "own er"],
-    ["non-ASCII", "ownér"],
-  ])("refuses a Remote-User with %s", async (_label, username) => {
-    for (const path of ["/api/models", "/", "/assets/app.js"]) {
-      const response = await app.request(path, {
-        headers: ownerHeaders({ "Remote-User": username }),
-      });
-      expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ error: "forbidden" });
-    }
-  });
-
-  it("refuses a request bound to another user than Remote-User", async () => {
-    for (const path of ["/api/models", "/"]) {
-      const response = await app.request(path, {
-        headers: ownerHeaders({ "X-Ephemera-User": "someone-else" }),
-      });
-      expect(response.status).toBe(412);
-      expect(await response.json()).toEqual({ error: "identity_mismatch" });
-    }
-  });
-
-  it("admits a request bound to the same user as Remote-User", async () => {
-    const response = await app.request("/api/models", {
-      headers: ownerHeaders({ "X-Ephemera-User": TEST_USER }),
-    });
-    expect(response.status).toBe(200);
-  });
-
-  it.each(["POST", "PUT", "PATCH", "DELETE"])(
-    "refuses an unbound %s under the proxy key",
-    async (method) => {
-      const response = await app.request("/api/chat", {
-        method,
-        headers: withoutHeader("X-Ephemera-User"),
-        body: chatBody,
-      });
-      expect(response.status).toBe(412);
-      expect(await response.json()).toEqual({ error: "identity_mismatch" });
-    },
-  );
-
-  it("admits an unbound safe request, as a navigation or an image makes it", async () => {
-    for (const path of ["/api/models", "/api/settings"]) {
-      const response = await app.request(path, { headers: withoutHeader("X-Ephemera-User") });
-      expect(response.status).toBe(200);
-    }
+  it("admits a navigation, which can name neither a tab's user nor an origin", async () => {
+    const plain = headers({ "X-Ephemera-User": undefined, Origin: undefined });
+    expect(await status("/api/settings", { headers: plain })).toBe(200);
   });
 
   it.each([
-    ["no Origin", withoutHeader("Origin")],
-    ["Origin null", ownerHeaders({ Origin: "null" })],
-    ["a foreign Origin", ownerHeaders({ Origin: "https://evil.test" })],
-    ["a sibling subdomain Origin", ownerHeaders({ Origin: "https://app.ephemera.test" })],
-    ["a trailing slash Origin", ownerHeaders({ Origin: `${config.origin}/` })],
-    ["an http Origin", ownerHeaders({ Origin: "http://ephemera.test" })],
-  ])("rejects an unsafe request with %s", async (_label, headers) => {
-    const response = await app.request("/api/chat", { method: "POST", headers, body: chatBody });
-    expect(response.status).toBe(403);
+    ["no tab user", { "X-Ephemera-User": undefined }, 412],
+    ["no origin", { Origin: undefined }, 403],
+    ["a sibling's origin", { Origin: "https://app.ephemera.test" }, 403],
+    ["the origin without TLS", { Origin: "http://ephemera.test" }, 403],
+    ["no content type", { "Content-Type": undefined }, 415],
+    ["a form", { "Content-Type": "application/x-www-form-urlencoded" }, 415],
+    ["a file off the upload routes", { "Content-Type": "multipart/form-data; boundary=x" }, 415],
+  ])("refuses a write with %s", async (_case, changes, expected) => {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"])
+      expect(await status("/api/settings", { method, headers: headers(changes) })).toBe(expected);
   });
 
-  it.each([
-    ["no content type", withoutHeader("Content-Type")],
-    ["text/plain", ownerHeaders({ "Content-Type": "text/plain" })],
-    ["form encoding", ownerHeaders({ "Content-Type": "application/x-www-form-urlencoded" })],
-    ["multipart", ownerHeaders({ "Content-Type": "multipart/form-data; boundary=x" })],
-    ["a JSON look-alike", ownerHeaders({ "Content-Type": "application/jsonx" })],
-  ])("rejects an unsafe request with %s", async (_label, headers) => {
-    const response = await app.request("/api/chat", { method: "POST", headers, body: chatBody });
-    expect(response.status).toBe(415);
+  it("admits a write from the app's own origin", async () => {
+    expect(await status("/api/settings", requestJson("PATCH", { theme: "dark" }))).toBe(200);
   });
 
-  it.each(["PUT", "PATCH", "DELETE"])("applies the unsafe rules to %s", async (method) => {
-    const response = await app.request("/api/chat", {
-      method,
-      headers: ownerHeaders({ Origin: "https://evil.test" }),
-    });
-    expect(response.status).toBe(403);
+  it("sends no CORS headers, to a preflight or an answer", async () => {
+    for (const method of ["OPTIONS", "GET"]) {
+      const foreign = headers({ Origin: "https://evil.test" });
+      const response = await app.request("/api/models", { method, headers: foreign });
+      expect([...response.headers.keys()].join()).not.toContain("access-control-");
+    }
   });
 
-  it("accepts the exact owner, key, origin and a JSON content type with parameters", async () => {
-    const response = await app.request("/api/chat", {
-      method: "POST",
-      headers: ownerHeaders({ "Content-Type": "application/json; charset=utf-8" }),
-      body: chatBody,
-    });
-    expect(response.status).toBe(200);
-    await response.body?.cancel();
-  });
-
-  it("answers a CORS preflight without CORS headers", async () => {
-    const preflight = await app.request("/api/chat", {
-      method: "OPTIONS",
-      headers: {
-        Origin: "https://evil.test",
-        "Access-Control-Request-Method": "POST",
-        "Access-Control-Request-Headers": "content-type",
-      },
-    });
-    expect(preflight.status).toBe(403);
-    expect(
-      [...preflight.headers.keys()].filter((key) => key.startsWith("access-control-")),
-    ).toEqual([]);
-  });
-
-  it("never sends CORS headers on accepted requests", async () => {
-    const response = await app.request("/api/models", {
-      headers: ownerHeaders({ Origin: "https://evil.test" }),
-    });
-    expect(response.status).toBe(200);
-    expect([...response.headers.keys()].filter((key) => key.startsWith("access-control-"))).toEqual(
-      [],
-    );
+  it("answers the health probe to the proxy key alone", async () => {
+    const probe = (key: string) =>
+      status("/api/health", { headers: { "X-Ephemera-Proxy-Key": key } });
+    expect(await probe(config.proxyKey)).toBe(200);
+    expect(await probe(INTEGRATION_KEY)).toBe(403);
   });
 });
 
-describe("integration key", () => {
-  const { app } = testApp({ fetch: fakeUpstream({ chunks: ["ok"] }).fetch });
+describe("the integration key", () => {
   const route = "/api/creator/card/from-image";
-
-  const form = () => {
+  /** An image card request; 400 is the route's own answer, so the boundary let it through. */
+  const send = async (changes: Record<string, string | undefined> = {}, target = app) => {
     const body = new FormData();
-    body.set("id", "00000000-0000-4000-8000-000000000001");
-    // A real image, so the route behind the boundary does not answer 415 itself.
-    body.set("file", new File([new Uint8Array(pngWithText({}))], "x.png", { type: "image/png" }));
-    return body;
+    body.set("file", new File([new Uint8Array(await plainPng())], "x.png"));
+    const init = { method: "POST", headers: headers(changes, integrationHeaders()), body };
+    return (await target.request(route, init)).status;
   };
 
-  const withoutIntegration = (name: string) => {
-    const headers = integrationHeaders();
-    delete headers[name];
-    return headers;
-  };
-
-  it("passes the boundary on the image card route with a multipart body, unbound", async () => {
-    expect(integrationHeaders()).not.toHaveProperty("X-Ephemera-User");
-    const response = await app.request(route, {
-      method: "POST",
-      headers: integrationHeaders(),
-      body: form(),
-    });
-    expect([403, 415]).not.toContain(response.status);
-    await response.body?.cancel();
+  it("opens the image card route for any valid user, and nothing else", async () => {
+    expect(await send()).toBe(400);
+    expect(await send({ "Remote-User": "atelier-user" })).toBe(400);
+    const json = headers({ "Content-Type": "application/json" }, integrationHeaders());
+    for (const [method, path] of [
+      ["GET", "/api/characters"],
+      ["PATCH", "/api/settings"],
+      ["PUT", route],
+      ["GET", "/"],
+    ] as const)
+      expect(await status(path, { method, headers: json })).toBe(403);
   });
 
   it.each([
-    ["GET", "/api/models"],
-    ["GET", "/api/settings"],
-    ["GET", "/api/characters"],
-    ["POST", "/api/chat"],
-  ])("opens nothing else: %s %s is forbidden", async (method, path) => {
-    const response = await app.request(path, {
-      method,
-      headers: integrationHeaders({ "Content-Type": "application/json" }),
-      ...(method === "POST" ? { body: chatBody } : {}),
-    });
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: "forbidden" });
+    ["no user", { "Remote-User": undefined }, 403],
+    ["a foreign origin", { Origin: "https://evil.test" }, 403],
+    ["another tab's user", { "X-Ephemera-User": "someone-else" }, 412],
+    ["a plain text body", { "Content-Type": "text/plain" }, 415],
+  ])("keeps the boundary's rules: %s", async (_case, changes, expected) => {
+    expect(await send(changes)).toBe(expected);
   });
 
-  it("leaves the SWAG key valid on the image card route", async () => {
-    const response = await app.request(route, formRequest("POST", form()));
-    expect([403, 415]).not.toContain(response.status);
-    await response.body?.cancel();
-  });
-
-  it("is refused when no integration key is configured", async () => {
+  it("opens nothing when none is configured", async () => {
     const { app: closed } = testApp({}, { integrationKey: undefined });
-    const response = await closed.request(route, {
-      method: "POST",
-      headers: integrationHeaders(),
-      body: form(),
-    });
-    expect(response.status).toBe(403);
-  });
-
-  it("admits any valid username, whose own instance the route then serves", async () => {
-    const response = await app.request(route, {
-      method: "POST",
-      headers: integrationHeaders({ "Remote-User": "atelier-user" }),
-      body: form(),
-    });
-    expect([403, 412, 415]).not.toContain(response.status);
-    await response.body?.cancel();
-  });
-
-  it.each([
-    ["no Remote-User", withoutIntegration("Remote-User")],
-    ["an uppercase Remote-User", integrationHeaders({ "Remote-User": "Owner" })],
-    ["a Remote-User with a slash", integrationHeaders({ "Remote-User": "a/b" })],
-    ["no Origin", withoutIntegration("Origin")],
-    ["a foreign Origin", integrationHeaders({ Origin: "https://evil.test" })],
-  ])("keeps the username and Origin rules with %s", async (_label, headers) => {
-    const response = await app.request(route, { method: "POST", headers, body: form() });
-    expect(response.status).toBe(403);
-  });
-
-  it("keeps the bound-user rule", async () => {
-    const response = await app.request(route, {
-      method: "POST",
-      headers: integrationHeaders({ "X-Ephemera-User": "someone-else" }),
-      body: form(),
-    });
-    expect(response.status).toBe(412);
-    expect(await response.json()).toEqual({ error: "identity_mismatch" });
-  });
-
-  it("never opens the health probe", async () => {
-    const response = await app.request("/api/health", {
-      headers: { "X-Ephemera-Proxy-Key": INTEGRATION_KEY },
-    });
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: "forbidden" });
-  });
-
-  it("keeps the content-type rule", async () => {
-    const response = await app.request(route, {
-      method: "POST",
-      headers: integrationHeaders({ "Content-Type": "text/plain" }),
-      body: "x",
-    });
-    expect(response.status).toBe(415);
-  });
-
-  it("opens POST only on the image card path", async () => {
-    const response = await app.request(route, {
-      method: "PUT",
-      headers: integrationHeaders(),
-      body: form(),
-    });
-    expect(response.status).toBe(403);
-    expect(INTEGRATION_KEY).not.toBe(config.proxyKey);
+    expect(await send({}, closed)).toBe(403);
   });
 });

@@ -57,24 +57,6 @@ export function rayBoxInterval(
 }
 
 /**
- * Returns the positive exit distance along unit ray `O + t * D` from `box`
- * expanded by `margin` on every face, or `0` if the ray misses it for `t >= 0`.
- */
-export function rayBoxExit(
-  ox: number,
-  oy: number,
-  oz: number,
-  dx: number,
-  dy: number,
-  dz: number,
-  box: BoundsBox,
-  margin: number,
-): number {
-  const interval = rayBoxInterval(ox, oy, oz, dx, dy, dz, box, margin);
-  return interval === null ? 0 : interval[1];
-}
-
-/**
  * Resolves `candidate` distance against blocking ray intervals `[lo, hi]`,
  * leaving unobstructed close views untouched when a distant figure starts farther along the ray.
  * When `direction === "in"`, advances across a detached blocker to its unobstructed near edge
@@ -129,7 +111,7 @@ export function viewSpan(camera: THREE.PerspectiveCamera, zoom = camera.zoom): n
 }
 
 /** Constrains negative `rise` so `y + distance * sin(rise) >= FLOOR_Y`, keeping clearance and placement rays identical. */
-export function clampFloorRise(y: number, distance: number, rise: number): number {
+function clampFloorRise(y: number, distance: number, rise: number): number {
   if (rise >= 0) return rise;
   const minSin = Math.max(-1, Math.min(0, (FLOOR_Y - y) / Math.max(1e-4, distance)));
   return Math.max(rise, Math.asin(minSin));

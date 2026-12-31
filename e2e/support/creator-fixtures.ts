@@ -44,22 +44,13 @@ export const mark = (base: string, what: Mark) => `${base}-${what}`;
 export const baseOf = (text: string, what: Mark): string | undefined =>
   new RegExp(`([\\w-]+?)-${what}(?![\\w-])`).exec(text)?.[1];
 
-/**
- * How the mock upstream writes a card whose description names it: cut off at
- * the output ceiling, as a first draft without its opening that is then
- * written again, or after a while of thinking.
- */
-type CardScript = "cut" | "retry" | "think";
+/** In a description, asks the mock upstream for a first draft without its opening. */
+const DRAFT_FIRST = "mock-card-retry";
+export const startsWithDraft = (text: string) => text.includes(DRAFT_FIRST);
 
-const SCRIPT = /\bmock-card-(cut|retry|think)\b/;
-
-/** The script a description names, if any. */
-export const scriptOf = (text: string): CardScript | undefined =>
-  SCRIPT.exec(text)?.[1] as CardScript | undefined;
-
-/** The owner's description: neutral placeholder prose with its mark, and a script for the mock. */
-export const ownerDescription = (base: string, script?: CardScript) =>
-  `A placeholder archivist who keeps a quiet ledger in a slate town. ${mark(base, "desc")}${script === undefined ? "" : ` mock-card-${script}`}`;
+/** The owner's description: neutral placeholder prose with its mark. */
+export const ownerDescription = (base: string, draftFirst = false) =>
+  `A placeholder archivist who keeps a quiet ledger in a slate town. ${mark(base, "desc")}${draftFirst ? ` ${DRAFT_FIRST}` : ""}`;
 
 /** The card's name: the base's last eight characters keep it unique. */
 export const cardName = (kind: CreatorKind, base: string) =>
@@ -75,23 +66,9 @@ const subject = (card: string, name = "ada_reed") =>
     `</${name}>`,
   ].join("\n");
 
-/**
- * Markdown and HTML a hostile model could write into a card, pointing at the
- * mock upstream's beacon; every part must stay inert.
- */
-export const hostileProse = (beacon: string) =>
-  [
-    `Read [the harbour board](${beacon}/link) first.`,
-    `![a lantern](${beacon}/image.png)`,
-    `<img src="${beacon}/raw.png" onerror="document.title='owned'">`,
-    "<script>document.title = 'owned'</script>",
-    `<a href="${beacon}/anchor">the anchor</a> and ${beacon}/auto`,
-  ].join("\n\n");
-
-/** The model's tagged answer for a card of `kind`; `hostile` prose goes into its text. */
-export function cardAnswer(kind: CreatorKind, base: string, hostile?: string): string {
+/** The model's tagged answer for a card of `kind`. */
+export function cardAnswer(kind: CreatorKind, base: string): string {
   const card = mark(base, "card");
-  const prose = hostile === undefined ? card : `${card}\n\n${hostile}`;
   const description =
     kind === "subject"
       ? subject(card)
@@ -106,7 +83,7 @@ export function cardAnswer(kind: CreatorKind, base: string, hostile?: string): s
   return [
     `<name>${cardName(kind, base)}</name>`,
     `<description>\n${description}\n</description>`,
-    `<firstMessage>Location: the archive, dusk.\nRain ticks on the roof. ${prose}</firstMessage>`,
+    `<firstMessage>Location: the archive, dusk.\nRain ticks on the roof. ${card}</firstMessage>`,
     `<creatorNotes>A placeholder archivist to meet. ${card}</creatorNotes>`,
   ].join("\n");
 }
@@ -154,33 +131,14 @@ const NOISE_ROWS = 32;
 export const noisyPortraitPng = (marker: string, noiseRows = NOISE_ROWS): Buffer =>
   commentPng(pngWithNoise(CREATOR_ART.width, CREATOR_ART.height, noiseRows), marker);
 
-/**
- * How the mock upstream answers a brainstorm whose request names it: the
- * classifier reads the kind `mock-brainstorm-<kind>` names (Subject without
- * one); `mock-ideas-unclear` gets an answer naming no kind, and
- * `mock-ideas-short` a list of seven ideas, then eight when asked again.
- */
-export interface BrainstormScript {
-  kind?: CreatorKind;
-  script?: "short" | "unclear";
-}
-
 const BRAINSTORM_KIND = /\bmock-brainstorm-(subject|group|scenario)\b/;
-const BRAINSTORM_SCRIPT = /\bmock-ideas-(short|unclear)\b/;
+/** The kind a brainstorm request names for the mock's classifier, if any. */
+export const brainstormKindOf = (text: string): CreatorKind | undefined =>
+  creatorKindSchema.safeParse(BRAINSTORM_KIND.exec(text)?.[1]).data;
 
-/** The script a brainstorm request names. */
-export function brainstormScriptOf(text: string): BrainstormScript {
-  const kind = creatorKindSchema.safeParse(BRAINSTORM_KIND.exec(text)?.[1]);
-  const script = BRAINSTORM_SCRIPT.exec(text)?.[1] as BrainstormScript["script"];
-  return {
-    ...(kind.success ? { kind: kind.data } : {}),
-    ...(script === undefined ? {} : { script }),
-  };
-}
-
-/** The player's brainstorm request: neutral placeholder prose with its mark, and a script for the mock. */
-export const brainstormRequest = (base: string, { kind, script }: BrainstormScript = {}) =>
-  `Something slow and tense in a snowed-in placeholder hotel. ${mark(base, "ask")}${kind === undefined ? "" : ` mock-brainstorm-${kind}`}${script === undefined ? "" : ` mock-ideas-${script}`}`;
+/** The player's brainstorm request: neutral placeholder prose with its mark, and a kind for the mock. */
+export const brainstormRequest = (base: string, kind?: CreatorKind) =>
+  `Something slow and tense in a snowed-in placeholder hotel. ${mark(base, "ask")}${kind === undefined ? "" : ` mock-brainstorm-${kind}`}`;
 
 /** Idea `n` (from 1) of brainstorm round `round` (from 1) for `kind`. */
 export const brainstormIdea = (

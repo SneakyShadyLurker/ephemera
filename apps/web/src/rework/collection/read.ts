@@ -12,16 +12,14 @@ import { SAVE_TIMEOUT_MS } from "../../sheet/saving.ts";
  * holds the card, and any other failure ends the card as one Rework
  * remaining reads again.
  */
-export function createCardRead(
-  request: typeof fetchCharacter = fetchCharacter,
-  deadline: () => AbortSignal = () => AbortSignal.timeout(SAVE_TIMEOUT_MS),
-) {
-  return async (id: string, signal: AbortSignal): Promise<StoredCharacter | null> => {
-    try {
-      return await request(id, AbortSignal.any([signal, deadline()]));
-    } catch (error) {
-      if (isNotFound(error)) return null;
-      throw error;
-    }
-  };
+export async function readCard(id: string, signal: AbortSignal): Promise<StoredCharacter | null> {
+  try {
+    return await fetchCharacter(
+      id,
+      AbortSignal.any([signal, AbortSignal.timeout(SAVE_TIMEOUT_MS)]),
+    );
+  } catch (error) {
+    if (isNotFound(error)) return null;
+    throw error;
+  }
 }

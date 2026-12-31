@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { PROXY_KEY_HEADER } from "../../apps/server/src/boundary.ts";
 import { DEFAULT_HOST } from "../../apps/server/src/config.ts";
 import { BOUND_USER_HEADER, USER_HEADER } from "../../apps/server/src/identity.ts";
-import { ALWAYS_SPECS, SPEC_AREAS } from "../areas.ts";
+import { SPECS } from "../areas.ts";
 
 /** Everything the server writes during e2e runs goes under this ignored directory. */
 export const E2E_DIR = new URL("../../.e2e/", import.meta.url).pathname;
@@ -18,17 +18,12 @@ export const E2E_DIR = new URL("../../.e2e/", import.meta.url).pathname;
  */
 const PORT_BASE =
   11_000 + (createHash("sha256").update(E2E_DIR).digest().readUInt32BE() % 2_720) * 8;
-const APP_PORT = PORT_BASE;
 export const UPSTREAM_PORT = PORT_BASE + 1;
-/** The server e2e/restart.spec.ts starts and kills on its own. */
-export const RESTART_PORT = PORT_BASE + 2;
 /** The mock ComfyUI (e2e/support/mock-comfyui.ts). */
-export const COMFYUI_PORT = PORT_BASE + 5;
-/** Dedicated mock ComfyUI for the serial project so large art batches never block parallel specs. */
-export const SERIAL_COMFYUI_PORT = PORT_BASE + 7;
-export const E2E_PROXY_KEY = "e2e-proxy-key-0123456789abcdef0123456789";
+export const COMFYUI_PORT = PORT_BASE + 2;
+const E2E_PROXY_KEY = "e2e-proxy-key-0123456789abcdef0123456789";
 /** Atelier's key, which opens the image card route only (apps/server/src/boundary.ts). */
-export const E2E_INTEGRATION_KEY = "e2e-integration-key-0123456789abcdef01234";
+const E2E_INTEGRATION_KEY = "e2e-integration-key-0123456789abcdef01234";
 /** The master key the e2e servers encrypt user databases under; a fixed test value. */
 export const E2E_DATA_KEY = "e2e0".repeat(16);
 export const RUN_STARTED = `${E2E_DIR}started-at`;
@@ -37,11 +32,9 @@ export const RUN_STARTED = `${E2E_DIR}started-at`;
  * `EPHEMERA_E2E_SPECS` to their names); undefined for the whole suite, which
  * an empty value also means.
  */
-const knownSpecs = new Set([...Object.keys(SPEC_AREAS), ...ALWAYS_SPECS]);
-
 export function parseFocusedSpecs(value: string | undefined): string[] | undefined {
   const focused = value?.split(",").filter((name) => name !== "") ?? [];
-  const unknown = focused.filter((name) => !knownSpecs.has(name));
+  const unknown = focused.filter((name) => !SPECS.includes(name));
   if (unknown.length > 0) {
     throw new Error(
       `Unknown EPHEMERA_E2E_SPECS filenames: ${unknown.join(", ")}. Use spec filenames listed in e2e/areas.ts.`,
@@ -57,7 +50,7 @@ export const FOCUSED_SPECS = parseFocusedSpecs(process.env.EPHEMERA_E2E_SPECS);
  * retention check can inspect everything it wrote: its data directory
  * (SQLite), `TMPDIR`, `HOME` and captured output.
  */
-export const appServer = (port: number, dir: string) => ({
+const appServer = (port: number, dir: string) => ({
   port,
   dir,
   origin: `http://${DEFAULT_HOST}:${port}`,
@@ -67,15 +60,15 @@ export const appServer = (port: number, dir: string) => ({
   log: `${dir}server.log`,
 });
 
-/**
- * The app servers playwright.config.ts starts: `main` for the parallel specs,
- * and `serial` for the specs that run one test at a time beside them.
- */
-export const APP_SERVERS = {
-  main: appServer(APP_PORT, E2E_DIR),
-  serial: appServer(PORT_BASE + 4, `${E2E_DIR}serial/`),
-} as const;
 export type AppServer = ReturnType<typeof appServer>;
+
+/** The app server playwright.config.ts starts for every spec. */
+export const APP_SERVER = appServer(PORT_BASE, E2E_DIR);
+/** The servers e2e/restart.spec.ts starts itself and ends by each signal. */
+export const RESTART_SERVERS = {
+  SIGTERM: appServer(PORT_BASE + 3, `${E2E_DIR}stopped/`),
+  SIGKILL: appServer(PORT_BASE + 4, `${E2E_DIR}killed/`),
+};
 
 /** The environment an e2e app server runs the built app with. */
 export const serverEnv = (server: AppServer): Record<string, string> => ({
@@ -95,15 +88,8 @@ export const serverEnv = (server: AppServer): Record<string, string> => ({
   EPHEMERA_STARTER_CHARACTER: "off",
   /** A synthetic second workflow beside the bundled ones (e2e/support/workflows/). */
   EPHEMERA_WORKFLOWS_DIR: new URL("./workflows", import.meta.url).pathname,
-  COMFYUI_ALLOWED_ORIGINS: `http://${DEFAULT_HOST}:${COMFYUI_PORT},http://${DEFAULT_HOST}:${SERIAL_COMFYUI_PORT}`,
+  COMFYUI_ALLOWED_ORIGINS: `http://${DEFAULT_HOST}:${COMFYUI_PORT}`,
 });
-/** The server e2e/creator-retention.spec.ts starts and kills on its own. */
-export const CREATOR_RESTART = appServer(PORT_BASE + 6, `${E2E_DIR}creator-restart/`);
-/** The origin of the parallel specs' app server. */
-export const APP_ORIGIN = APP_SERVERS.main.origin;
-export type AppServerName = keyof typeof APP_SERVERS;
-export const isAppServerName = (name: string | undefined): name is AppServerName =>
-  name !== undefined && Object.hasOwn(APP_SERVERS, name);
 
 /** One empty file per retention matrix row that ran, named by its canary label. */
 export const CLASSES_DIR = `${E2E_DIR}classes`;

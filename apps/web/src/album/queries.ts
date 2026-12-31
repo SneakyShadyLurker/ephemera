@@ -11,7 +11,7 @@ import { notReached } from "../signin/signin.ts";
  * follows is chat content and lives in the chat store, never here.
  */
 
-export const ALBUM_KEY = (characterId: string) => ["album", characterId] as const;
+const ALBUM_KEY = (characterId: string) => ["album", characterId] as const;
 
 async function readAlbum(characterId: string, signal: AbortSignal): Promise<Album> {
   const response = await api.album.characters[":id"].$get(

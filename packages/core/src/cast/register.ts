@@ -21,7 +21,7 @@ const text = (key: string) => z.string().trim().max(castFieldLimit(key));
 const name = z.string().trim().min(1).max(L.name);
 
 /** Fixed once written: the keeper fills empty fields, never rewrites set ones. */
-export const castAnchorSchema = z.strictObject({
+const castAnchorSchema = z.strictObject({
   /** The full name, as the chat writes it. */
   name,
   gender: z.enum(["female", "male", "other"]),
@@ -138,7 +138,7 @@ const continuityChange = z.strictObject({
 });
 
 /** Volatile: the keeper rewrites what changed. */
-export const castStateSchema = z.strictObject({
+const castStateSchema = z.strictObject({
   present: z.boolean(),
   /** Every garment worn now, underwear and footwear included. */
   outfit: text("outfit"),
@@ -198,7 +198,7 @@ const hiddenChange = z.strictObject(
   ) as Record<CastStateField, HiddenValue>,
 );
 
-export const castEntrySchema = z.strictObject({
+const castEntrySchema = z.strictObject({
   /** Assigned once at creation (an injected id function); never changes, renames included. */
   id: z.uuid(),
   role: z.enum(["principal", "minor"]),

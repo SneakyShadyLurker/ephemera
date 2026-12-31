@@ -35,7 +35,7 @@ const NEW_EVENT: EventFields = {
 };
 
 /** The fields of a stored event, without what the server keeps about it. */
-export const fieldsOf = ({ text, chance, cooldown, enabled, scope }: StoredEvent): EventFields => ({
+const fieldsOf = ({ text, chance, cooldown, enabled, scope }: StoredEvent): EventFields => ({
   text,
   chance,
   cooldown,
@@ -44,7 +44,7 @@ export const fieldsOf = ({ text, chance, cooldown, enabled, scope }: StoredEvent
 });
 
 /** A fade for text that changed in place: it shows the change without moving anything. */
-export const SWAP = "fade-quick";
+const SWAP = "fade-quick";
 
 const LIMIT_TEXT = `Not saved: ${EVENT_LIMITS.events} events is the most Ephemera keeps. Delete one to add another.`;
 

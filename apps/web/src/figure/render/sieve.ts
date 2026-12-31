@@ -176,7 +176,7 @@ export class Depths {
 }
 
 /** Parameters for exact stochastic solid-threshold pre-culling of scalp ribbons. */
-export interface SolidCull {
+interface SolidCull {
   readonly taperAt: Uniform<number>;
   readonly rootFade: Uniform<number>;
 }

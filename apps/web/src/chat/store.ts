@@ -62,7 +62,6 @@ import {
   shownTurns,
 } from "./messages.ts";
 import { preserveReplyTopology } from "./reply-topology.ts";
-import { PREVIEW_DEBOUNCE_MS } from "./request.ts";
 import {
   createSceneSlice,
   type SceneDeps,
@@ -83,10 +82,8 @@ import {
 export {
   canGenerateAlternate,
   editHolds,
-  lastReply,
   latestMemory,
   NO_MEMORY,
-  PREVIEW_DEBOUNCE_MS,
   rememberedEnd,
   shownReply,
   spanToRemember,
@@ -427,7 +424,7 @@ export type RememberRun =
   | { status: "failed"; reason: RememberFailure };
 
 /** Where a remembered chat left its story, for the start page after Clear: the memory its ending became. */
-export interface StoryAtRest {
+interface StoryAtRest {
   characterId: string;
   episodeId: string;
 }
@@ -544,8 +541,10 @@ export interface ChatState extends SceneSliceState, CastSliceState {
   rest: StoryAtRest | null;
   /** Says where the story rests, once Clear has emptied its chat. */
   restStory: (rest: StoryAtRest) => void;
-  /** The message in its edit field, what is edited, and the text written there. Chat content. */
-  /** The message being edited; `fromComposer` when a key in the composer opened it. */
+  /**
+   * The message in its edit field, what is edited, and the text written there;
+   * `fromComposer` when a key in the composer opened it. Chat content.
+   */
   editing: { id: string; text: string; target: EditTarget; fromComposer?: true } | null;
   impersonation: ImpersonationNote;
   lastSent: LastSent | null;

@@ -44,13 +44,13 @@ export interface GroomedHair {
   skull: Grid;
 }
 
-export type Scalp = readonly [part: number, recession: number, thinning: number, twins: number];
+type Scalp = readonly [part: number, recession: number, thinning: number, twins: number];
 
 export const GUIDE_POINTS = 24;
 /** The most a node's fraction says of its mobility, so that it never rounds up. */
 export const MOBILE = 0.99;
 /** Numbers per strand in `bindings`. */
-export const BINDING = 16;
+const BINDING = 16;
 const LAST = GUIDE_POINTS - 1;
 const TAU = 2 * Math.PI;
 /** Share of a guide's length at a share of its nodes: closer together where hair rounds the skull. */

@@ -53,7 +53,7 @@ import { resolveModel } from "./upstream.ts";
  * `reasoningEffort`, when the request carries one, replaces the preset's
  * reasoning, with or without a preset.
  */
-export function callSettings(
+function callSettings(
   values: SamplerValues | undefined,
   reasoningEffort?: ReasoningEffort,
 ): CallSettings {
@@ -95,7 +95,7 @@ export function calibrate(
   calibration.set(model, calibrationRatio(inputTokens, uncalibrated));
 }
 
-export type Prepared =
+type Prepared =
   | {
       ok: true;
       prompt: InspectedPrompt;
@@ -499,5 +499,3 @@ export function createGeneration(
     },
   };
 }
-
-export type Generation = ReturnType<typeof createGeneration>;

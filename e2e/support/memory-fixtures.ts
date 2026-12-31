@@ -35,10 +35,10 @@ export const MEMORY_CAST_NAME = "Ilse Brandt";
 export const MEMORY_SITUATION =
   "The sealed letter lies in the chandler's back room, unread. The harbour master expects an answer by the next tide.";
 export const MEMORY_FACT = "The chandler keeps a ledger of every ship that docks after dark.";
-export const MEMORY_THREAD = "Who sealed the letter with green wax?";
-export const MEMORY_RELATIONSHIP =
+const MEMORY_THREAD = "Who sealed the letter with green wax?";
+const MEMORY_RELATIONSHIP =
   "The chandler and the harbour master: civil on the quay, each now watching the other.";
-export const CHAPTER_TITLE = "The chandler's season";
+const CHAPTER_TITLE = "The chandler's season";
 /** The placing sentence of the next chat's opening, the persona as `{{user}}`. */
 export const MEMORY_OPENING_SCENE =
   "The chandler stands at the open strongbox with the sealed letter in hand while {{user}} waits by the shuttered window.";
@@ -70,13 +70,9 @@ const CHAPTER_SUMMARY = [
 /** A ledger number of this answer's own. */
 const ledger = () => `Ledger ${crypto.randomUUID().slice(0, 8)}.`;
 
-/**
- * A memory call's answer: the object alone, or with `prose`, wrapped in a
- * sentence and a code fence as a model that ignores the instructions writes
- * it, which the server's repair reads.
- */
-export function memoryAnswer({ prose }: { prose: boolean }): string {
-  const object = JSON.stringify({
+/** A memory call's answer. */
+export function memoryAnswer(): string {
+  return JSON.stringify({
     title: MEMORY_TITLE,
     summary: `${SUMMARY} ${ledger()}`,
     cues: ["harbour", "sealed letter", "green wax", "chandler's ledger"],
@@ -110,9 +106,6 @@ export function memoryAnswer({ prose }: { prose: boolean }): string {
     },
     opening: MEMORY_OPENING,
   });
-  return prose
-    ? `Here is the memory of that span.\n\n\`\`\`json\n${object}\n\`\`\`\n\nI kept to the facts of the scene.`
-    : object;
 }
 
 /** A chapter call's answer. */

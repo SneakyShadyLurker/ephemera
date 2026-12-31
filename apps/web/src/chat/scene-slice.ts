@@ -32,7 +32,7 @@ import type { UsageHandle } from "./usage.ts";
  * them; nothing late lands in a chat that moved on.
  */
 
-export type StreamScene = (
+type StreamScene = (
   request: SceneRequest,
   signal: AbortSignal,
   onAccounting?: (accounting: CallAccounting) => void,
@@ -115,7 +115,7 @@ export interface ScenePassage {
 }
 
 /** Someone of the cast to portray: `notes` is what the player knows of them (`castPersonNotes`). */
-export interface ScenePerson {
+interface ScenePerson {
   entryId: string;
   name: string;
   notes: string;

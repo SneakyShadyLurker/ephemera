@@ -3,12 +3,11 @@ import {
   isRecord,
   type JsonObject,
   type JsonValue,
-  own,
   withoutUndefined,
 } from "../json.ts";
 import { CARD_LIMITS } from "./limits.ts";
 
-export { finiteNumber, isRecord, type JsonObject, type JsonValue, own, withoutUndefined };
+export { finiteNumber, isRecord, type JsonObject, type JsonValue, withoutUndefined };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) return false;

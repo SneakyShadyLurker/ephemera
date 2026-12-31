@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { apiGraphSchema, userWorkflowId, type WorkflowFields } from "@ephemera/core";
 import {
   BUNDLED_WORKFLOWS_DIR,
@@ -15,7 +13,7 @@ import { readWorkflowFiles } from "../src/persistence/workflow-files.ts";
 export const FIXTURE_WORKFLOWS_DIR = new URL("./fixtures/workflows", import.meta.url).pathname;
 
 /** The public graphs only, whatever else the bundled directory holds. */
-export const publicWorkflowFiles = () =>
+const publicWorkflowFiles = () =>
   readWorkflowFiles(BUNDLED_WORKFLOWS_DIR).filter(({ file }) => file.startsWith("h3-image."));
 
 /**
@@ -35,17 +33,6 @@ export function testWorkflows(defaultWorkflow?: WorkflowId): WorkflowCatalog {
 
 // Run batch and upload tests on the synthetic batch graph. The public default paints one image per run.
 export const TEST_WORKFLOWS = testWorkflows("h3-sample");
-
-/**
- * The text of a `flux-general.json`: the MOSS fixture's graph, whose first
- * word names no family, with the reserved `ephemera` key when one is given.
- */
-export function fluxGeneralSource(ephemera?: unknown): string {
-  const graph: Record<string, unknown> = JSON.parse(
-    readFileSync(join(FIXTURE_WORKFLOWS_DIR, "moss-fixture.json"), "utf8"),
-  );
-  return JSON.stringify(ephemera === undefined ? graph : { ephemera, ...graph });
-}
 
 /**
  * The batch fixture's graph as a user's stored template, with the

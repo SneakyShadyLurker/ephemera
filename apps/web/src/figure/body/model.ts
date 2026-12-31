@@ -37,7 +37,7 @@ export const EXTRA_FACE_STEP = 4e-6;
 export const LIDS = 0.13;
 
 /** Face channels aligned to the original GNM Body skin and eye indices. */
-export interface FacialData {
+interface FacialData {
   /** Head skin followed by eyeballs, in packed vertex order. */
   vertices: Uint32Array;
   /** Skin vertex to local index, -1 below the head. */

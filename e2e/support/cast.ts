@@ -6,9 +6,7 @@ import { settingsTab } from "./settings.ts";
 /*
  * Drive the cast panel as the owner does, through its test hooks
  * (apps/web/src/chat/Cast.tsx): `data-cast` on the panel,
- * `data-cast-status` on its status line, `data-cast-updating` on
- * "Updating…" and `data-cast-drift` on the light along its hairline while
- * the cast updates, `data-cast-entry` (with
+ * `data-cast-status` on its status line, `data-cast-entry` (with
  * `data-present`) on each roster entry, `data-cast-field="<field>"` on a
  * record's field (its field while it is corrected), `data-cast-edit` on
  * the value pressed to correct it and `data-cast-corrected` on a corrected one. The panel
@@ -16,16 +14,13 @@ import { settingsTab } from "./settings.ts";
  */
 
 /** A field of a record: an anchor or state text field. */
-export type CastField = CastAnchorField | CastStateField;
+type CastField = CastAnchorField | CastStateField;
 
 /** The cast panel on screen: the float's roster, or the phone band's. */
 export const castPanel = (page: Page) => page.locator("[data-cast]").filter({ visible: true });
 
 /** The panel's status line ("Reading the card", "Cast couldn't update.", ...). */
 export const castStatus = (page: Page) => castPanel(page).locator("[data-cast-status]");
-
-/** "Updating…" beside the panel's "Cast" while the cast updates. */
-export const castUpdating = (page: Page) => castPanel(page).locator("[data-cast-updating]");
 
 /** The roster entry of the NPC named `name`, present or away. */
 export const castEntry = (page: Page, name: string) =>
@@ -44,7 +39,7 @@ export async function openRecord(page: Page, name: string): Promise<Locator> {
 }
 
 /** On touch a record reads as text until its "Correct details" is pressed; nothing to press under a pointer. */
-export async function correctDetails(record: Locator) {
+async function correctDetails(record: Locator) {
   const control = record.getByRole("button", { name: "Correct details", exact: true });
   if ((await control.count()) > 0) await control.click();
 }
@@ -89,17 +84,6 @@ export async function editRecord(
  * and comes back, through the main navigation, so the open chat stays in the tab.
  */
 export async function chooseCastModel(page: Page, label: string) {
-  await chooseCastSetting(page, "Cast model", label);
-}
-
-export async function chooseCastFrequency(
-  page: Page,
-  label: "Every reply" | "Every two replies" | "Off",
-) {
-  await chooseCastSetting(page, "Cast updates", label);
-}
-
-async function chooseCastSetting(page: Page, setting: string, label: string) {
   const main = page.getByRole("navigation", { name: "Main" });
   await main.getByRole("link", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
@@ -110,7 +94,7 @@ async function chooseCastSetting(page: Page, setting: string, label: string) {
       response.request().method() === "PATCH" &&
       response.ok(),
   );
-  await choose(page, setting, label);
+  await choose(page, "Cast model", label);
   await saved;
   await main.getByRole("link", { name: "Chat", exact: true }).click();
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();

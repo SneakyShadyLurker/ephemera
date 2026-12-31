@@ -3,7 +3,7 @@ import * as THREE from "three/webgpu";
 import { random } from "../body/face.ts";
 import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
 import { PAPILLA, section } from "../body/sections.ts";
-import { atOnce, type Work } from "../body/work.ts";
+import type { Work } from "../body/work.ts";
 import { isBreastAreolaL5 } from "./areola.ts";
 import { around, aroundTris, type Level, subdivide, triangles } from "./subdivide.ts";
 
@@ -895,18 +895,6 @@ export function* anchorOnSurfaceWork(
   return { pos, tpl, N, U, V, muscle, stencil, metric, curvature };
 }
 
-/** Synchronous helper for tests; production builds use `anchorOnSurfaceWork` inside `buildFigure`. */
-export function anchorOnSurface(
-  model: BodyModel,
-  skin: Float32Array,
-  tx: number,
-  ty: number,
-  zMin = 0.08,
-  traits?: Float32Array,
-): SurfaceAnchor {
-  return atOnce(anchorOnSurfaceWork(model, skin, tx, ty, zMin, traits));
-}
-
 /** Physical transverse and vertical scales, shared with the attachment skirt. */
 function areolaAxes(spec: FigureSpec, side: 1 | -1) {
   const { breasts, nipples } = spec.intimate;
@@ -934,7 +922,7 @@ export function areolaMetric(anchor: SurfaceAnchor, spec: FigureSpec, side: 1 | 
 }
 
 /** Shared physiological state coefficients for nipples & areolae (synced with surface.ts & skin.ts). */
-export interface NippleStateMetrics {
+interface NippleStateMetrics {
   /** Amount of the soft subareolar dome remaining after contraction. */
   puffRelax: number;
   /** 0 relaxed to 1 erect/hardened (driven by cold, semi, aroused). */
@@ -1014,7 +1002,7 @@ export function nippleStateMetrics(
 }
 
 /** Per-side fitted papilla & areola dimensions shared 1:1 by rendered geometry and physics solver. */
-export interface NippleSideDimensions {
+interface NippleSideDimensions {
   metrics: NippleStateMetrics;
   height: number;
   radius: number;

@@ -13,8 +13,7 @@ import { SCENE_LIMITS } from "./limits.ts";
 import { PHOTO_KINDS } from "./photo.ts";
 
 /** What a picture is of besides the chat's current moment or a photo it talks about. */
-export const SCENE_FOCUSES = ["passage", "person"] as const;
-export type SceneFocus = (typeof SCENE_FOCUSES)[number];
+const SCENE_FOCUSES = ["passage", "person"] as const;
 
 /**
  * `POST /api/scene`: write an image prompt for the chat's current moment,

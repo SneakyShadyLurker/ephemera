@@ -2,133 +2,117 @@ import { createWriteStream } from "node:fs";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import type { Page } from "@playwright/test";
 import { chooseModel, lastReply, send, turns, upstreamRecords } from "./support/chat.ts";
-import { appServer, CANARY_MARKER, canary, E2E_DIR, RESTART_PORT } from "./support/env.ts";
+import { comfyScope, createCard } from "./support/creator.ts";
+import { mark, ownerDescription } from "./support/creator-fixtures.ts";
+import { patchSettings } from "./support/entities.ts";
+import { canary, RESTART_SERVERS } from "./support/env.ts";
 import { stopServer } from "./support/own-server.ts";
 import {
   expectBackForwardRestoresNothing,
-  expectClipboardUnchanged,
+  expectFieldsClean,
+  expectHopClean,
   expectNoPageFaults,
   expectProfileClean,
   expectStorageEmpty,
   expectUrlsClean,
-  MATRIX_ROWS,
   openProfile,
   recordClass,
-  writeClipboardSentinel,
 } from "./support/retention.ts";
-import { dataDirContaining, filesContaining } from "./support/scan.ts";
 import { expect, test } from "./support/test.ts";
-
-/*
- * Retention matrix, server restart mid-stream (docs/ARCHITECTURE.md
- * § Retention matrix, row R): a server process of its own, killed while a
- * reply streams, with SIGKILL and with SIGTERM, then restarted. A reply
- * held for its tab (server `held.ts`) lives in that process alone, so the
- * tab reconnecting to the new one finds nothing. Its data, temp and home
- * directories and its output are its own, so its server cells are asserted
- * here; the main check scans the repository through the manifest.
- */
-
-const RESTART = appServer(RESTART_PORT, `${E2E_DIR}restart/`);
-const { origin: ORIGIN, dir: DIR, data: DATA, tmp: TMP, home: HOME, log: LOG } = RESTART;
+import type { MockModel } from "./support/upstream.ts";
 
 /**
- * Sends a canary on mock-stall, whose stream stays open after the reply, and
- * proves it streamed before the server goes: a SIGTERM's drain cannot finish it.
+ * The restart rows of the retention matrix (e2e/retention-matrix.ts): a
+ * server of the test's own goes, in order or killed, while one tab reads a
+ * reply, one has a card written and one has portraits painted. What it held
+ * lived in that process alone. Its files and log are scanned here, the
+ * repository by e2e/server-writes.check.ts.
  */
-async function sendHeld(page: Page) {
-  const line = canary("rst");
-  await send(page, line);
-  await expect(lastReply(page)).toContainText(line);
-  expect(await upstreamRecords(line)).toHaveLength(1);
-  return line;
-}
+for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+  const server = RESTART_SERVERS[signal];
+  test(`retention: a server restart by ${signal}`, async ({
+    browserName,
+    ownServer,
+    playwright,
+    user,
+  }) => {
+    test.setTimeout(120_000);
+    await rm(server.dir, { recursive: true, force: true });
+    await mkdir(server.tmp, { recursive: true });
+    await mkdir(server.home, { recursive: true });
+    const log = createWriteStream(server.log, { flags: "a" });
+    const first = await ownServer(server, log);
+    const comfy = await comfyScope({ mode: "plain", stall: true });
+    const profile = await openProfile(playwright[browserName], server.origin, user);
+    const { context, page: chat } = profile;
+    try {
+      await patchSettings(context.request, { comfyuiBaseUrl: comfy.address }, server.origin);
+      const [painter, writer] = [await context.newPage(), await context.newPage()];
+      const line = canary("rst");
+      /** The reply arrived but stays open, so an orderly stop cannot finish it. */
+      const chatting = async () => {
+        await chat.goto("/");
+        await chooseModel(chat, "mock-stall");
+        await send(chat, line);
+        await expect(lastReply(chat)).toContainText(line);
+      };
+      /** A card whose text has begun to arrive. */
+      const writing = async (page: Page, model: MockModel) => {
+        const base = canary("crrst");
+        await createCard(page, { kind: "subject", description: ownerDescription(base), model });
+        await expect(page.locator("main")).toContainText(mark(base, "card"));
+        expect(await upstreamRecords(mark(base, "desc"))).toHaveLength(1);
+        return base;
+      };
+      const painting = async () => {
+        const base = await writing(painter, "mock-fast");
+        await expect
+          .poll(() => comfy.state(mark(base, "prompt")))
+          .toMatchObject({ containing: 1, running: true });
+      };
+      await Promise.all([chatting(), painting()]);
+      // An orderly stop lets a card's text finish.
+      if (signal === "SIGKILL") await writing(writer, "mock-slow");
+      await recordClass("rst");
+      await recordClass("crrst");
 
-test(`retention matrix: ${MATRIX_ROWS.rst.row}`, async ({
-  browserName,
-  ownServer,
-  playwright,
-  user,
-}) => {
-  // Two held replies (the SIGTERM one waits out the 8 s drain), two restarts and a profile scan; generous for a loaded machine.
-  test.setTimeout(180_000);
-  await rm(DIR, { recursive: true, force: true });
-  await mkdir(TMP, { recursive: true });
-  await mkdir(HOME, { recursive: true });
-  const log = createWriteStream(LOG, { flags: "a" });
-  const startServer = () => ownServer(RESTART, log);
-  let server = await startServer();
-  const profile = await openProfile(playwright[browserName], ORIGIN, user);
-  const { context, page } = profile;
-  try {
-    await page.goto("/");
-    const sentinel = await writeClipboardSentinel(page);
+      await stopServer(first, signal);
+      await expect(lastReply(chat)).toContainText("Connection lost. Reconnecting.");
+      await expect(painter.locator("main")).toContainText("Portraits unavailable.");
+      if (signal === "SIGTERM") {
+        // The stop ended the run and waited for its cleanup: ComfyUI holds nothing of it.
+        await comfy.expectClean();
+        expect((await comfy.state()).interrupted).toBe(1);
+      } else {
+        await expect(writer.locator("main")).toContainText("The model stopped before the card");
+        // PRINCIPLES.md 1, ComfyUI: a plain instance keeps the prompt of a run whose client
+        // was killed until it restarts. The stated residual risk, shown rather than hidden.
+        expect(await comfy.state()).toMatchObject({ clean: false, running: true });
+      }
+      // The server that comes back holds no reply; the chat stays in the tab.
+      const second = await ownServer(server, log);
+      await expect(lastReply(chat)).toHaveAttribute("data-status", "failed", { timeout: 30_000 });
+      await expect(turns(chat).filter({ hasText: line })).toHaveCount(2);
 
-    for (const signal of ["SIGKILL", "SIGTERM"] as const) {
-      await test.step(`rst: ${signal} mid-stream, then a restart`, async () => {
-        await chooseModel(page, "mock-stall");
-        const line = await sendHeld(page);
-        await stopServer(server, signal);
-        // With the server gone the tab keeps asking for its reply, and says so.
-        await expect(
-          lastReply(page).getByText("Connection lost. Reconnecting.", { exact: true }),
-        ).toBeVisible({ timeout: 15_000 });
-        await expect(lastReply(page)).toHaveAttribute("data-status", "streaming");
-        // The server that comes back holds nothing of it: asked again, it says so, and the reply fails.
-        server = await startServer();
-        await expect(lastReply(page)).toHaveAttribute("data-status", "failed", {
-          timeout: 15_000,
-        });
-        // The chat stays in the tab.
-        await expect(turns(page).filter({ hasText: line })).toHaveCount(2);
-        await chooseModel(page, "mock-fast");
-        const again = canary("rst");
-        await send(page, again);
-        await expect(lastReply(page)).toHaveAttribute("data-status", "complete", {
-          timeout: 15_000,
-        });
-        await expect(lastReply(page)).toContainText(again);
-      });
+      for (const page of signal === "SIGKILL" ? [chat, painter, writer] : [chat, painter]) {
+        await expectStorageEmpty(page);
+        await expectUrlsClean(page);
+        await expectBackForwardRestoresNothing(page, page === chat ? undefined : expectFieldsClean);
+      }
+      await context.close();
+      expectNoPageFaults(profile);
+      await expectProfileClean(profile.dir);
+      await stopServer(second, "SIGTERM");
+      await new Promise<void>((resolve) => log.end(resolve));
+      for (const hop of ["S-data", "S-tmp", "S-log", "S-home"] as const)
+        await expectHopClean(hop, server);
+      // Both starts were captured.
+      expect((await readFile(server.log, "utf8")).split('"event":"listening"')).toHaveLength(3);
+    } finally {
+      await context.close();
+      log.end();
+      await rm(profile.dir, { recursive: true, force: true });
+      await comfy.remove();
     }
-
-    await test.step("B-store", () => expectStorageEmpty(page));
-    await test.step("B-url", () => expectUrlsClean(page));
-    await test.step("B-bf", () => expectBackForwardRestoresNothing(page));
-    await test.step("B-clip", () => expectClipboardUnchanged(page, sentinel));
-    await context.close();
-    expectNoPageFaults(profile);
-    await test.step("B-disk", () => expectProfileClean(profile.dir));
-    await stopServer(server, "SIGTERM");
-    await new Promise<void>((resolve) => log.end(resolve));
-
-    await test.step("S-data", async () => {
-      const scan = await dataDirContaining(DATA, CANARY_MARKER);
-      expect(scan.decrypted).toBeGreaterThan(0);
-      expect(scan).toMatchObject({ hits: [], unreadable: [] });
-    });
-    await test.step("S-tmp", async () => {
-      expect(await filesContaining(TMP, CANARY_MARKER)).toMatchObject({
-        hits: [],
-        unreadable: [],
-      });
-    });
-    await test.step("S-log", async () => {
-      const output = await readFile(LOG, "utf8");
-      // Three starts, all captured.
-      expect(output.split('"event":"listening"')).toHaveLength(4);
-      expect(output).not.toContain(CANARY_MARKER);
-    });
-    await test.step("S-home", async () => {
-      expect(await filesContaining(HOME, CANARY_MARKER)).toMatchObject({
-        hits: [],
-        unreadable: [],
-      });
-    });
-    await recordClass("rst");
-  } finally {
-    await context.close();
-    await stopServer(server, "SIGTERM");
-    log.end();
-    await rm(profile.dir, { recursive: true, force: true });
-  }
-});
+  });
+}

@@ -88,7 +88,7 @@ const contentSecurityPolicy = {
 };
 
 /** The default, including all API, error and renewal responses. */
-export const securityHeaders = secureHeaders({ xFrameOptions: "DENY", contentSecurityPolicy });
+const securityHeaders = secureHeaders({ xFrameOptions: "DENY", contentSecurityPolicy });
 
 /** Match the one no-store worker emitted by Vite. Its own policy allows
  * compiling the WASM bytes transferred from the page, with no network

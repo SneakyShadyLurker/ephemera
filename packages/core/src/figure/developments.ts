@@ -31,7 +31,7 @@ import { bustInWords } from "./words.ts";
 // Omission leaves an earlier layer alone. Null explicitly ends a change.
 const measurement = z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const canonicalCup = /^EU (?:\d{2,3}(?:AA|[A-Z])|(?:AA|[A-Z]) cup)$/;
-export const figureDevelopmentSchema = z.strictObject({
+const figureDevelopmentSchema = z.strictObject({
   pregnancy: z
     .strictObject({
       weeks: z.number().int().min(1).max(42),

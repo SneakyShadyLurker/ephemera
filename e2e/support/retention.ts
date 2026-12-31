@@ -2,11 +2,14 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { APIRequestContext, BrowserContext, BrowserType, Page } from "@playwright/test";
+import { HEALTH_PATH } from "../../apps/server/src/paths.ts";
+import type { Settings } from "../../packages/core/src/settings.ts";
 import { MATRIX_ROWS, type RowLabel, SERVER_HOPS, type ServerHop } from "../retention-matrix.ts";
-import { browserStorage, turns } from "./chat.ts";
+import { browserStorage, openChat, turns } from "./chat.ts";
 import type { ComfyScope } from "./creator.ts";
+import { patchSettings } from "./entities.ts";
 import {
-  APP_SERVERS,
+  APP_SERVER,
   type AppServer,
   boundHeaders,
   CANARY_MARKER,
@@ -15,167 +18,126 @@ import {
   RUN_STARTED,
 } from "./env.ts";
 import type { ScopeOptions } from "./mock-comfyui.ts";
-import {
-  type BatchScanResult,
-  compileGroups,
-  dataDirContaining,
-  dataDirContainingGroups,
-  filesContaining,
-  filesContainingGroups,
-  holds,
-  type Needle,
-  needleList,
-  type PatternGroups,
-  type ScanResult,
-} from "./scan.ts";
+import { DATA_KEY, finder, holds, type Needle, readTree, type TreeRead } from "./scan.ts";
 import { appOrigin, expect, test, watchPageErrors, watchPolicyViolations } from "./test.ts";
-
-export { MATRIX_ROWS, type RowLabel, SERVER_HOPS, type ServerHop } from "../retention-matrix.ts";
+import type { MockModel } from "./upstream.ts";
 
 const root = new URL("../../", import.meta.url).pathname;
-const TEST_ARTIFACTS = /\/(test-results|playwright-report|blob-report|\.vitest)\//;
+/** What a scan of the repository leaves out: `.e2e` is scanned as the servers' own, reports quote pages by design. */
+const NOT_SOURCE = /\/(node_modules|\.git|test-results|playwright-report|blob-report|\.vitest)\/$/;
 
-/** One hop across every app server, as one result. */
-async function everyServer(scan: (server: AppServer) => Promise<ScanResult>): Promise<ScanResult> {
-  const results = await Promise.all(Object.values(APP_SERVERS).map(scan));
-  return {
-    hits: results.flatMap((result) => result.hits),
-    unreadable: results.flatMap((result) => result.unreadable),
-    scanned: results.reduce((total, result) => total + result.scanned, 0),
-    decrypted: results.reduce((total, result) => total + result.decrypted, 0),
-  };
-}
+type Look = (bytes: Buffer, path: string) => void;
 
-/**
- * The files of one server hop holding `needle` (or any of several), across
- * every app server; S-repo covers the repository's files this run modified.
- * A hop that cannot be read reports it, never counts as clean.
- */
-export async function scanHop(
-  hop: ServerHop,
-  needle: Needle | readonly Needle[],
-): Promise<ScanResult> {
-  switch (hop) {
-    // The writable data directory (each user's encrypted database, decrypted here) holds characters, never chat.
-    case "S-data":
-      return everyServer((server) => dataDirContaining(server.data, needle));
-    case "S-tmp":
-      return everyServer((server) => filesContaining(server.tmp, needle));
-    case "S-log":
-      return everyServer(async (server) => {
-        try {
-          const log = await readFile(server.log);
-          const hit = needleList(needle).some((one) => holds(log, one));
-          return { hits: hit ? [server.log] : [], unreadable: [], scanned: 1, decrypted: 0 };
-        } catch {
-          return { hits: [], unreadable: [server.log], scanned: 0, decrypted: 0 };
-        }
-      });
-    case "S-home":
-      return everyServer((server) => filesContaining(server.home, needle));
-    case "S-repo":
-      return filesContaining(root, needle, {
-        modifiedSince: Number(await readFile(RUN_STARTED, "utf8")),
-        // The e2e directory is checked above; test artifacts hold synthetic page content by design.
-        skip: (path) => path.startsWith(E2E_DIR) || TEST_ARTIFACTS.test(path),
-      });
+async function readLog(path: string, look: Look): Promise<TreeRead> {
+  try {
+    look(await readFile(path), path);
+    return { unreadable: [], scanned: 1, decrypted: 0 };
+  } catch {
+    return { unreadable: [path], scanned: 0, decrypted: 0 };
   }
 }
 
-/**
- * How long a poll of `serverHopsHolding` may take. One scan reads every
- * server's data with every user's database decrypted, over a thousand of
- * them late in a run, so on a loaded machine a single scan can outlast the
- * five seconds an assertion gets by default.
- */
-export const SCAN_POLL = { timeout: 30_000 };
+/** Hands every file of a server hop to `look`; S-repo is the files of the repository this run modified. */
+async function readHop(hop: ServerHop, look: Look, server = APP_SERVER): Promise<TreeRead> {
+  if (hop === "S-data") return readTree(server.data, look, { key: DATA_KEY });
+  if (hop === "S-log") return readLog(server.log, look);
+  if (hop === "S-tmp") return readTree(server.tmp, look);
+  if (hop === "S-home") return readTree(server.home, look);
+  return readTree(root, look, {
+    modifiedSince: Number(await readFile(RUN_STARTED, "utf8")),
+    skip: (path) => `${path}/`.startsWith(E2E_DIR) || NOT_SOURCE.test(`${path}/`),
+  });
+}
 
-async function everyServerGroups(
-  groups: PatternGroups,
-  scan: (server: AppServer) => Promise<BatchScanResult>,
-): Promise<BatchScanResult> {
-  const results = await Promise.all(Object.values(APP_SERVERS).map(scan));
-  const hitsByKey: Record<string, string[]> = Object.fromEntries(
-    groups.map(({ key }) => [key, results.flatMap((result) => result.hitsByKey[key] ?? [])]),
-  );
-  return {
-    hitsByKey,
-    unreadable: results.flatMap((result) => result.unreadable),
-    scanned: results.reduce((total, result) => total + result.scanned, 0),
-    decrypted: results.reduce((total, result) => total + result.decrypted, 0),
+/** The matrix rows whose canaries `bytes` hold, by label and name. */
+function rowsIn(bytes: Buffer): string {
+  const rows = (Object.keys(MATRIX_ROWS) as RowLabel[])
+    .filter((label) => holds(bytes, `${CANARY_MARKER}-${label}-`))
+    .map((label) => `${label} (${MATRIX_ROWS[label].row})`);
+  return rows.join(", ") || "a canary of no matrix row";
+}
+
+/** Collects every file with a canary as "<path>: <rows>". */
+function canaryLook() {
+  const leaks: string[] = [];
+  const marked = finder(CANARY_MARKER);
+  const look: Look = (bytes, path) => {
+    if (marked(bytes)) leaks.push(`${path}: ${rowsIn(bytes)}`);
   };
+  return { leaks, look };
 }
 
-async function scanHopGroups(hop: ServerHop, groups: PatternGroups): Promise<BatchScanResult> {
-  switch (hop) {
-    case "S-data":
-      return everyServerGroups(groups, (server) => dataDirContainingGroups(server.data, groups));
-    case "S-tmp":
-      return everyServerGroups(groups, (server) => filesContainingGroups(server.tmp, groups));
-    case "S-log":
-      return everyServerGroups(groups, async (server) => {
-        const hitsByKey: Record<string, string[]> = Object.fromEntries(
-          groups.map(({ key }) => [key, []]),
-        );
-        try {
-          const log = await readFile(server.log);
-          for (const { key, patterns } of groups) {
-            if (patterns.some((pattern) => log.includes(pattern))) hitsByKey[key]?.push(server.log);
-          }
-          return { hitsByKey, unreadable: [], scanned: 1, decrypted: 0 };
-        } catch {
-          return { hitsByKey, unreadable: [server.log], scanned: 0, decrypted: 0 };
-        }
-      });
-    case "S-home":
-      return everyServerGroups(groups, (server) => filesContainingGroups(server.home, groups));
-    case "S-repo":
-      return filesContainingGroups(root, groups, {
-        modifiedSince: Number(await readFile(RUN_STARTED, "utf8")),
-        skip: (path) => path.startsWith(E2E_DIR) || TEST_ARTIFACTS.test(path),
-      });
-  }
+/** Fails with the rows a server hop holds canaries of, and as unverified when a part cannot be read. */
+export async function expectHopClean(hop: ServerHop, server?: AppServer): Promise<TreeRead> {
+  const { leaks, look } = canaryLook();
+  const read = await readHop(hop, look, server);
+  expect.soft(leaks, `${hop} holds canaries`).toEqual([]);
+  expect(read.unreadable, `${hop} unverified`).toEqual([]);
+  // Every test's user has a database of their own, so some were decrypted.
+  if (hop === "S-data") expect(read.decrypted).toBeGreaterThan(0);
+  return read;
 }
 
 /**
- * The server hops holding `needle`, or any of several: content without the
- * canary marker, such as fragments of a re-encoded image or a kept card's
- * mark. Each hop must be readable. The needle stays in the caller's memory.
+ * The server hops holding each group of needles: content without a canary,
+ * such as fragments of a re-encoded image or a kept card's mark.
  */
-export async function serverHopsHolding(needle: Needle | readonly Needle[]): Promise<ServerHop[]> {
-  return (await serverHopsHoldingMany({ needle })).needle;
-}
-
-/**
- * Scans every server hop once for several named needle groups and returns
- * the hops holding each group.
- */
-export async function serverHopsHoldingMany<K extends string>(
+async function serverHopsHoldingMany<K extends string>(
   needles: Record<K, Needle | readonly Needle[]>,
 ): Promise<Record<K, ServerHop[]>> {
-  const groups = compileGroups(needles);
-  const found = Object.fromEntries(
-    Object.keys(needles).map((key) => [key, [] as ServerHop[]]),
-  ) as Record<K, ServerHop[]>;
-  const scans = await Promise.all(
-    SERVER_HOPS.map(async (hop) => [hop, await scanHopGroups(hop, groups)] as const),
-  );
-  for (const [hop, scan] of scans) {
-    expect(scan.unreadable, `${hop} unverified`).toEqual([]);
-    for (const key of Object.keys(needles) as K[]) {
-      if ((scan.hitsByKey[key]?.length ?? 0) > 0) found[key].push(hop);
-    }
+  const names = Object.keys(needles) as K[];
+  const wanted = names.map((name) => ({ name, found: finder(needles[name]) }));
+  const hits = Object.fromEntries(names.map((name) => [name, new Set<ServerHop>()])) as Record<
+    K,
+    Set<ServerHop>
+  >;
+  for (const hop of SERVER_HOPS) {
+    const look: Look = (bytes) => {
+      for (const { name, found } of wanted) if (found(bytes)) hits[name].add(hop);
+    };
+    const { unreadable } = await readHop(hop, look);
+    expect(unreadable, `${hop} unverified`).toEqual([]);
   }
-  return found;
+  return Object.fromEntries(names.map((name) => [name, [...hits[name]]])) as Record<K, ServerHop[]>;
 }
 
-/** Marks a row as run: an empty file named by its label, never a canary value. */
+/** What the servers must hold, by name: in their data only (`stored`), or at no hop (`nowhere`). */
+export interface ServerContent {
+  stored: Record<string, Needle[]>;
+  nowhere: Record<string, Needle[]>;
+}
+
+/** One scan proves all of `content`. A save may still be on its way, so what is stored is waited for. */
+export async function expectOnServers({ stored, nowhere }: ServerContent) {
+  const expected = Object.fromEntries([
+    ...Object.keys(nowhere).map((name) => [name, []]),
+    ...Object.keys(stored).map((name) => [name, ["S-data"]]),
+  ]) as Record<string, ServerHop[]>;
+  if (Object.keys(expected).length === 0) return;
+  let found: Record<string, ServerHop[]> = {};
+  await expect
+    .poll(
+      async () => {
+        found = await serverHopsHoldingMany({ ...nowhere, ...stored });
+        const names = Object.keys(expected);
+        const leaked = names.some((name) =>
+          found[name]?.some((hop) => !expected[name]?.includes(hop)),
+        );
+        return leaked || names.every((name) => found[name]?.length === expected[name]?.length);
+      },
+      { message: "what is stored reached the servers' data", timeout: 30_000 },
+    )
+    .toBe(true);
+  expect.soft(found, "server hops holding content").toEqual(expected);
+}
+
+/** Marks a row as run, its content proven to exist: an empty file named by its label, never a canary value. */
 export async function recordClass(label: RowLabel) {
   await mkdir(CLASSES_DIR, { recursive: true });
   await writeFile(join(CLASSES_DIR, label), "");
 }
 
-export interface Profile {
+interface Profile {
   dir: string;
   context: BrowserContext;
   page: Page;
@@ -184,10 +146,10 @@ export interface Profile {
 }
 
 /**
- * A persistent Chromium profile for one row, signed in as `user`, so its
- * directory can be scanned after the browser closes. The back/forward cache
- * stays on (Playwright turns it off by default) and every `pageshow` is
- * recorded for the B-bf cell.
+ * A persistent Chromium profile signed in as `user`, so its directory can be
+ * scanned after the browser closes. The back/forward cache stays on
+ * (Playwright turns it off by default) and every `pageshow` is recorded for
+ * the B-bf hop.
  */
 export async function openProfile(
   browserType: BrowserType,
@@ -200,6 +162,8 @@ export async function openProfile(
     extraHTTPHeaders: boundHeaders(user),
     ignoreDefaultArgs: ["--disable-back-forward-cache"],
   });
+  // A control that never comes is named, not waited for until the test ends.
+  context.setDefaultTimeout(30_000);
   await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin });
   const policyViolations = await watchPolicyViolations(context);
   const pageErrors = watchPageErrors(context);
@@ -208,42 +172,34 @@ export async function openProfile(
     record.__pageshows = [];
     window.addEventListener("pageshow", (event) => record.__pageshows?.push(event.persisted));
   });
-  const page = context.pages()[0] ?? (await context.newPage());
   // The leave guard asks before a non-empty chat is left; the owner confirms.
-  page.on("dialog", (dialog) => dialog.accept());
+  context.on("dialog", (dialog) => dialog.accept());
+  const page = context.pages()[0] ?? (await context.newPage());
   return { dir, context, page, policyViolations, pageErrors };
 }
 
-/**
- * What the test fixtures check for every other test (e2e/support/test.ts),
- * for a profile of a row's own: no Content Security Policy violation and no
- * error its pages did not catch.
- */
+/** What the test fixtures check for every other test (e2e/support/test.ts), for a profile of a test's own. */
 export function expectNoPageFaults(profile: Profile) {
   expect(profile.policyViolations, "Content Security Policy violations").toEqual([]);
   expect(profile.pageErrors, "uncaught errors in the page").toEqual([]);
 }
 
-/** B-clip, before the row: a sentinel in the clipboard, no canary. */
-export async function writeClipboardSentinel(page: Page): Promise<string> {
-  const sentinel = `clipboard-sentinel-${crypto.randomUUID()}`;
-  await page.evaluate((text) => navigator.clipboard.writeText(text), sentinel);
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(sentinel);
-  return sentinel;
+/** Fails with the rows whose canaries `text` holds, and with any of `needles` in it. */
+function expectClean(where: string, text: string, needles: readonly Needle[]) {
+  const found = needles.filter((needle) => typeof needle === "string" && text.includes(needle));
+  if (text.includes(CANARY_MARKER)) found.push(rowsIn(Buffer.from(text)));
+  expect.soft(found, `${where} holds content`).toEqual([]);
 }
 
-/** B-clip, after the row: the sentinel is still there, so nothing was copied. */
-export async function expectClipboardUnchanged(page: Page, sentinel: string) {
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(sentinel);
-}
-
-/**
- * B-store: every storage surface is empty, HttpOnly cookies included, and
- * holds no canary nor any of `needles` (chat content without one).
- */
-export async function expectStorageEmpty(page: Page, needles: string[] = []) {
+/** B-store: every storage surface is empty, HttpOnly cookies included; `when` names the rows before it. */
+export async function expectStorageEmpty(
+  page: Page,
+  needles: readonly Needle[] = [],
+  when = "at the end",
+) {
   const storage = await browserStorage(page);
-  expect(storage).toMatchObject({
+  expectClean(`B-store ${when}`, JSON.stringify(storage), needles);
+  expect.soft(storage, `B-store ${when}`).toMatchObject({
     localStorage: [],
     sessionStorage: [],
     indexedDB: [],
@@ -254,29 +210,37 @@ export async function expectStorageEmpty(page: Page, needles: string[] = []) {
     storageBuckets: [],
     windowName: "",
   });
-  for (const needle of [CANARY_MARKER, ...needles]) {
-    expect(JSON.stringify(storage)).not.toContain(needle);
-  }
-  expect(await page.context().cookies()).toEqual([]);
+  expect.soft(await page.context().cookies(), `B-store ${when}: cookies`).toEqual([]);
 }
 
-/**
- * B-url: the URL, `history.state` and every `navigation.entries()` URL and
- * state hold no canary, nor any of `needles` (chat metadata without one).
- */
-export async function expectUrlsClean(page: Page, needles: string[] = []) {
+/** B-url: the URL, `history.state` and every `navigation.entries()` URL and state hold no content. */
+export async function expectUrlsClean(page: Page, needles: readonly Needle[] = []) {
   const { url, historyState, navigationEntries } = await browserStorage(page);
   expect(Array.isArray(navigationEntries), String(navigationEntries)).toBe(true);
   expect(navigationEntries.length).toBeGreaterThan(0);
-  const urls = JSON.stringify({ url, historyState, navigationEntries });
-  for (const needle of [CANARY_MARKER, ...needles]) expect(urls).not.toContain(needle);
+  expectClean("B-url", JSON.stringify({ url, historyState, navigationEntries }), needles);
 }
 
-/** A chat page shows no turn and an empty composer. */
-async function expectChatEmpty(page: Page) {
-  // A new document reads the shared choices anew; a greeting of any character is not a turn.
+/** A chat page shows no turn and an empty composer; a greeting is not a turn. */
+export async function expectChatEmpty(page: Page) {
   await expect(turns(page)).toHaveCount(0);
   await expect(page.getByLabel("Message", { exact: true })).toHaveValue("");
+}
+
+/** No text field on the page holds a canary. */
+export async function expectFieldsClean(page: Page) {
+  await expect(page.locator("main")).toBeVisible();
+  const values = await page
+    .locator("textarea, input")
+    .evaluateAll((fields) => fields.map((field) => (field as HTMLInputElement).value));
+  expectClean("a field", values.join("\n"), []);
+}
+
+/** The page's document holds none of `texts`; without any, no canary at all. */
+export async function expectPageWithout(page: Page, ...texts: string[]) {
+  const content = await page.content();
+  for (const text of texts.length > 0 ? texts : [CANARY_MARKER])
+    expect(content).not.toContain(text);
 }
 
 /**
@@ -284,8 +248,7 @@ async function expectChatEmpty(page: Page) {
  * the back/forward cache served the page (and `pagehide` had emptied it), or
  * Chromium refused to cache it because the document is `no-store`
  * (PRINCIPLES.md 1), which it names in `notRestoredReasons`. Any other way
- * back fails with the reasons, since the cell would pass without evidence.
- * `expectEmpty` checks the page shows nothing it held; a chat by default.
+ * back fails with the reasons, since the hop would pass without evidence.
  */
 export async function expectBackForwardRestoresNothing(
   page: Page,
@@ -293,111 +256,127 @@ export async function expectBackForwardRestoresNothing(
 ) {
   await page.goto("about:blank");
   await page.goBack();
-  await expect
-    .poll(() =>
-      page.evaluate(() => (window as unknown as { __pageshows?: boolean[] }).__pageshows?.length),
-    )
-    .toBeGreaterThan(0);
-  const { persisted, reasons } = await page.evaluate(() => {
-    const shows = (window as unknown as { __pageshows: boolean[] }).__pageshows;
-    const [entry] = performance.getEntriesByType("navigation") as (PerformanceNavigationTiming & {
-      notRestoredReasons?: unknown;
-    })[];
-    return {
-      persisted: shows.at(-1) === true,
-      reasons: JSON.stringify(entry?.notRestoredReasons ?? null),
-    };
-  });
-  if (!persisted) {
-    expect(
-      reasons,
-      "the back/forward cache refused the page for a reason other than no-store",
-    ).toContain("response-cache-control-no-store");
+  const shown = () => (window as unknown as { __pageshows?: boolean[] }).__pageshows ?? [];
+  await expect.poll(async () => (await page.evaluate(shown)).length).toBeGreaterThan(0);
+  if ((await page.evaluate(shown)).at(-1) !== true) {
+    const reasons = await page.evaluate(() => {
+      const [entry] = performance.getEntriesByType("navigation");
+      return JSON.stringify((entry as { notRestoredReasons?: unknown }).notRestoredReasons ?? null);
+    });
+    expect(reasons, "refused by the cache for another reason than no-store").toContain(
+      "response-cache-control-no-store",
+    );
   }
   await expectEmpty(page);
-  expect(await page.content()).not.toContain(CANARY_MARKER);
-  expect(JSON.stringify(await browserStorage(page))).not.toContain(CANARY_MARKER);
+  expectClean("B-bf", (await page.content()) + JSON.stringify(await browserStorage(page)), []);
 }
 
-/**
- * B-disk: after the browser closed, no profile file holds a canary, nor any
- * of `needles` (chat content without one, or fragments of an image).
- */
+/** B-disk: after the browser closed, no profile file holds a canary, nor any of `needles`. */
 export async function expectProfileClean(dir: string, needles: readonly Needle[] = []) {
-  const scan = await filesContaining(dir, [CANARY_MARKER, ...needles]);
-  expect(scan.scanned).toBeGreaterThan(0);
-  expect(scan).toMatchObject({ hits: [], unreadable: [] });
+  const { leaks, look } = canaryLook();
+  const found = finder(needles);
+  const read = await readTree(dir, (bytes, path) => {
+    look(bytes, path);
+    if (found(bytes)) leaks.push(`${path}: content without a canary`);
+  });
+  expect.soft(leaks, "B-disk holds content").toEqual([]);
+  expect(read.scanned).toBeGreaterThan(0);
+  expect(read.unreadable, "B-disk unverified").toEqual([]);
 }
 
-/** What a row's `run` works with, and fills with what its cells look for besides the canary. */
-export interface Row {
+/** Opens a chat with a saved character, whose card has a greeting: it says the character has arrived. */
+export async function chatWith(
+  page: Page,
+  request: APIRequestContext,
+  characterId: string,
+  model: MockModel = "mock-fast",
+) {
+  await patchSettings(request, { characterId });
+  await openChat(page, model);
+  await expect(page.locator("[data-message][data-greeting]")).toHaveCount(1);
+}
+
+/** The server received `text` in a preview request and answered it. */
+export const previewCarrying = (page: Page, text: string) =>
+  page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/chat/preview" &&
+      (response.request().postData() ?? "").includes(text) &&
+      response.ok(),
+  );
+
+/** What a journey works with, and the content without a canary it adds for its scans. */
+interface Journey extends ServerContent {
   context: BrowserContext;
   page: Page;
   /** The test's user's API client, outside the profile. */
   request: APIRequestContext;
   /** The test's `comfy` fixture: a mock ComfyUI scope saved as the user's address. */
   comfy: (options?: ScopeOptions) => Promise<ComfyScope>;
-  /**
-   * Chat content the row produced that holds no canary, such as a greeting
-   * filled from stored text: the B-store, B-url and B-disk cells look for
-   * each as for the canary.
-   */
-  chatContent: string[];
-  /** Fragments of images the row made that B-disk looks for too. */
-  fragments: Buffer[];
+  /** Content no browser hop may hold either: text, or fragments of an image. */
+  offBrowser: Needle[];
+  /** `run` proves that the canaries of `labels` reached their surface; B-store and B-url follow at once. */
+  row: (labels: RowLabel | readonly RowLabel[], run: () => Promise<void>) => Promise<void>;
+  /** B-bf: the page is left with what it holds and come back to, with `settings` saved in between. */
+  leave: (settings?: Partial<Settings>) => Promise<void>;
 }
 
 /**
- * One row of the retention matrix (docs/ARCHITECTURE.md § Retention matrix),
- * in its own persistent profile opened on `start`: `run` produces the row's
- * content and proves it existed, then every browser cell is a step; the
- * server cells run in e2e/server-writes.check.ts against the manifest each
- * row writes when it ran. `expectEmpty` is what B-bf finds once back (a chat
- * by default), and `n/a` cells are left out through `skip`.
+ * Rows of the retention matrix that share a browser: `run` produces them in
+ * one persistent profile, scanning after each. At the end the page is left
+ * and come back to (`expectEmpty` is what it must show then), and the
+ * clipboard, the profile's files and `stored` and `nowhere` are checked.
  */
-export function matrixRow(
-  label: RowLabel,
-  run: (row: Row) => Promise<void>,
-  {
-    start = "/",
-    expectEmpty,
-    skip = {},
-    timeout,
-  }: {
-    start?: string;
-    expectEmpty?: (page: Page) => Promise<void>;
-    skip?: { bf?: true; clip?: true };
-    timeout?: number;
-  } = {},
+export function journey(
+  title: string,
+  run: (journey: Journey) => Promise<void>,
+  expectEmpty: (page: Page) => Promise<void> = expectChatEmpty,
 ) {
-  test(`retention matrix: ${MATRIX_ROWS[label].row}`, async ({
-    browserName,
-    comfy,
-    playwright,
-    request,
-    user,
-  }) => {
-    if (timeout !== undefined) test.setTimeout(timeout);
+  test(`retention: ${title}`, async ({ browserName, comfy, playwright, request, user }) => {
+    test.setTimeout(120_000);
     const profile = await openProfile(playwright[browserName], appOrigin(), user);
     const { context, page } = profile;
     try {
-      await page.goto(start);
-      const sentinel = skip.clip ? undefined : await writeClipboardSentinel(page);
-      const row: Row = { context, page, request, comfy, chatContent: [], fragments: [] };
-      await test.step(`${label}: the content exists`, () => run(row));
-      await test.step("B-store", () => expectStorageEmpty(page, row.chatContent));
-      await test.step("B-url", () => expectUrlsClean(page, row.chatContent));
-      if (!skip.bf) {
+      // Any document of the origin may write the clipboard; `run` opens the app where it starts.
+      await page.goto(HEALTH_PATH);
+      const sentinel = `clipboard-sentinel-${crypto.randomUUID()}`;
+      await page.evaluate((text) => navigator.clipboard.writeText(text), sentinel);
+      const offBrowser: Needle[] = [];
+      const leave = async (settings: Partial<Settings> = {}) => {
+        await patchSettings(request, settings);
         await test.step("B-bf", () => expectBackForwardRestoresNothing(page, expectEmpty));
-      }
-      if (sentinel !== undefined) {
-        await test.step("B-clip", () => expectClipboardUnchanged(page, sentinel));
-      }
+      };
+      const content: ServerContent = { stored: {}, nowhere: {} };
+      await run({
+        ...content,
+        context,
+        page,
+        request,
+        comfy,
+        offBrowser,
+        leave,
+        row: async (labels, produce) => {
+          const all = [labels].flat() as RowLabel[];
+          await test.step(
+            all.map((label) => `${label}: ${MATRIX_ROWS[label].row}`).join("; "),
+            async () => {
+              await produce();
+              await Promise.all(all.map(recordClass));
+              await expectStorageEmpty(page, offBrowser, `after ${all.join(", ")}`);
+              await expectUrlsClean(page, offBrowser);
+            },
+          );
+        },
+      });
+      await leave();
+      await expectStorageEmpty(page, offBrowser);
+      await expectUrlsClean(page, offBrowser);
+      const clipboard = await page.evaluate(() => navigator.clipboard.readText());
+      expect.soft(clipboard, "B-clip").toBe(sentinel);
       await context.close();
       expectNoPageFaults(profile);
-      await test.step("B-disk", () =>
-        expectProfileClean(profile.dir, [...row.chatContent, ...row.fragments]));
-      await recordClass(label);
+      await test.step("B-disk", () => expectProfileClean(profile.dir, offBrowser));
+      await test.step("servers", () => expectOnServers(content));
     } finally {
       await context.close();
       await rm(profile.dir, { recursive: true, force: true });

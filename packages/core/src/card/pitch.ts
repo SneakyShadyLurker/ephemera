@@ -10,7 +10,7 @@ import { clipText, textLength } from "./limits.ts";
  */
 
 /** The most characters of a pitch, as `textLength` counts them. */
-export const PITCH_LENGTH = 140;
+const PITCH_LENGTH = 140;
 
 /** What a browser would not show of a page: comments, styles and scripts, to their end or the text's. */
 const HIDDEN = /<[!]--[\s\S]*?(?:-->|$)|<(style|script)\b[\s\S]*?(?:<\/\1\s*>|$)/gi;

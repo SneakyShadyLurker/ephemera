@@ -5,7 +5,6 @@ import { cn } from "@/lib/cn";
 
 const AlertDialog = AlertDialogPrimitive.Root;
 const AlertDialogClose = AlertDialogPrimitive.Close;
-const AlertDialogTrigger = AlertDialogPrimitive.Trigger;
 
 /** The dim layer behind a modal dialog, fading in and out. */
 export const SCRIM =
@@ -111,4 +110,4 @@ function ConfirmDialog({
   );
 }
 
-export { AlertDialog, AlertDialogClose, AlertDialogContent, AlertDialogTrigger, ConfirmDialog };
+export { AlertDialog, AlertDialogClose, AlertDialogContent, ConfirmDialog };

@@ -103,7 +103,7 @@ const FILE_WRITE_RULES: SourceRule[] = [
 ];
 
 /** The one module allowed to write (apps/server/src/persistence). */
-export const PERSISTENCE_DIR = "apps/server/src/persistence/";
+const PERSISTENCE_DIR = "apps/server/src/persistence/";
 
 /** Server code outside the persistence module: no file system, no database. */
 export const SERVER_RULES: SourceRule[] = [
@@ -142,7 +142,7 @@ export const PERSISTENCE_RULES: SourceRule[] = [
  * persistence module writes its users' databases and portrait files through
  * one encrypted writer.
  */
-export const EXEMPTIONS: { file: string; problem: string; reason: string }[] = [
+const EXEMPTIONS: { file: string; problem: string; reason: string }[] = [
   {
     file: "apps/web/src/signin/ExportLink.tsx",
     problem: "creates a downloadable file, which would write content to disk",
@@ -223,14 +223,14 @@ export const EXEMPTIONS: { file: string; problem: string; reason: string }[] = [
   },
 ];
 
-export const isExempt = (file: string, problem: string) =>
+const isExempt = (file: string, problem: string) =>
   EXEMPTIONS.some((exemption) => exemption.file === file && exemption.problem === problem);
 
 /**
  * The exemptions no finding needed: their file is gone, or no longer does
  * what they excuse. `exempted` holds the findings exemptions waived.
  */
-export function staleExemptions(exempted: Finding[]): Finding[] {
+function staleExemptions(exempted: Finding[]): Finding[] {
   return EXEMPTIONS.filter(
     (exemption) =>
       !exempted.some(

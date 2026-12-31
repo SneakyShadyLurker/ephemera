@@ -585,7 +585,7 @@ function lidShadow(model: BodyModel, lid: Lid, { eyeToHead, blink, expression, s
 
 /** Measure the fitted globe under each point of the resting lid. Recess just
  * the visible shell by the depth of the worst overlap, once per build. */
-export function eyeInset(skin: Float32Array, lid: Lid, base: number, index: Uint32Array): number {
+function eyeInset(skin: Float32Array, lid: Lid, base: number, index: Uint32Array): number {
   let overlap = 0;
   for (const v of [...lid.upper, ...lid.lower]) {
     const x = skin[4 * v]!,

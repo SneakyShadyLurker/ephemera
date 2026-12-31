@@ -195,7 +195,6 @@ const GROUP_TEXT: Record<ListGroup, { label: string; meta?: string }> = {
     label: "In the chat",
     meta: "Entries in the chat sit among the messages, deepest first",
   },
-  notSent: { label: "Not sent" },
 };
 
 /**
@@ -426,7 +425,6 @@ const EntryGroups = memo(function EntryGroups({
       {chatRegion && <ChatBand />}
       {group("authorsNote")}
       {group("chat")}
-      {group("notSent")}
     </>
   );
 });

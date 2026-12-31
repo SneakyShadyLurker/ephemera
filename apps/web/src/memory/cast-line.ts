@@ -16,7 +16,7 @@ import {
 export const CAST_GENDERS: readonly CastGender[] = ["female", "male", "other"];
 
 /** By field, what the owner's persona knows of a person: `true` for the detail as written. */
-export type CastLineKnown = Readonly<Partial<Record<CastAnchorField, string | true>>>;
+type CastLineKnown = Readonly<Partial<Record<CastAnchorField, string | true>>>;
 
 /** A person as edited: the name, the gender and the details set, and what of them is known. */
 export interface CastLinePerson {

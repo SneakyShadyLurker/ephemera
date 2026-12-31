@@ -36,7 +36,7 @@ export const WEB_WORKSPACE = join(ROOT, "apps/web");
  * server runs and swapped in only while it is stopped.
  */
 export const STATIC_DIR = join(STATE_DIR, "web");
-export const STAGING_DIR = join(STATE_DIR, "web-next");
+const STAGING_DIR = join(STATE_DIR, "web-next");
 export const RUN_FILE = join(STATE_DIR, "server.json");
 /** How the last `serve.ts` ended: whether its server saved every library. */
 export const EXIT_FILE = join(STATE_DIR, "exit.json");
@@ -181,7 +181,7 @@ function commandLine(pid: number): string | undefined {
 /** PIDs already seen running serve.ts: Windows answers the command line slowly. */
 const confirmed = new Set<number>();
 
-export function alive(pid: number): boolean {
+function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
   } catch {

@@ -1,8 +1,6 @@
-import AxeBuilder from "@axe-core/playwright";
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 import { expect } from "@playwright/test";
 import { blankCard } from "../../packages/core/src/card/schema.ts";
-import { DEFAULT_NOTE_PROMPT } from "../../packages/core/src/preset/defaults.ts";
 import {
   DEFAULT_PROMPT_ACTIONS,
   DEFAULT_PROMPT_REASONING,
@@ -74,7 +72,7 @@ export async function createPersonaViaApi(
 }
 
 /** The default action instructions, which a prompt preset carries unless a test gives its own. */
-export const DEFAULT_ACTIONS = DEFAULT_PROMPT_ACTIONS;
+const DEFAULT_ACTIONS = DEFAULT_PROMPT_ACTIONS;
 
 export async function createPresetViaApi(
   request: APIRequestContext,
@@ -94,25 +92,6 @@ export async function createPresetViaApi(
   });
   expect(response.status()).toBe(201);
   return id;
-}
-
-/** The default preset's Author's Note as sent while the user is "You (no persona)". */
-export const DEFAULT_NOTE_SENT = DEFAULT_NOTE_PROMPT.replaceAll("{{user}}", "User");
-
-/** Patches a stored prompt preset, as its editor saves: against its current revision. */
-export async function patchPromptPresetViaApi(
-  request: APIRequestContext,
-  id: string,
-  patch: object,
-) {
-  const current = await request.get(`/api/presets/prompt/${id}`);
-  expect(current.status()).toBe(200);
-  const { revision } = ((await current.json()) as { preset: { revision: number } }).preset;
-  const response = await request.patch(`/api/presets/prompt/${id}`, {
-    headers: unsafe(),
-    data: { ...patch, revision },
-  });
-  expect(response.status()).toBe(200);
 }
 
 /** Opens Session (a docked panel stays open; a sheet is closed again by `closeSession`). */
@@ -145,13 +124,6 @@ export async function choose(scope: Page | Locator, label: string, option: strin
   await expect(page.getByRole("listbox")).toHaveCount(0);
 }
 
-/** The form factors a layout is checked at, each in the scheme it is most often seen in. */
-export const FORM_FACTORS = [
-  { name: "phone", width: 390, height: 844, scheme: "dark" },
-  { name: "tablet", width: 820, height: 1180, scheme: "dark" },
-  { name: "desktop", width: 1440, height: 900, scheme: "light" },
-] as const;
-
 /** An autosave landed. Saves wait out a 600 ms pause and queue behind each other, so a loaded machine gets time. */
 export const saved = (page: Page) =>
   expect(page.locator("header").getByText("Saved", { exact: true })).toBeVisible({
@@ -172,82 +144,6 @@ export async function tabTo(
     await page.keyboard.press(backward ? "Shift+Tab" : "Tab");
   }
   await expect(target).toBeFocused();
-}
-
-/** Waits for finite document-timeline animations/transitions to settle, then reports serious or critical axe violations. */
-export async function seriousAxeViolations(page: Page): Promise<string[]> {
-  // Let style/media/viewport changes flush into any CSS transitions or Motion fades before polling.
-  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
-  const sampleTransitions = () =>
-    page.evaluate(() => {
-      const transitions = document
-        .getAnimations()
-        .filter(
-          (animation) =>
-            animation.timeline === document.timeline &&
-            (animation.playState === "running" || animation.pending) &&
-            animation.effect?.getTiming().iterations !== Infinity,
-        );
-      return {
-        at: new Date().toISOString(),
-        time: performance.now(),
-        count: transitions.length,
-        transitions: transitions.slice(0, 30).map((animation) => {
-          const effect = animation.effect;
-          const target = effect instanceof KeyframeEffect ? effect.target : null;
-          return {
-            property: animation instanceof CSSTransition ? animation.transitionProperty : "waapi",
-            state: animation.playState,
-            pending: animation.pending,
-            currentTime: String(animation.currentTime),
-            timeline: animation.timeline && {
-              type: animation.timeline.constructor.name,
-              currentTime: String(animation.timeline.currentTime),
-            },
-            timing: effect?.getComputedTiming(),
-            target: target && {
-              tag: target.tagName,
-              id: target.id.slice(0, 120),
-              classes: Array.from(target.classList)
-                .slice(0, 16)
-                .map((name) => name.slice(0, 120)),
-              connected: target.isConnected,
-            },
-          };
-        }),
-      };
-    });
-  const history: Awaited<ReturnType<typeof sampleTransitions>>[] = [];
-  try {
-    await expect
-      .poll(
-        async () => {
-          const sample = await sampleTransitions();
-          history.push(sample);
-          if (history.length > 12) history.shift();
-          return sample.count;
-        },
-        { timeout: 5_000, intervals: [50, 50, 100] },
-      )
-      .toBe(0);
-  } catch (error) {
-    process.stdout.write(`Axe transition precondition ${JSON.stringify(history)}\n`);
-    throw error;
-  }
-  const { violations } = await new AxeBuilder({ page }).analyze();
-  return violations
-    .filter((violation) => violation.impact === "serious" || violation.impact === "critical")
-    .map(
-      (violation) => `${violation.id}: ${violation.nodes.map((node) => node.target).join(", ")}`,
-    );
-}
-
-/** The page is no wider than the viewport. */
-export async function expectNoOverflow(page: Page) {
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - window.innerWidth,
-  );
-  expect(overflow).toBeLessThanOrEqual(0);
 }
 
 /** A lorebook entry with the card spec's required fields; the rest from `overrides`. */
@@ -319,20 +215,6 @@ export async function setLorebookViaApi(
   const response = await request.patch(`/api/characters/${characterId}`, {
     headers: unsafe(),
     data: { lorebook: { ...book }, revision },
-  });
-  expect(response.status()).toBe(200);
-}
-
-/** Replaces a library book's entries, as another tab's edit would. */
-export async function setLibraryEntriesViaApi(
-  request: APIRequestContext,
-  lorebookId: string,
-  entries: object[],
-) {
-  const stored = await (await request.get(`/api/lorebooks/${lorebookId}`)).json();
-  const response = await request.patch(`/api/lorebooks/${lorebookId}`, {
-    headers: unsafe(),
-    data: { revision: stored.revision, book: { ...stored.book, entries } },
   });
   expect(response.status()).toBe(200);
 }

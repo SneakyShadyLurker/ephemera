@@ -32,7 +32,7 @@ interface FilledGreeting {
  * `opening` first when it has any text, then the card's first message and
  * its alternates. The one list both the choices and their raw text index.
  */
-export function greetingCandidates(
+function greetingCandidates(
   character: CharacterCard,
   opening?: string | null,
 ): GreetingCandidate[] {

@@ -45,6 +45,10 @@ export const plate = (page: Page) => page.locator("[data-figure]");
 /** The facts one person's figure rests on. */
 export const factsOf = (page: Page, name: string): Locator => page.getByRole("region", { name });
 
+/** The controls that change one's anatomy, closed until its summary is clicked. */
+export const editorOf = (page: Page) =>
+  page.locator("details").filter({ hasText: "Adjust anatomy" }).first();
+
 export async function openFigure(page: Page, characterId: string) {
   await page.goto(`/characters/${characterId}/figure`);
   await expect(page.getByRole("heading", { name: "Figure", exact: true })).toBeVisible();
@@ -139,14 +143,9 @@ export const drawFrames = (page: Page, count = 16, step = 0) =>
   );
 
 /** The share of a picture's pixels, above the bar at its foot, that differ plainly from another's. */
-export async function changed(
-  page: Page,
-  one: Buffer,
-  other: Buffer,
-  threshold = 40,
-): Promise<number> {
+export async function changed(page: Page, one: Buffer, other: Buffer): Promise<number> {
   return page.evaluate(
-    async ({ pictures, limit }) => {
+    async (pictures) => {
       const [a, b] = await Promise.all(
         pictures.map(async (base64) => {
           const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
@@ -159,10 +158,10 @@ export async function changed(
       if (a === undefined || b === undefined || a.length !== b.length) return 1;
       let off = 0;
       for (let i = 0; i < a.length; i += 4) {
-        if ([0, 1, 2].some((k) => Math.abs((a[i + k] ?? 0) - (b[i + k] ?? 0)) > limit)) off++;
+        if ([0, 1, 2].some((k) => Math.abs((a[i + k] ?? 0) - (b[i + k] ?? 0)) > 40)) off++;
       }
       return off / (a.length / 4);
     },
-    { pictures: [one.toString("base64"), other.toString("base64")], limit: threshold },
+    [one.toString("base64"), other.toString("base64")],
   );
 }

@@ -7,7 +7,7 @@ import type { Vec } from "./vec.ts";
 import type { Work } from "./work.ts";
 
 /** Outer female vulva relief parameters matched 1:1 with `surface.ts`. */
-export interface VulvaOuterRelief {
+interface VulvaOuterRelief {
   majoraFullness: number;
   majoraSpread: number;
   monsFullness: number;
