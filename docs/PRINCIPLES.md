@@ -355,9 +355,10 @@ while your own messages align to the trailing edge. Speakers are named once
 for assistive technology, character names stay visible during their turn, and
 the header title yields while the character's nameplate is visible. One
 portrait accompanies the latest reply (above the text on phones, beside it on
-wider screens). Prose wraps around 75 characters per line, centered with
-aligned header controls. Above 1080p, interface scale and measure grow
-together up to 125% at 4K.
+wider screens); a chat view with the 3D figure adds one stage outside the prose,
+which never narrows below a comfortable measure for it. Prose wraps around 75
+characters per line, centered with aligned header controls. Above 1080p,
+interface scale and measure grow together up to 125% at 4K.
 
 Navigation stays labelled at every width, and Chat and Edit stay separate
 controls without requiring hover. The composer keeps message input, Send or
@@ -390,7 +391,8 @@ hold up.
 Routes are code-split for a small initial bundle, then route and chat chunks
 preload after first paint while the session is fresh (session continuity
 outranks on-demand loading). The [3D figure](FIGURE.md) code and body data are
-the exception: they load only when you open a figure. Failed chunk loads show
+the exception: they load only when you open a figure or play in a chat view
+that shows one, which is never the default. Failed chunk loads show
 an inline recovery state without reloading the tab or losing the chat.
 
 Fine-grained Zustand selectors and the React Compiler keep streaming token

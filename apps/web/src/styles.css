@@ -25,6 +25,17 @@
   }
 }
 
+@custom-variant light {
+  &:where([data-theme="light"], [data-theme="light"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: light) {
+    &:where(:root:not([data-theme="dark"]), :root:not([data-theme="dark"]) *) {
+      @slot;
+    }
+  }
+}
+
 /* Coarse pointers (touch) get 44px targets; fine pointers keep compact controls. */
 @custom-variant touch (@media (pointer: coarse));
 
@@ -1093,6 +1104,352 @@
     content: "";
     margin-left: 3px;
   }
+}
+
+/*
+ * The chat's stage (chat/Stage.tsx): the character's 3D figure outside the
+ * story. By night the lamp lights a pool round whoever stands there and the
+ * rest of the room is the page; on a pale page that fade would read as a
+ * stain, so by day the room is a window in the portrait's own frame. The
+ * lamp comes up once as the figure arrives (`--lit`), and leans in a little
+ * for a pointer. The stage's state is in these properties, which its parts
+ * read; the places it stands in (`stage-side`, `stage-band`) set its shape.
+ */
+@property --lit {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+@utility stage {
+  --lit: 1;
+  --figure: 0;
+  --poster: 0.55;
+  --bar: 0;
+  --bar-shift: -50% var(--stage-rise);
+  --stage-rise: 0px;
+  --ring: 42%;
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  overflow: hidden;
+  /* The page behind the pool warms while a reply is written, and settles with it. */
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: calc(-1 * var(--z-raised));
+    background: radial-gradient(closest-side, var(--dusk-wash), transparent);
+    opacity: var(--glow, 0.35);
+    transition: opacity var(--duration-settle) var(--ease-fade);
+  }
+  & canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: calc(100% + var(--below, 0rem));
+    outline: none;
+    cursor: grab;
+    opacity: var(--figure);
+    /* Up and down stay the page's: a finger scrolls the story over the figure, and turns it sideways. */
+    touch-action: pan-y;
+    transition: opacity var(--duration-settle) var(--ease-fade);
+    &:active {
+      cursor: grabbing;
+    }
+  }
+  & [data-stage-poster] {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+    opacity: var(--poster);
+    transition: opacity var(--duration-settle) var(--ease-fade);
+    & > span {
+      width: 100%;
+      height: 100%;
+      aspect-ratio: auto;
+      border-radius: 0;
+      background: none;
+      filter: blur(1.5rem) saturate(0.85);
+      scale: 1.15;
+    }
+  }
+  & [data-stage-wait] {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 14%;
+    display: grid;
+    justify-items: center;
+    gap: 0.625rem;
+    animation-delay: var(--delay-pending);
+    animation-fill-mode: backwards;
+  }
+  & [data-stage-bar] {
+    position: absolute;
+    bottom: 1.25rem;
+    left: 50%;
+    display: flex;
+    gap: 0.125rem;
+    padding: 0.125rem;
+    white-space: nowrap;
+    border: 1px solid var(--rush);
+    border-radius: var(--radius-lg);
+    background: color-mix(in oklab, var(--canvas) 86%, transparent);
+    box-shadow: 0 0.25rem 1rem -0.25rem var(--shadow-overlay);
+    opacity: var(--bar);
+    translate: var(--bar-shift);
+    transition:
+      opacity var(--duration-arrive) var(--ease-fade),
+      translate var(--duration-panel-in) var(--ease-spring);
+    /* Nothing hovers under a finger, so there the way to the figure's page stays in sight. */
+    @variant touch {
+      bottom: 0.75rem;
+      left: auto;
+      inset-inline-end: 0.75rem;
+      padding: 0;
+      border-color: transparent;
+      background: color-mix(in oklab, var(--canvas) 62%, transparent);
+      box-shadow: none;
+    }
+  }
+  @variant dark {
+    & :is(canvas, [data-stage-poster]) {
+      mask-image:
+        radial-gradient(
+          ellipse calc(var(--pool-x) * var(--lit)) calc(var(--pool-y) * var(--lit)) at
+            var(--pool-at),
+          #000 var(--pool-core),
+          rgb(0 0 0 / 0.42) 84%,
+          transparent
+        ),
+        linear-gradient(
+          to right,
+          transparent,
+          #000 var(--fade-start),
+          #000 calc(100% - var(--fade-end)),
+          transparent
+        ),
+        linear-gradient(
+          transparent,
+          #000 var(--fade-top),
+          #000 calc(95% - var(--below, 0rem) - var(--fade-foot, 0rem)),
+          transparent calc(100% - var(--below, 0rem))
+        );
+      mask-composite: intersect;
+    }
+  }
+  @variant light {
+    inset: var(--window);
+    overflow: clip;
+    border-radius: var(--radius-xl);
+    background: var(--surface);
+    box-shadow:
+      0 0 0 1px color-mix(in oklab, var(--ink) 14%, transparent),
+      0 0 0 4px var(--canvas),
+      0 0 0 5px color-mix(in oklab, var(--dusk-line) var(--ring), transparent),
+      0 0.75rem 2.5rem -0.5rem var(--dusk-wash);
+    transition: box-shadow var(--duration-tint-panel) var(--ease-fade);
+  }
+  &:not([data-lit]) {
+    --lit: 0.55;
+  }
+  @variant touch {
+    --bar-shift: 0;
+    &[data-lit] {
+      --bar: 1;
+    }
+  }
+  &[data-lit] {
+    --figure: 1;
+    --poster: 0;
+  }
+  &[data-writing] {
+    --glow: 1;
+    --ring: 100%;
+  }
+  &[data-lit]:is(:focus-within, :has([aria-expanded="true"])) {
+    --bar: 1;
+    --stage-rise: 0px;
+  }
+  @media (hover: hover) {
+    &[data-lit]:hover {
+      --bar: 1;
+      --stage-rise: 0px;
+      --ring: 100%;
+    }
+    /* Out of the way of the hand that turns the figure. */
+    &[data-lit]:has(canvas:active) {
+      --bar: 0;
+    }
+  }
+}
+
+/* The stage's movement; without it, its parts only fade. */
+@media (prefers-reduced-motion: no-preference) {
+  .stage {
+    --stage-rise: var(--rise);
+    @variant dark {
+      transition: --lit var(--duration-wash) var(--ease-spring);
+    }
+    @media (hover: hover) {
+      &[data-lit]:hover {
+        --lit: 1.035;
+        transition-duration: var(--duration-surface);
+      }
+    }
+    & [data-stage-bar] button > svg {
+      transition: rotate var(--duration-panel-in) var(--ease-spring);
+    }
+    & [aria-label="Turn left"]:active > svg {
+      rotate: -24deg;
+    }
+    & [aria-label="Turn right"]:active > svg {
+      rotate: 24deg;
+    }
+  }
+}
+
+/*
+ * A stage beside the story. `--stage` is what it takes from the story's
+ * width (chat/character-view.tsx); by night its pool also reaches under the
+ * story's margin (`--reach`), where nothing is written. It slides like the
+ * docked Session, its figure at full width all the way, so nothing resizes.
+ */
+@utility stage-side {
+  --reach: 0rem;
+  --pool-y: 68%;
+  --pool-core: 66%;
+  --fade-top: 0%;
+  position: relative;
+  flex-shrink: 0;
+  overflow: clip;
+  width: calc(var(--stage) + var(--reach));
+  transition:
+    width var(--duration-panel-in) var(--ease-spring),
+    margin var(--duration-panel-in) var(--ease-spring),
+    opacity var(--duration-panel-in) var(--ease-fade);
+  & > div {
+    position: absolute;
+    inset-block: 0;
+    inset-inline: var(--hold);
+    width: calc(var(--stage) + var(--reach));
+  }
+  &[data-side="start"] {
+    --hold: auto 0;
+    --pool-x: 54%;
+    --pool-at: 47% 53%;
+    --fade-start: 6%;
+    --fade-end: 26%;
+    --window: 1.25rem 0.75rem 1.4rem 1.5rem;
+    margin-inline-end: calc(-1 * var(--reach));
+  }
+  &[data-side="end"] {
+    --hold: 0 auto;
+    --pool-x: 52%;
+    --pool-at: 56% 53%;
+    --fade-start: 26%;
+    --fade-end: 0%;
+    --window: 1.25rem 1.5rem 1.4rem 0.5rem;
+    margin-inline-start: calc(-1 * var(--reach));
+  }
+  @variant dark {
+    --reach: 4.5rem;
+  }
+  &:is([data-starting-style], [data-ending-style]) {
+    width: 0;
+    margin-inline: 0;
+    opacity: 0;
+  }
+  &[data-ending-style] {
+    transition-duration: var(--duration-panel-out);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    transition: opacity var(--duration-quick) var(--ease-fade);
+  }
+}
+
+/* The story over the stage's reach, and its header running out into the room. */
+main[data-beside-stage] {
+  position: relative;
+  z-index: var(--z-raised);
+  & > header {
+    mask-image: linear-gradient(var(--out), transparent, #000 var(--clear));
+  }
+  /* The fade ends where the story's frame, and so the header's contents, begin (chat/frame.ts). */
+  &[data-beside-stage="start"] {
+    --out: to right;
+    --clear: 2rem;
+    @variant desktop {
+      --clear: var(--inset-story-start);
+    }
+  }
+  &[data-beside-stage="end"] {
+    --out: to left;
+    --clear: 4.75rem;
+    @variant desktop {
+      --clear: var(--inset-story-end);
+    }
+  }
+}
+
+/*
+ * A stage over the latest reply, where nothing fits beside the story: as wide
+ * as the story, and never so high that no line of the reply shows under it.
+ * The canvas runs on below the band (`--below`), since the studio keeps clear
+ * of a bar at its foot that a band has no room for.
+ */
+@utility stage-band {
+  --band: min(90cqi, 27rem, var(--most, 58dvh));
+  --below: 2.75rem;
+  --pool-x: 54%;
+  --pool-y: 80%;
+  --pool-at: 50% 46%;
+  --pool-core: 50%;
+  --fade-start: 12%;
+  --fade-end: 12%;
+  --fade-top: 5%;
+  --fade-foot: 1rem;
+  --window: 5px;
+  /* By night the pool reaches the page's edge on phones: the story's own margin has nothing in it. */
+  --margin: 0rem;
+  position: relative;
+  height: var(--band);
+  margin-block-end: 1rem;
+  @variant dark {
+    @media (width < 45rem) {
+      --margin: -1.25rem;
+    }
+  }
+  @variant tablet {
+    --pool-x: 24rem;
+  }
+  /* The slot the stage stands in. */
+  & > :first-child {
+    position: absolute;
+    inset-block: 0;
+    inset-inline: var(--margin);
+  }
+  &[data-stage-band="both"] {
+    --band: min(74cqi, 20rem, var(--most, 52dvh));
+    /* The portrait at the band's start, clear of its edges; the figure in what is left. */
+    --leaf: min(8.25rem, 36cqi, (var(--band) - 3rem) * 2 / 3);
+    --pool-x: 60%;
+    @variant tablet {
+      --pool-x: 19rem;
+    }
+    & > :first-child {
+      inset-inline-start: calc(var(--leaf) * 0.7);
+    }
+  }
+  /* A phone on its side: the reply has little enough height of its own. */
+  @variant short {
+    --most: 38dvh;
+  }
+}
+
+@utility stage-leaf {
+  width: var(--leaf);
 }
 
 /*
@@ -2188,6 +2545,65 @@ details[open] > summary .disclosure-gist {
         opacity: 1;
         translate: 0 calc(-1 * var(--rise));
       }
+    }
+  }
+}
+
+/* The miniatures of the chat's views (settings/ChatViewPicker.tsx): the chosen chat lights up and is written. */
+@keyframes prose-in {
+  from {
+    stroke-dashoffset: 1;
+  }
+}
+
+@utility chat-view-tile {
+  & [data-part] {
+    transition:
+      opacity var(--duration-surface) var(--ease-fade),
+      scale var(--duration-surface) var(--ease-spring),
+      translate var(--duration-panel-in) var(--ease-spring);
+  }
+  & [data-part="pool"] {
+    opacity: 0.35;
+    scale: 0.82;
+  }
+  & [data-part="prose"] {
+    opacity: 0.75;
+    stroke-dasharray: 1;
+  }
+  &:has([data-checked]) {
+    & [data-part="pool"] {
+      opacity: 1;
+      scale: 1;
+    }
+    & [data-part="prose"] {
+      opacity: 1;
+    }
+  }
+  /* Only a choice made here writes; the one the page opens with stands still. */
+  &:has([data-checked]:focus) [data-part="prose"] path {
+    @media (prefers-reduced-motion: no-preference) {
+      animation: prose-in var(--duration-settle) var(--ease-fade) backwards;
+    }
+  }
+  @media (hover: hover) {
+    &:hover :is([data-part="leaf"], [data-part="person"]) {
+      translate: 0 calc(var(--rise) / -2);
+    }
+    &:hover [data-part="pool"] {
+      opacity: 0.8;
+      scale: 0.94;
+    }
+    &:has([data-checked]):hover [data-part="pool"] {
+      opacity: 1;
+      scale: 1.04;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    & [data-part] {
+      translate: 0;
+      scale: 1;
+      transition: opacity var(--duration-quick) var(--ease-fade);
     }
   }
 }

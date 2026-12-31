@@ -237,7 +237,9 @@ unload; larger writes use standard fetch.
 
 The 3D viewer opens with `figureMotion` and `figureView`. New and upgraded
 accounts start with `idle` and a null view (automatic framing). Only the
-controls in Settings change these defaults.
+controls in Settings change these defaults. `chatView` (`portrait`, `both` or
+`figure`) says what a chat shows of its character; accounts start with
+`portrait`.
 
 Each chat turn preserves the persona active when it was sent. Chat reads the
 active model, sampler, and persona at send time; art reads the image prompt

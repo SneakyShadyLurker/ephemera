@@ -1492,6 +1492,14 @@ Opening a figure loads three.js, the simulation engine, the 10.10 MB
 `loader.ts` (decoded with bounded concurrency and freed from CPU memory after
 GPU upload). `app/preload.ts` never prefetches them.
 
+`use-studio.ts` keeps a studio on a canvas while its component is mounted.
+The figure's page and the chat's stage (`../chat/Stage.tsx`) each put their
+own controls around it. The chat keeps one canvas for a visit and moves its
+element between the places that can hold it (`../chat/character-view.tsx`),
+so a new reply or a docked Session never opens a second studio. Out of view
+the canvas is hidden, which stops its frames. `use-reading.ts` gives both the
+saved people; only the page asks for a new reading.
+
 The first textured close-up requests `assets/face-hd.avif` (4.11 MB). Its 4096 × 4096
 GNM Head chart and the 512 × 512 base map (`pores.avif`) come from the same
 height field. The studio shares one GPU upload across people and switches

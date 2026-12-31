@@ -1,5 +1,7 @@
+import { Collapsible } from "@base-ui/react/collapsible";
 import {
   Component,
+  type CSSProperties,
   lazy,
   type ReactNode,
   type RefObject,
@@ -53,6 +55,7 @@ import { CastHeaderControl, CastSurface } from "./Cast.tsx";
 import { useClearChatDialog } from "./ClearChat.tsx";
 import { Composer } from "./Composer.tsx";
 import { useChatCharacter } from "./character.ts";
+import { CharacterViewProvider, StageSlot, useCharacterView } from "./character-view.tsx";
 import { EventsSheet } from "./EventsSheet.tsx";
 import { SCRIPT_FRAME } from "./frame.ts";
 import { useGreetings } from "./greetings.ts";
@@ -90,6 +93,14 @@ class InspectorBoundary extends Component<{ children: ReactNode }, { failed: boo
 }
 
 export function ChatScreen() {
+  return (
+    <CharacterViewProvider>
+      <Chat />
+    </CharacterViewProvider>
+  );
+}
+
+function Chat() {
   // Leaving the chat cancels an inspector still loading.
   useEffect(() => () => void overlayIntent.next(), []);
   useSessionShortcut();
@@ -107,11 +118,16 @@ export function ChatScreen() {
   const characterId = useSetting((settings) => settings.characterId);
   const epoch = useChat((state) => state.epoch);
   const [episodeEditor, openEpisode] = useEpisodeEditor(characterId, epoch);
+  const { view, place } = useCharacterView();
+  // The figure takes the portrait's side when it stands alone, and the other one beside the portrait.
+  const stage = place !== "side" ? undefined : view === "figure" ? "start" : "end";
   return (
     <>
+      <SideStage side="start" open={stage === "start"} />
       <main
         data-writing={writing ? "" : undefined}
         data-editing={editing ? "" : undefined}
+        data-beside-stage={stage}
         className={cn(
           "@container/chat flex min-w-0 flex-1 flex-col [timeline-scope:--thread,--presence]",
           characterId !== null && "character-chat",
@@ -138,11 +154,31 @@ export function ChatScreen() {
           <Composer field={composer} />
         </div>
       </main>
+      <SideStage side="end" open={stage === "end"} />
       <SessionPanel toggle={sessionToggle} />
       <InspectorMount />
       <CastSurface />
       {episodeEditor}
     </>
+  );
+}
+
+/** The figure at full height beside the story, before it or after it. */
+function SideStage({ side, open }: { side: "start" | "end"; open: boolean }) {
+  const { width } = useCharacterView();
+  // A stage on its way out keeps the width it had.
+  const [kept, setKept] = useState(width);
+  if (open && kept !== width) setKept(width);
+  return (
+    <Collapsible.Root open={open} className="contents">
+      <Collapsible.Panel
+        data-side={side}
+        className="stage-side"
+        style={{ "--stage": `${kept}rem` } as CSSProperties}
+      >
+        <StageSlot open={open} />
+      </Collapsible.Panel>
+    </Collapsible.Root>
   );
 }
 
@@ -160,6 +196,7 @@ function ChatHeader({
   const sessionOpen = useUi((state) => state.sessionOpen);
   const character = useChatCharacter();
   const phone = useFormFactor() === "phone";
+  const { view } = useCharacterView();
   const eventsOpen = useUi((state) => state.eventsOpen);
   const [newEvent, setNewEvent] = useState(false);
   // Route-driven closure clears the local intent too, including during the sheet's exit.
@@ -179,7 +216,9 @@ function ChatHeader({
       // In the script frame from tablet up: the title over the story's start, the actions ending with it.
       frame={SCRIPT_FRAME}
       gutters={SCROLL_GUTTERS}
-      lead={phone && character?.portrait != null ? <HeaderPortrait /> : undefined}
+      lead={
+        phone && view !== "figure" && character?.portrait != null ? <HeaderPortrait /> : undefined
+      }
       // The compact title uses the reading face when it takes over from the nameplate.
       storyTitle={character !== undefined}
       // A character's nameplate in view names them already (Thread's NameShown).

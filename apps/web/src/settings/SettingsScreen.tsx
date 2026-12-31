@@ -39,11 +39,13 @@ import { cn } from "@/lib/cn";
 import { formatCount, sentence } from "@/lib/text";
 import { HELP, SECTION_HEADING } from "@/sheet/fields.ts";
 import { useModelOptions } from "../api.ts";
+import { useDrawable } from "../figure/drawable.ts";
 import { usePaletteDraftOpen } from "../palettes/draft.ts";
 import { PersonaOptions } from "../personas/PersonaSelect.tsx";
 import { personasQuery } from "../personas/queries.ts";
 import { PortraitLeaf } from "../portraits/Portrait.tsx";
 import { useNotReached } from "../signin/hooks.ts";
+import { ChatViewPicker } from "./ChatViewPicker.tsx";
 import { ContextSize } from "./ContextSize.tsx";
 import { useNumberDraft } from "./number-draft.ts";
 import { Pictures } from "./Pictures.tsx";
@@ -337,6 +339,9 @@ function SaveAlerts() {
 
 function AppearanceSettings() {
   const paletteLabel = useId();
+  const viewLabel = useId();
+  const viewHint = useId();
+  const drawable = useDrawable(true);
   const atmosphere = useSetting((settings) => settings.atmosphere);
   return (
     <SettingGroup>
@@ -366,6 +371,25 @@ function AppearanceSettings() {
         control="panel"
       >
         <PalettePicker labelId={paletteLabel} />
+      </SettingRow>
+      <SettingRow
+        label="Character in chat"
+        labelId={viewLabel}
+        hintId={viewHint}
+        hint={
+          drawable === false
+            ? "This browser can’t draw 3D figures, so its chats show the portrait."
+            : "How the character appears beside the story."
+        }
+        about={
+          <p>
+            The figure uses the pose and view set under 3D. It is drawn on your device, which loads
+            about 18 MB for it the first time. A character without a figure keeps the portrait.
+          </p>
+        }
+        control="panel"
+      >
+        <ChatViewPicker labelId={viewLabel} hintId={viewHint} />
       </SettingRow>
       <div className="py-3.5">
         <SwitchField

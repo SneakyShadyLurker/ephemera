@@ -18,6 +18,7 @@ import { cn } from "@/lib/cn";
 import { charactersQuery } from "../characters/queries.ts";
 import { useSetting } from "../settings/settings.ts";
 import { useChatCharacter } from "./character.ts";
+import { useStoryPortrait } from "./character-view.tsx";
 import { DeletionView } from "./deletion-view.tsx";
 import { SCRIPT_FRAME } from "./frame.ts";
 import { SeamSlot, seamIndex } from "./MemorySeam.tsx";
@@ -79,7 +80,7 @@ export function Thread({ composer }: { composer: RefObject<HTMLTextAreaElement |
         : state.messages.length,
   );
   const phone = useFormFactor() === "phone";
-  const portrait = useChatCharacter()?.portrait != null;
+  const portrait = useStoryPortrait();
   const noCharacter = useSetting((settings) => settings.characterId === null);
   const welcome = noCharacter && ids.length === 0 && deletedAt === null;
   const trim = useChat(useShallow(trimPoint));
@@ -216,7 +217,7 @@ function FollowWriting() {
   const { scrollToBottom, stopScroll } = useStickToBottomContext();
   const continuing = useChat((state) => state.generationMode === "continue");
   const column = useFormFactor() === "desktop";
-  const portrait = useChatCharacter()?.portrait != null;
+  const portrait = useStoryPortrait();
   const pictured = useChat((state) => stepsAside(state, { column, portrait }));
   const wasContinuing = useRef(continuing);
   // The pictures a Continue sent aside come back under its last words, not in their place; with

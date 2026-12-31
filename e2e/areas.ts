@@ -147,6 +147,7 @@ export const AREAS = {
   figure: {
     source: [
       ...web("figure/", "routes/characters.$id_.figure"),
+      ...web("chat/Stage.tsx", "chat/character-view.tsx", "settings/ChatViewPicker.tsx"),
       ...server("figure.ts", "persistence/figure-profiles.ts"),
       ...core("figure/"),
       ...support("figure.ts"),

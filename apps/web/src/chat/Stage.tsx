@@ -1,0 +1,296 @@
+import type { CharacterSummary } from "@ephemera/core";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChevronDownIcon, FigureIcon, TurnLeftIcon, TurnRightIcon } from "@/components/icons";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  Menu,
+  MenuContent,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuTrigger,
+} from "@/components/ui/menu";
+import { cn } from "@/lib/cn";
+import { ChatFigureLink } from "../figure/FigureLink.tsx";
+import type { Sitter } from "../figure/match.ts";
+import { canSeat, type StudioFailure, useStudio } from "../figure/use-studio.ts";
+import { Leaf } from "../portraits/Portrait.tsx";
+import { useSettings } from "../settings/settings.ts";
+import { useChat } from "./session.ts";
+
+/*
+ * The chat's figure (character-view.tsx says when and where). By night its
+ * room fades into the page like a pool of lamplight; by day the room is a
+ * window in the portrait's frame. The styles are `stage` in styles.css.
+ */
+
+/** Radians one press of a turn button takes, as on the figure's page. */
+const TURN = Math.PI / 6;
+/** Shows everyone at once. */
+const TOGETHER = "together";
+/** A column has room for this many people side by side; of more, the first is shown until asked. */
+const ROW = 3;
+
+export function Stage({
+  character,
+  sitters,
+  place,
+  onFailure,
+}: {
+  character: CharacterSummary;
+  /** Null until the saved measurements are here. */
+  sitters: readonly Sitter[] | null;
+  place: "side" | "band";
+  onFailure: (failure: StudioFailure) => void;
+}) {
+  const writing = useChat((state) => state.generating);
+  const [lit, setLit] = useState(false);
+  const stage = useRef<HTMLElement>(null);
+  useWheelToStory(stage, place);
+  useTurnIsNoScroll(stage);
+  return (
+    <section
+      ref={stage}
+      aria-label={`${character.name} in 3D`}
+      data-stage={place}
+      data-lit={lit ? "" : undefined}
+      data-writing={writing ? "" : undefined}
+      className="stage group/stage"
+    >
+      {/* Who is on the way, as no more than light and colour. */}
+      {character.portrait !== null && (
+        <div aria-hidden="true" data-stage-poster="">
+          <Leaf id={character.id} name={character.name} version={character.portrait} />
+        </div>
+      )}
+      {sitters !== null && canSeat(sitters) ? (
+        <Figures
+          character={character}
+          sitters={sitters}
+          place={place}
+          lit={lit}
+          onLit={setLit}
+          onFailure={onFailure}
+        />
+      ) : (
+        <Waiting>Setting up the studio</Waiting>
+      )}
+    </section>
+  );
+}
+
+/** Says what is being prepared, once the wait is long enough to notice. */
+function Waiting({ children }: { children: string }) {
+  return (
+    <div data-stage-wait="" className="arrive">
+      <p role="status" className="text-note text-reed">
+        {children}
+      </p>
+      <span aria-hidden="true" className="relative block h-px w-24 overflow-hidden bg-rush">
+        <span className="lamplight-edge" />
+      </span>
+    </div>
+  );
+}
+
+function Figures({
+  character,
+  sitters,
+  place,
+  lit,
+  onLit,
+  onFailure,
+}: {
+  character: CharacterSummary;
+  sitters: readonly Sitter[];
+  place: "side" | "band";
+  lit: boolean;
+  onLit: (lit: boolean) => void;
+  onFailure: (failure: StudioFailure) => void;
+}) {
+  const { figureMotion, figureView } = useSettings();
+  const [chosen, setChosen] = useState<string | null>(null);
+  const one =
+    sitters.find(({ id }) => id === chosen) ??
+    (chosen === null && sitters.length > ROW ? sitters[0] : undefined);
+  const shown = one === undefined ? sitters : [one];
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const { studio, failure, visible, status } = useStudio({
+    canvas,
+    sitters: shown,
+    motion: figureMotion,
+    defaultView: figureView,
+  });
+  const near = useNear(canvas);
+  // The controls belong to a figure: nothing of them is there before the first one is.
+  const [arrived, setArrived] = useState(false);
+  if (visible && !arrived) setArrived(true);
+  // A column's framing does not fit a band, nor the other way round, once a hand has tilted it.
+  const placed = useRef(place);
+  useEffect(() => {
+    if (studio === null || placed.current === place) return;
+    placed.current = place;
+    studio.look(figureView ?? (figureMotion === "standing" ? "front" : "turned"), false);
+  }, [studio, place, figureView, figureMotion]);
+  useEffect(() => onLit(visible), [visible, onLit]);
+  useEffect(() => {
+    if (failure !== null) onFailure(failure);
+  }, [failure, onFailure]);
+  const names = new Intl.ListFormat("en-GB").format(shown.map(({ name }) => name));
+  return (
+    <>
+      <canvas
+        ref={canvas}
+        role="img"
+        aria-label={`Figure of ${names}`}
+        // Out of view it takes no room, and the studio draws no frames for it.
+        hidden={lit && !near}
+      />
+      {!visible && <Waiting>{status}</Waiting>}
+      <div
+        role="toolbar"
+        aria-label={`${character.name}’s figure`}
+        data-stage-bar=""
+        inert={!arrived}
+      >
+        {sitters.length > 1 && (
+          <Menu>
+            <MenuTrigger
+              render={<Button size="text" className="max-w-32 gap-1 px-2 no-underline" />}
+              aria-label="Who is shown"
+            >
+              <span className="truncate">{one?.name ?? "Together"}</span>
+              <ChevronDownIcon size={16} />
+            </MenuTrigger>
+            <MenuContent label="Who is shown" align="center">
+              <MenuRadioGroup
+                value={one?.id ?? TOGETHER}
+                onValueChange={(value: string) => setChosen(value)}
+              >
+                <MenuRadioItem value={TOGETHER} closeOnClick>
+                  Together
+                </MenuRadioItem>
+                {sitters.map(({ id, name }) => (
+                  <MenuRadioItem key={id} value={id} closeOnClick>
+                    {name}
+                  </MenuRadioItem>
+                ))}
+              </MenuRadioGroup>
+            </MenuContent>
+          </Menu>
+        )}
+        {(
+          [
+            ["Turn left", TurnLeftIcon, -TURN],
+            ["Turn right", TurnRightIcon, TURN],
+          ] as const
+        ).map(([name, Icon, turn]) => (
+          <Button
+            key={name}
+            size="icon"
+            aria-label={name}
+            disabled={!visible}
+            focusableWhenDisabled
+            onClick={() => studio?.orbit.rotate(turn, 0)}
+            // A finger turns the figure itself; the buttons stay for whoever steers without one.
+            className="size-8 rounded-sm touch:not-focus-visible:sr-only"
+          >
+            <Icon size={16} />
+          </Button>
+        ))}
+        <ChatFigureLink
+          id={character.id}
+          aria-label="Open figure"
+          className={cn(
+            buttonVariants(),
+            "h-8 gap-1.5 rounded-sm px-2.5 text-note touch:w-11 touch:px-0",
+          )}
+        >
+          <FigureIcon size={16} />
+          <span className="touch:hidden">Open figure</span>
+        </ChatFigureLink>
+      </div>
+    </>
+  );
+}
+
+/** Whether the stage is in view, or nearly: a band scrolls away with its reply. */
+function useNear(canvas: { readonly current: HTMLCanvasElement | null }): boolean {
+  const [near, setNear] = useState(true);
+  useEffect(() => {
+    const stage = canvas.current?.parentElement;
+    if (!stage) return;
+    const observer = new IntersectionObserver(
+      (entries) => setNear(entries.at(-1)?.isIntersecting ?? true),
+      { rootMargin: "25% 0px", scrollMargin: "25% 0px" },
+    );
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [canvas]);
+  return near;
+}
+
+/**
+ * The wheel belongs to the story, over the figure too: the studio, which
+ * zooms with it on its own page, never hears of it here. The story learns of
+ * the reader's hand as if the pointer were over its text, and beside it, where
+ * the browser has nothing to scroll, goes along.
+ */
+function useWheelToStory(
+  stage: { readonly current: HTMLElement | null },
+  place: "side" | "band",
+): void {
+  useLayoutEffect(() => {
+    const element = stage.current;
+    if (element === null) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!(event.target instanceof HTMLCanvasElement)) return;
+      event.stopPropagation();
+      const story = document.querySelector<HTMLElement>('[role="log"] > div');
+      if (event.ctrlKey || story === null) return;
+      story.dispatchEvent(new WheelEvent("wheel", event));
+      if (place === "band") return;
+      const line = Number.parseFloat(getComputedStyle(story).lineHeight) || 24;
+      const step = [1, line, story.clientHeight][event.deltaMode] ?? 1;
+      story.scrollBy({ top: event.deltaY * step, behavior: "instant" });
+    };
+    element.addEventListener("wheel", onWheel, { capture: true, passive: true });
+    return () => element.removeEventListener("wheel", onWheel, { capture: true });
+  }, [stage, place]);
+}
+
+/** How far a finger goes before it is clear which way, in CSS pixels. */
+const CLEAR = 8;
+
+/**
+ * A finger that turns the figure drifts up and down as it goes. Over a band,
+ * which lies in the story, that must not read as the reader scrolling away
+ * from a reply being written: the story hears of an up or down stroke only.
+ */
+function useTurnIsNoScroll(stage: { readonly current: HTMLElement | null }): void {
+  useEffect(() => {
+    const element = stage.current;
+    if (element === null) return;
+    let from: { x: number; y: number } | undefined;
+    let scrolls = false;
+    const onStart = (event: TouchEvent) => {
+      const finger = event.touches[0];
+      from = finger && { x: finger.clientX, y: finger.clientY };
+      scrolls = false;
+    };
+    const onMove = (event: TouchEvent) => {
+      const finger = event.touches[0];
+      if (!(event.target instanceof HTMLCanvasElement) || !from || !finger || scrolls) return;
+      const across = Math.abs(finger.clientX - from.x);
+      const along = Math.abs(finger.clientY - from.y);
+      scrolls = along >= CLEAR && along > across;
+      if (!scrolls) event.stopPropagation();
+    };
+    const options = { capture: true, passive: true };
+    element.addEventListener("touchstart", onStart, options);
+    element.addEventListener("touchmove", onMove, options);
+    return () => {
+      element.removeEventListener("touchstart", onStart, options);
+      element.removeEventListener("touchmove", onMove, options);
+    };
+  }, [stage]);
+}

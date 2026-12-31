@@ -8,7 +8,7 @@ import {
   resolveFigureSubject,
 } from "@ephemera/core";
 import { describe, expect, it } from "vitest";
-import { currentFigures, figurePeople } from "./people.ts";
+import { chatFigureStatus, currentFigures, figurePeople } from "./people.ts";
 
 const tags = ["Subject"];
 const FINGERPRINT = "a".repeat(64);
@@ -153,4 +153,29 @@ it("shows what the story changed once it is seen, and leaves the card's figure a
   expect(specWith(chat(true, "slender"))).toEqual(specWith());
   expect(currentFigures(people, { ...sheet, revision: 8 }, "", memory, chat(true)).size).toBe(0);
   expect(base.spec.pregnancyWeeks).toBeUndefined();
+});
+
+describe("a chat's figures", () => {
+  const pair = { cast: 2, conflicting: 0, confirmed: 2, current: true, readable: true };
+  it.each([
+    ["everyone is measured", {}, "ready"],
+    ["the measurements are missing or old", { current: false }, "unread"],
+    [
+      "no model can measure, but the page can estimate",
+      { current: false, readable: false },
+      "unread",
+    ],
+    ["one of them is no adult by the card", { conflicting: 1, confirmed: 1 }, "none"],
+    ["the same, unmeasured", { conflicting: 1, confirmed: 1, current: false }, "none"],
+    ["an age is still open and a model can read it", { confirmed: 1, current: false }, "unread"],
+    [
+      "an age is still open and nothing can",
+      { confirmed: 1, current: false, readable: false },
+      "none",
+    ],
+    ["an age is open again after an edit to the card", { confirmed: 1 }, "unread"],
+    ["the card names nobody", { cast: 0, confirmed: 0 }, "none"],
+  ] as const)("when %s", (_, change, status) => {
+    expect(chatFigureStatus({ ...pair, ...change })).toBe(status);
+  });
 });

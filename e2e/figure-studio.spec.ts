@@ -2,7 +2,8 @@ import type { Page } from "@playwright/test";
 import { plainPng } from "../apps/server/test/image-fixtures.ts";
 import { MOTION } from "../apps/web/src/figure/render/nodes.ts";
 import { SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
-import { patchSettings } from "./support/entities.ts";
+import { lastReply, messages, openChat, send } from "./support/chat.ts";
+import { openSession, patchSettings } from "./support/entities.ts";
 import {
   button,
   controlFrames,
@@ -318,4 +319,67 @@ test("no large shader is left for a frame to compile, on a first visit and the n
   await drawFrames(page, 2);
   expect(await late()).toEqual([]);
   expect(complaints).toEqual([]);
+});
+
+test("the chat keeps one figure through its replies, beside the story and over it", async ({
+  page,
+  request,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript(() => {
+    const { requestDevice } = GPUAdapter.prototype;
+    const devices: GPUDevice[] = [];
+    Reflect.set(window, "devices", devices);
+    GPUAdapter.prototype.requestDevice = async function (description) {
+      const device = await requestDevice.call(this, description);
+      devices.push(device);
+      return device;
+    };
+  });
+  const devices = () => page.evaluate(() => (Reflect.get(window, "devices") as GPUDevice[]).length);
+  const characterId = await figureCard(request, await plainPng(400, 600));
+  await patchSettings(request, { characterId, chatView: "figure" });
+  await openChat(page, "mock-long");
+  // Nobody has measured the card: the chat asks no model and leads to the page that does.
+  await expect(page.locator("[data-presence] img")).toBeVisible();
+  await page.getByRole("link", { name: "Set up the figure" }).click();
+  await ready(page);
+  await page.getByRole("link", { name: "Back to chat" }).click();
+
+  const stage = page.locator("[data-stage]");
+  const lit = page.locator("[data-stage][data-lit]");
+  await expect(lit).toHaveAttribute("data-stage", "side", { timeout: 40_000 });
+  // The portrait's picture is not part of this view.
+  await expect(page.locator("[data-presence] img")).toHaveCount(0);
+  const canvas = await stage.locator("canvas").elementHandle();
+  const opened = await devices();
+  const kept = async (place: "side" | "band") => {
+    await expect(lit).toHaveAttribute("data-stage", place);
+    expect(await stage.locator("canvas").evaluate((now, was) => now === was, canvas)).toBe(true);
+    expect(await devices()).toBe(opened);
+  };
+  await send(page, "First.");
+  await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
+
+  // The wheel over the figure is the story's, and turning away ends the following.
+  const story = page.getByRole("log").locator("> div").first();
+  const top = () => story.evaluate((element) => element.scrollTop);
+  const end = await top();
+  await stage.hover();
+  await page.mouse.wheel(0, -400);
+  await expect.poll(top).toBeLessThan(end - 300);
+  await expect(page.getByRole("button", { name: "Latest" })).toBeVisible();
+  await kept("side");
+
+  // Session docked and closed again within its slide: the figure is back where it was.
+  await openSession(page);
+  await button(page, "Session").click();
+  await kept("side");
+
+  // A docked Session leaves no room beside the story: the figure goes to the latest reply.
+  await openSession(page);
+  await kept("band");
+  await send(page, "Second.");
+  await expect(messages(page).last().locator("[data-stage]")).toHaveCount(1);
+  await kept("band");
 });

@@ -33,7 +33,7 @@ user signs in, the tab clears its state and reloads for the new user.
 | Personas | Unsent composer draft |
 | Prompt presets (including Author's Note) and sampler presets | Assembled prompts and prompt inspector views |
 | Library lorebooks and their character links | Model output, including reasoning |
-| UI settings (theme, palette, up to three custom palettes, Atmosphere, default models, last chosen character and persona, context limits, post-processing) | |
+| UI settings (theme, palette, up to three custom palettes, how characters appear in chat, Atmosphere, default models, last chosen character and persona, context limits, post-processing) | |
 | Imported ComfyUI workflows (graph with `{{prompt}}` placeholder, name, image model family) | A workflow file being inspected before Save |
 | Events (instruction, chance, cooldown, scope, on/off switch) | Lorebook timed effects (sticky, cooldown, delay state) |
 | | Event firing history and expanded event text |
@@ -287,8 +287,9 @@ everything in Memory leaves album pictures intact.
 
 View a card's people as interactive 3D bodies built from the age, height,
 weight, build, skin, face, eyes, and hair described on the card (down to
-pores, brows, and individual hair strands). Nothing loads until you open
-Figure from the character sheet or More in chat.
+pores, brows, and individual hair strands). Open Figure from the character
+sheet or More in chat, or keep the figure in view
+[while you play](#the-character-in-chat). Nothing loads before that.
 
 Figures work for Subject cards, Multiple Subjects cards, and cards with no
 kind tag (Scenarios have no figures). Groups stand side by side at true
@@ -572,6 +573,34 @@ typographic quotes, dashes, and ellipses, distinct styling for spoken lines,
 carries the character's portrait (sticky on desktop, above the reply on phones)
 and the cast summary underneath.
 
+#### The character in chat
+
+**Settings > Appearance > Character in chat** offers three views, saved with
+your other settings:
+
+- **Portrait**, the default: the card's picture with the latest reply. No 3D
+  code or data loads.
+- **Portrait and figure**: the portrait stays in the story and the
+  [3D figure](#figure) stands beside it at full height.
+- **Figure**: the figure alone, where the portrait stood. Chat pictures get a
+  frame of their own beside their reply.
+
+By night the room fades into the page around the figure; by day it is a
+window in the portrait's frame. Where the story would get too narrow beside
+it (phones, small windows, a docked Session on a mid-size one), the figure
+opens the latest reply as a band instead. Drag sideways to turn it. The wheel,
+and a vertical swipe over the band, keep scrolling the story. The controls
+that appear over it turn it, open its page and, for a group, choose who is
+shown; a group of more than three opens on its first person. Pose and starting
+view come from **Settings > 3D**, and current changes in the story apply as
+they do on the figure's page.
+
+The chat draws a figure from its saved measurements and never asks a model
+for them. For a card without current ones the portrait stays, with **Set up
+the figure** leading to the page that reads it. The portrait also stays for
+Scenarios, for cards where anyone lacks a confirmed adult age and in browsers
+without WebGPU.
+
 #### Chat pictures
 
 With a character and a ComfyUI server saved in Settings > Pictures:
@@ -712,7 +741,8 @@ Most changes save automatically.
 
 - Appearance controls Theme (Match system, Light, Dark), six built-in palettes
   (Tokyo Night default) plus up to three custom palettes with live day/night
-  previews, and optional Atmosphere portrait tint (off by default).
+  previews, [how the character appears in chat](#the-character-in-chat), and
+  optional Atmosphere portrait tint (off by default).
 - Chat sets the default persona, reply model, and reasoning display options.
 - Model setup configures per-model context windows, context limits, and prompt
   post-processing.
