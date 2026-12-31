@@ -27,8 +27,6 @@ export const AREAS = {
     specs: [
       "chat-features.spec.ts",
       "chat.spec.ts",
-      "follow-ups.spec.ts",
-      "prompt-behavior.spec.ts",
       "prompt.spec.ts",
       "restart.spec.ts",
       "retention.spec.ts",

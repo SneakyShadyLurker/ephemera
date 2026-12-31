@@ -407,7 +407,7 @@ export function ReplyActions({ message }: { message: AssistantMessage }) {
  * What the picker calls a greeting: the story as the memory goes on with it
  * by that, the card's own by their place among themselves.
  */
-export function greetingLabel(replies: AssistantMessage["replies"], shown: number): string {
+function greetingLabel(replies: AssistantMessage["replies"], shown: number): string {
   const continued = replies[0]?.greetingKey === MEMORY_GREETING;
   if (continued && shown === 0) return "Your story so far";
   const first = continued ? 1 : 0;

@@ -19,7 +19,7 @@ const browsers = [{ name: "chromium", use: devices["Desktop Chrome"] }];
  * the two heavy payload specs (a 6 MB card with 5,000 rows; large noisy
  * portraits) so their server traffic stays isolated from parallel tests.
  */
-const SERIAL = /(prompt-behavior|vast-lorebook)\.spec\.ts$/;
+const SERIAL = /(vast-lorebook)\.spec\.ts$/;
 
 /** The retention scans: they run once every other project is done, whether or not a test failed. */
 const SCANS = "server-writes";

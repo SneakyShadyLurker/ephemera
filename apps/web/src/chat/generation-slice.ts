@@ -77,7 +77,7 @@ import { countCacheBreak, type UsageHandle } from "./usage.ts";
  */
 
 /** What a generation reads besides the chat. */
-export type GenerationDeps = Pick<
+type GenerationDeps = Pick<
   ChatDeps,
   | "clock"
   | "now"

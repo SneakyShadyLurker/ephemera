@@ -541,7 +541,7 @@ function Measure({
  * the provider gave them; an output figure it did not give is left out, and
  * so is a reasoning share of 0, which most providers report for none.
  */
-export function countedSentence(
+function countedSentence(
   estimate: number,
   { inputTokens, cachedTokens, cacheWriteTokens, outputTokens, reasoningTokens }: Counted,
 ): string {

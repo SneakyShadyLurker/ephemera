@@ -37,7 +37,7 @@ const missing = (
 );
 const count = (value: number | undefined) => (value === undefined ? missing : formatCount(value));
 
-export function usageSummary(calls: readonly LedgerCall[], running: number): string {
+function usageSummary(calls: readonly LedgerCall[], running: number): string {
   const sums = sumUsage(calls);
   const total = calls.length + running;
   const clauses = [countOf(total, "call")];
@@ -164,7 +164,7 @@ export function UsageSection({
   );
 }
 
-export function UsageDisclosure({
+function UsageDisclosure({
   label,
   calls,
   running,
