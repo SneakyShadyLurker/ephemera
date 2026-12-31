@@ -21,7 +21,7 @@ export type EntryLogic = (typeof ENTRY_LOGICS)[number];
 const bounded = (max: number) => z.number().int().min(0).max(max);
 
 /** Sparse saved settings. Effective defaults and derived values belong to entrySettings. */
-export const entrySettingsPatchSchema = z
+const entrySettingsPatchSchema = z
   .strictObject({
     placement: z.enum(ENTRY_PLACEMENTS),
     depth: bounded(PRESET_LIMITS.maxDepth),

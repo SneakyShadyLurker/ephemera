@@ -82,7 +82,7 @@ export function keywordsHelp(
   return `Enter or a comma adds one. ${matching} ${patterns}`;
 }
 
-export const ALWAYS_ON_HELP = "No keywords needed. Timing, pools and the budget still apply.";
+const ALWAYS_ON_HELP = "No keywords needed. Timing, pools and the budget still apply.";
 
 /** The secondary condition's choices, read as the sentence "Goes in only if the messages … these:". */
 export const LOGIC_TEXT: Record<EntryLogic, { label: string; description: string }> = {

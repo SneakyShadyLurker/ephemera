@@ -421,7 +421,7 @@ function baseMacroContext(
 }
 
 /** Cached source fields and dynamic metadata share one foreground working state. */
-export function macroContext(input: MacroInput, workBudget?: MacroWorkBudget): MacroContext {
+function macroContext(input: MacroInput, workBudget?: MacroWorkBudget): MacroContext {
   const context = baseMacroContext(input, workBudget);
   for (const field of ["description", "persona"] as const) {
     context[field] = context.resolveCardField?.(field) ?? "";
@@ -464,7 +464,7 @@ export function fillChatText(
 }
 
 /** Where a message `depth` turns from the end goes among `turns` turns: before that turn. */
-export const injectionSlot = (turns: number, depth: number) => Math.max(0, turns - depth);
+const injectionSlot = (turns: number, depth: number) => Math.max(0, turns - depth);
 
 /**
  * Add to Prompts: the history indexes of the latest `maxAdditions` replies
@@ -515,8 +515,7 @@ export function assemblePrompt(input: AssemblyInput): Assembly {
   const text = new Map<PromptBlock, string>();
   let historySize = 0;
 
-  // Add to Prompts: the reasoning of the latest replies in the tag, then a line
-  /** Reasoning precedes the reply with a line break. */
+  // Add to Prompts: the reasoning of the latest replies goes before them.
   const { reasoning } = preset;
   const sentBack = reasoningSentBack(input.history, reasoning);
   const withReasoning = (turn: ChatTurn, index: number) =>
@@ -745,8 +744,7 @@ export function assemblePrompt(input: AssemblyInput): Assembly {
       });
     }
   }
-  /** Depth entries follow the notes at their depth and role. */
-  // `wi-depth-order`); outside the history, so trimming keeps them like every injection.
+  // Depth entries follow the notes at their depth and role, and stay when the history is trimmed.
   for (const group of lore?.depth ?? []) {
     const message: PromptMessage = {
       role: group.role,

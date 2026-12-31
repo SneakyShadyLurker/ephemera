@@ -7,7 +7,7 @@ import { type CardFile, jsonUpload } from "./cards.ts";
  */
 
 /** A small World Info file without a book name: one keyword entry, one by chance. */
-export const WORLD_INFO = {
+const WORLD_INFO = {
   entries: {
     "0": {
       uid: 0,

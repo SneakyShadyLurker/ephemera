@@ -11,8 +11,8 @@ export const EXAMPLE_SEPARATOR = "\n\n---\n\n";
 export function exampleBlocks(
   text: string,
   origin: { side: "before" | "after"; entries: number },
-  wrapper: (content: string) => string = (content) => content,
-  retained?: (message: PromptMessage, start: number, end: number) => void,
+  wrapper: (content: string) => string,
+  retained: (message: PromptMessage, start: number, end: number) => void,
 ): PromptMessage[][] {
   const blocks: PromptMessage[][] = [];
   let offset = 0;
@@ -27,7 +27,7 @@ export function exampleBlocks(
       source: { kind: "lorebook", position: "examples", ...origin, index: blocks.length, line: 0 },
     };
     const from = start + part.length - part.trimStart().length;
-    retained?.(message, from, from + content.length);
+    retained(message, from, from + content.length);
     blocks.push([message]);
   }
   return blocks;
