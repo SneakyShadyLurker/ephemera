@@ -326,36 +326,49 @@ const buttIntimateSchema = z.strictObject({
   dimples: finite(0.1, 1),
 });
 
+const breastFields = {
+  shape: z.enum(BREAST_SHAPES),
+  upperFullness: finite(0.45, 1.42),
+  lowerFullness: finite(0.72, 1.48),
+  spacing: finite(-0.38, 0.55),
+  splay: finite(-0.2, 0.85),
+  projection: finite(0.72, 1.42),
+  conicality: finite(0.65, 1.45),
+  ptosis: finite(0.08, 1.0),
+  firmness: finite(0.1, 1.0).default(0.55),
+  heightOffset: finite(-0.35, 0.35),
+};
+
+const nippleFields = {
+  areolaScale: finite(0.55, 1.75),
+  papillaScale: finite(0.55, 1.75),
+  papillaWidth: finite(0.65, 1.55),
+  shape: z.enum(NIPPLE_SHAPES),
+  pigmentShift: finite(-1, 1),
+  roseShift: finite(-0.5, 1),
+  montgomery: finite(0.1, 1),
+  puffiness: finite(0, 1).default(DEFAULT_NIPPLE_EXTRAS.puffiness),
+  borderSoftness: finite(0.1, 1).default(DEFAULT_NIPPLE_EXTRAS.borderSoftness),
+  firmness: finite(0.1, 1).default(DEFAULT_NIPPLE_EXTRAS.firmness),
+  texture: finite(0.15, 1).default(DEFAULT_NIPPLE_EXTRAS.texture),
+  inversion: finite(0, 1).default(DEFAULT_NIPPLE_EXTRAS.inversion),
+};
+
 const intimateSchema = z.strictObject({
   anatomy: z.enum(["male", "female"]),
   breasts: z.strictObject({
-    shape: z.enum(BREAST_SHAPES),
-    upperFullness: finite(0.45, 1.42),
-    lowerFullness: finite(0.72, 1.48),
-    spacing: finite(-0.38, 0.55),
-    splay: finite(-0.2, 0.85),
-    projection: finite(0.72, 1.42),
-    conicality: finite(0.65, 1.45),
-    ptosis: finite(0.08, 1.0),
-    firmness: finite(0.1, 1.0).default(0.55),
+    ...breastFields,
     asymmetry: finite(-0.24, 0.24),
-    heightOffset: finite(-0.35, 0.35),
+    measuredLeftShare: finite(0, 1).exactOptional(),
+    left: z.strictObject(breastFields).exactOptional(),
+    right: z.strictObject(breastFields).exactOptional(),
   }),
   butt: buttIntimateSchema.default(() => ({ ...DEFAULT_BUTT })),
   nipples: z.strictObject({
-    areolaScale: finite(0.55, 1.75),
-    papillaScale: finite(0.55, 1.75),
-    papillaWidth: finite(0.65, 1.55),
-    shape: z.enum(NIPPLE_SHAPES),
-    pigmentShift: finite(-1, 1),
-    roseShift: finite(-0.5, 1),
-    montgomery: finite(0.1, 1),
-    puffiness: finite(0, 1).default(DEFAULT_NIPPLE_EXTRAS.puffiness),
-    borderSoftness: finite(0.1, 1).default(DEFAULT_NIPPLE_EXTRAS.borderSoftness),
-    firmness: finite(0.1, 1).default(DEFAULT_NIPPLE_EXTRAS.firmness),
+    ...nippleFields,
     asymmetry: finite(-0.35, 0.35).default(DEFAULT_NIPPLE_EXTRAS.asymmetry),
-    texture: finite(0.15, 1).default(DEFAULT_NIPPLE_EXTRAS.texture),
-    inversion: finite(0, 1).default(DEFAULT_NIPPLE_EXTRAS.inversion),
+    left: z.strictObject(nippleFields).exactOptional(),
+    right: z.strictObject(nippleFields).exactOptional(),
   }),
   penis: z.strictObject({
     flaccidLength: finite(6, 13.5),
@@ -1320,10 +1333,26 @@ function applyUserOverrides(
       ? {
           ...spec.intimate.breasts,
           ...breastShapePreset(nextBreastShape),
-          asymmetry: breastShapeAsymmetry(nextBreastShape, seed),
+          asymmetry:
+            spec.intimate.breasts.measuredLeftShare === undefined
+              ? breastShapeAsymmetry(nextBreastShape, seed)
+              : spec.intimate.breasts.asymmetry,
           shape: nextBreastShape,
         }
       : spec.intimate.breasts;
+  // An editor shape selection applies to the pair. Editing only the
+  // amount of drop leaves each side's other features intact.
+  const breasts = { ...breastBase };
+  if (nextBreastShape !== undefined) {
+    delete breasts.left;
+    delete breasts.right;
+  }
+  const ptosis = overrides.intimate?.breastPtosis;
+  if (ptosis !== undefined) {
+    breasts.ptosis = ptosis;
+    if (breasts.left) breasts.left = { ...breasts.left, ptosis };
+    if (breasts.right) breasts.right = { ...breasts.right, ptosis };
+  }
   const nextVulvaShape = overrides.intimate?.vulvaShape;
   const vulvaBase =
     nextVulvaShape !== undefined && nextVulvaShape !== spec.intimate.vulva.shape
@@ -1364,16 +1393,16 @@ function applyUserOverrides(
       shape: nextNippleShape,
     };
   })();
+  const nipples = { ...nippleBase };
+  if (nextNippleShape !== undefined) {
+    delete nipples.left;
+    delete nipples.right;
+  }
   const intimate: FigureIntimate = {
     ...spec.intimate,
     ...(overrides.intimate?.anatomy === undefined ? {} : { anatomy: overrides.intimate.anatomy }),
-    breasts: {
-      ...breastBase,
-      ...(overrides.intimate?.breastPtosis === undefined
-        ? {}
-        : { ptosis: overrides.intimate.breastPtosis }),
-    },
-    nipples: nippleBase,
+    breasts,
+    nipples,
     penis: {
       ...spec.intimate.penis,
       ...(overrides.intimate?.penisErectLength === undefined
@@ -1625,62 +1654,11 @@ export function resolveFigureSubject(input: {
 
     const penisErectLen = extracted.intimate?.penis?.erectLength ?? spec.intimate.penis.erectLength;
     const penisErectGirth = extracted.intimate?.penis?.erectGirth ?? spec.intimate.penis.erectGirth;
-    // An explicit implant is more specific than a guessed silhouette.
-    // User edits are still applied last.
-    const suggested = extracted.intimate?.breasts;
-    const breastDetails =
-      spec.intimate.breasts.shape === "augmented" &&
-      suggested?.shape &&
-      suggested.shape !== "augmented"
-        ? undefined
-        : suggested;
-    const extractedBreastShape = breastDetails?.shape;
-    const breastPresetBase =
-      extractedBreastShape !== undefined && extractedBreastShape !== spec.intimate.breasts.shape
-        ? {
-            ...spec.intimate.breasts,
-            ...breastShapePreset(extractedBreastShape),
-            asymmetry: breastShapeAsymmetry(extractedBreastShape, seed),
-          }
-        : spec.intimate.breasts;
-    const lockedNippleShape = effectiveOverrides?.intimate?.nippleShape;
-    const extractedNippleShape =
-      extracted.intimate?.nipples?.shape ??
-      ((extracted.intimate?.nipples?.inversion ?? 0) > 0.05 ? "inverted" : undefined);
-    const effectiveNippleShape =
-      lockedNippleShape ?? extractedNippleShape ?? spec.intimate.nipples.shape;
-    const nipplePresetBase =
-      lockedNippleShape === undefined &&
-      extractedNippleShape !== undefined &&
-      extractedNippleShape !== spec.intimate.nipples.shape
-        ? {
-            ...spec.intimate.nipples,
-            ...nippleShapePreset(extractedNippleShape),
-          }
-        : spec.intimate.nipples;
-    const extractedNipplesOverlay =
-      extracted.intimate?.nipples === undefined
-        ? undefined
-        : {
-            ...extracted.intimate.nipples,
-            shape: effectiveNippleShape,
-            ...(effectiveNippleShape !== "inverted"
-              ? { inversion: 0 }
-              : extracted.intimate.nipples.inversion === undefined ||
-                  extracted.intimate.nipples.inversion <= 0.05
-                ? {
-                    inversion:
-                      nipplePresetBase.inversion > 0.05
-                        ? nipplePresetBase.inversion
-                        : nippleShapePreset("inverted").inversion,
-                  }
-                : {}),
-          };
     const intimate: FigureIntimate = {
       anatomy: extracted.intimate?.anatomy ?? spec.intimate.anatomy,
-      breasts: { ...breastPresetBase, ...breastDetails },
+      breasts: spec.intimate.breasts,
       butt: spec.intimate.butt,
-      nipples: { ...nipplePresetBase, ...(extractedNipplesOverlay ?? {}) },
+      nipples: spec.intimate.nipples,
       penis: {
         ...spec.intimate.penis,
         ...extracted.intimate?.penis,

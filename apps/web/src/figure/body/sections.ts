@@ -103,13 +103,37 @@ export const LABIA: Readonly<Record<VulvaShape, LabialSection>> = {
   },
 };
 
-type Pole = readonly [1, number, number, number, 0];
+/** Control ordinates at tenths of a meridian, from apex to insertion. */
+type Pole = readonly [1, number, number, number, number, number, number, number, number, 0, 0];
+
+/**
+ * Uniform cubic B-spline. Mirror the first span at the peak and normalize
+ * there. Two flat spans leave zero height, slope and curvature at the ribs.
+ * Every interior span shares both slope and curvature with its neighbours.
+ */
+export function poleHeight(p: Pole, r: number): number {
+  const x = 10 * clamp(r, 0, 1);
+  const i = Math.floor(x);
+  const t = x - i;
+  const u = 1 - t;
+  const a = i === 0 ? p[1] : p[i - 1]!;
+  const b = p[i]!;
+  const c = p[i + 1] ?? 0;
+  const d = p[i + 2] ?? 0;
+  return (
+    (a * u ** 3 +
+      b * (4 - 6 * t * t + 3 * t ** 3) +
+      c * (4 - 6 * u * u + 3 * u ** 3) +
+      d * t ** 3) /
+    (4 + 2 * p[1])
+  );
+}
 
 interface ChestSection {
-  /** Fraction of projection at 0, 25, 50, 75 and 100% of each pole's span. */
   upper: Pole;
   lower: Pole;
-  across: Pole;
+  medial: Pole;
+  lateral: Pole;
   /** Breadth, length and narrowing toward the axilla. */
   width: number;
   length: number;
@@ -128,9 +152,10 @@ interface ChestSection {
  */
 export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
   round: {
-    upper: [1, 0.92, 0.68, 0.3, 0],
-    lower: [1, 0.94, 0.74, 0.41, 0],
-    across: [1, 0.92, 0.66, 0.29, 0],
+    upper: [1, 0.99, 0.951, 0.889, 0.802, 0.685, 0.54, 0.355, 0.155, 0, 0],
+    lower: [1, 0.991, 0.966, 0.918, 0.845, 0.749, 0.623, 0.451, 0.215, 0, 0],
+    medial: [1, 0.987, 0.948, 0.879, 0.777, 0.634, 0.477, 0.284, 0.105, 0, 0],
+    lateral: [1, 0.991, 0.963, 0.906, 0.831, 0.729, 0.582, 0.39, 0.172, 0, 0],
     width: 1.02,
     length: 1.01,
     taper: 0.025,
@@ -138,9 +163,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: 0.055,
   },
   perky: {
-    upper: [1, 0.89, 0.57, 0.21, 0],
-    lower: [1, 0.96, 0.79, 0.44, 0],
-    across: [1, 0.91, 0.63, 0.28, 0],
+    upper: [1, 0.98, 0.923, 0.831, 0.705, 0.566, 0.411, 0.27, 0.12, 0, 0],
+    lower: [1, 0.995, 0.976, 0.946, 0.893, 0.803, 0.668, 0.471, 0.205, 0, 0],
+    medial: [1, 0.983, 0.936, 0.852, 0.73, 0.583, 0.436, 0.267, 0.102, 0, 0],
+    lateral: [1, 0.99, 0.955, 0.893, 0.807, 0.688, 0.532, 0.35, 0.152, 0, 0],
     width: 1.03,
     length: 0.99,
     taper: 0.09,
@@ -148,9 +174,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: 0.165,
   },
   augmented: {
-    upper: [1, 0.96, 0.8, 0.45, 0],
-    lower: [1, 0.96, 0.8, 0.46, 0],
-    across: [1, 0.945, 0.75, 0.39, 0],
+    upper: [1, 0.994, 0.976, 0.946, 0.892, 0.806, 0.685, 0.511, 0.263, 0, 0],
+    lower: [1, 0.994, 0.977, 0.947, 0.894, 0.81, 0.69, 0.52, 0.264, 0, 0],
+    medial: [1, 0.991, 0.961, 0.912, 0.833, 0.728, 0.577, 0.397, 0.177, 0, 0],
+    lateral: [1, 0.994, 0.974, 0.941, 0.879, 0.788, 0.655, 0.46, 0.217, 0, 0],
     width: 0.985,
     length: 1.005,
     taper: 0,
@@ -158,9 +185,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: 0.035,
   },
   full: {
-    upper: [1, 0.92, 0.67, 0.27, 0],
-    lower: [1, 0.97, 0.82, 0.5, 0],
-    across: [1, 0.94, 0.72, 0.36, 0],
+    upper: [1, 0.988, 0.95, 0.886, 0.793, 0.664, 0.495, 0.313, 0.123, 0, 0],
+    lower: [1, 0.995, 0.984, 0.959, 0.912, 0.832, 0.718, 0.547, 0.284, 0, 0],
+    medial: [1, 0.988, 0.951, 0.892, 0.804, 0.694, 0.539, 0.354, 0.151, 0, 0],
+    lateral: [1, 0.994, 0.97, 0.935, 0.87, 0.772, 0.626, 0.436, 0.213, 0, 0],
     width: 1.075,
     length: 1.025,
     taper: 0.105,
@@ -168,9 +196,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: -0.045,
   },
   teardrop: {
-    upper: [1, 0.84, 0.48, 0.16, 0],
-    lower: [1, 0.95, 0.76, 0.415, 0],
-    across: [1, 0.91, 0.64, 0.29, 0],
+    upper: [1, 0.969, 0.886, 0.751, 0.602, 0.453, 0.313, 0.203, 0.097, 0, 0],
+    lower: [1, 0.993, 0.969, 0.93, 0.869, 0.771, 0.629, 0.435, 0.194, 0, 0],
+    medial: [1, 0.982, 0.924, 0.837, 0.721, 0.587, 0.439, 0.27, 0.101, 0, 0],
+    lateral: [1, 0.988, 0.956, 0.897, 0.809, 0.701, 0.565, 0.385, 0.17, 0, 0],
     width: 1.055,
     length: 1.06,
     taper: 0.19,
@@ -178,9 +207,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: 0.005,
   },
   bell: {
-    upper: [1, 0.78, 0.36, 0.105, 0],
-    lower: [1, 0.96, 0.81, 0.48, 0],
-    across: [1, 0.935, 0.7, 0.33, 0],
+    upper: [1, 0.956, 0.831, 0.662, 0.487, 0.339, 0.219, 0.124, 0.057, 0, 0],
+    lower: [1, 0.995, 0.977, 0.945, 0.897, 0.822, 0.71, 0.542, 0.263, 0, 0],
+    medial: [1, 0.984, 0.94, 0.865, 0.764, 0.648, 0.501, 0.319, 0.126, 0, 0],
+    lateral: [1, 0.992, 0.97, 0.927, 0.853, 0.757, 0.627, 0.44, 0.207, 0, 0],
     width: 1.055,
     length: 1.13,
     taper: 0.36,
@@ -188,9 +218,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: -0.115,
   },
   athletic: {
-    upper: [1, 0.875, 0.57, 0.22, 0],
-    lower: [1, 0.91, 0.64, 0.29, 0],
-    across: [1, 0.91, 0.64, 0.245, 0],
+    upper: [1, 0.978, 0.92, 0.82, 0.692, 0.563, 0.433, 0.289, 0.136, 0, 0],
+    lower: [1, 0.985, 0.942, 0.87, 0.769, 0.638, 0.489, 0.326, 0.146, 0, 0],
+    medial: [1, 0.98, 0.925, 0.84, 0.729, 0.598, 0.441, 0.254, 0.09, 0, 0],
+    lateral: [1, 0.989, 0.954, 0.895, 0.807, 0.694, 0.538, 0.331, 0.137, 0, 0],
     width: 1.15,
     length: 0.945,
     taper: 0.02,
@@ -198,9 +229,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: 0.065,
   },
   eastWest: {
-    upper: [1, 0.85, 0.5, 0.17, 0],
-    lower: [1, 0.92, 0.67, 0.335, 0],
-    across: [1, 0.86, 0.54, 0.215, 0],
+    upper: [1, 0.974, 0.896, 0.772, 0.63, 0.495, 0.367, 0.225, 0.093, 0, 0],
+    lower: [1, 0.989, 0.951, 0.886, 0.794, 0.677, 0.538, 0.369, 0.174, 0, 0],
+    medial: [1, 0.969, 0.875, 0.738, 0.591, 0.454, 0.325, 0.189, 0.069, 0, 0],
+    lateral: [1, 0.991, 0.962, 0.911, 0.827, 0.698, 0.527, 0.318, 0.126, 0, 0],
     width: 1.03,
     length: 1.01,
     taper: 0.1,
@@ -208,9 +240,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: 0.015,
   },
   sideSet: {
-    upper: [1, 0.89, 0.595, 0.23, 0],
-    lower: [1, 0.935, 0.715, 0.38, 0],
-    across: [1, 0.905, 0.63, 0.29, 0],
+    upper: [1, 0.98, 0.925, 0.834, 0.718, 0.592, 0.456, 0.297, 0.129, 0, 0],
+    lower: [1, 0.991, 0.959, 0.904, 0.827, 0.723, 0.591, 0.418, 0.206, 0, 0],
+    medial: [1, 0.978, 0.915, 0.824, 0.705, 0.568, 0.424, 0.273, 0.111, 0, 0],
+    lateral: [1, 0.993, 0.965, 0.919, 0.838, 0.718, 0.562, 0.378, 0.155, 0, 0],
     width: 1.02,
     length: 1.02,
     taper: 0.105,
@@ -218,9 +251,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: 0.035,
   },
   closeSet: {
-    upper: [1, 0.915, 0.655, 0.28, 0],
-    lower: [1, 0.95, 0.745, 0.39, 0],
-    across: [1, 0.935, 0.71, 0.35, 0],
+    upper: [1, 0.986, 0.946, 0.875, 0.773, 0.646, 0.5, 0.326, 0.135, 0, 0],
+    lower: [1, 0.992, 0.969, 0.921, 0.847, 0.751, 0.618, 0.43, 0.207, 0, 0],
+    medial: [1, 0.993, 0.972, 0.923, 0.852, 0.761, 0.628, 0.44, 0.212, 0, 0],
+    lateral: [1, 0.99, 0.953, 0.886, 0.793, 0.668, 0.519, 0.331, 0.137, 0, 0],
     width: 1.075,
     length: 1.03,
     taper: 0.045,
@@ -228,9 +262,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: 0.045,
   },
   slender: {
-    upper: [1, 0.82, 0.45, 0.135, 0],
-    lower: [1, 0.91, 0.65, 0.29, 0],
-    across: [1, 0.88, 0.575, 0.22, 0],
+    upper: [1, 0.964, 0.863, 0.72, 0.572, 0.431, 0.304, 0.177, 0.075, 0, 0],
+    lower: [1, 0.985, 0.942, 0.87, 0.77, 0.654, 0.51, 0.334, 0.14, 0, 0],
+    medial: [1, 0.974, 0.901, 0.802, 0.679, 0.533, 0.379, 0.223, 0.084, 0, 0],
+    lateral: [1, 0.984, 0.937, 0.865, 0.763, 0.636, 0.474, 0.286, 0.116, 0, 0],
     width: 0.925,
     length: 1.25,
     taper: 0.16,
@@ -238,9 +273,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: -0.05,
   },
   conical: {
-    upper: [1, 0.805, 0.48, 0.185, 0],
-    lower: [1, 0.855, 0.595, 0.28, 0],
-    across: [1, 0.824, 0.51, 0.21, 0],
+    upper: [1, 0.952, 0.835, 0.704, 0.581, 0.467, 0.36, 0.236, 0.107, 0, 0],
+    lower: [1, 0.969, 0.88, 0.772, 0.668, 0.57, 0.461, 0.325, 0.147, 0, 0],
+    medial: [1, 0.951, 0.839, 0.713, 0.591, 0.475, 0.363, 0.235, 0.097, 0, 0],
+    lateral: [1, 0.962, 0.863, 0.75, 0.641, 0.535, 0.417, 0.287, 0.126, 0, 0],
     width: 1.09,
     length: 1.025,
     taper: 0.035,
@@ -248,9 +284,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: 0.07,
   },
   relaxed: {
-    upper: [1, 0.725, 0.315, 0.085, 0],
-    lower: [1, 0.945, 0.78, 0.445, 0],
-    across: [1, 0.915, 0.675, 0.31, 0],
+    upper: [1, 0.939, 0.786, 0.605, 0.431, 0.285, 0.18, 0.103, 0.048, 0, 0],
+    lower: [1, 0.991, 0.969, 0.936, 0.882, 0.798, 0.663, 0.477, 0.213, 0, 0],
+    medial: [1, 0.979, 0.918, 0.835, 0.735, 0.613, 0.473, 0.299, 0.119, 0, 0],
+    lateral: [1, 0.99, 0.963, 0.913, 0.842, 0.744, 0.612, 0.423, 0.188, 0, 0],
     width: 1.01,
     length: 1.225,
     taper: 0.295,
@@ -258,9 +295,10 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: -0.285,
   },
   asymmetric: {
-    upper: [1, 0.875, 0.545, 0.19, 0],
-    lower: [1, 0.94, 0.725, 0.375, 0],
-    across: [1, 0.91, 0.635, 0.28, 0],
+    upper: [1, 0.977, 0.907, 0.796, 0.668, 0.533, 0.39, 0.242, 0.106, 0, 0],
+    lower: [1, 0.991, 0.964, 0.916, 0.835, 0.729, 0.588, 0.403, 0.18, 0, 0],
+    medial: [1, 0.981, 0.925, 0.835, 0.726, 0.59, 0.435, 0.26, 0.092, 0, 0],
+    lateral: [1, 0.991, 0.961, 0.91, 0.826, 0.708, 0.556, 0.358, 0.148, 0, 0],
     width: 1.035,
     length: 1.055,
     taper: 0.135,
@@ -442,8 +480,8 @@ export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
     collar: 0,
     lobule: 0.9,
     stiffness: 1.0,
-    radial: [1.32, 1.055, 0.948, 0.91, 0.877, 0.791, 0.633, 0.359, 0.045],
-    axial: [0, 0, 0.145, 0.383, 0.615, 0.806, 0.918, 0.98, 1],
+    radial: [1.54, 1.235, 0.988, 0.875, 0.847, 0.776, 0.605, 0.342, 0.035],
+    axial: [0, 0, 0.07, 0.258, 0.486, 0.665, 0.825, 0.953, 1],
   },
   petite: {
     scale: 0.74,
@@ -455,8 +493,8 @@ export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
     collar: -0.15,
     lobule: 0.62,
     stiffness: 1.24,
-    radial: [1.28, 1.02, 0.91, 0.875, 0.84, 0.75, 0.585, 0.325, 0.042],
-    axial: [0, 0, 0.16, 0.41, 0.65, 0.83, 0.935, 0.985, 1],
+    radial: [1.46, 1.185, 0.945, 0.848, 0.81, 0.729, 0.542, 0.298, 0.031],
+    axial: [0, 0, 0.09, 0.28, 0.514, 0.7, 0.854, 0.961, 1],
   },
   puffy: {
     scale: 1.18,
@@ -468,8 +506,8 @@ export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
     collar: 0.45,
     lobule: 0.75,
     stiffness: 0.68,
-    radial: [1.44, 1.16, 0.98, 0.85, 0.73, 0.6, 0.45, 0.255, 0.04],
-    axial: [0, 0, 0.145, 0.355, 0.565, 0.76, 0.902, 0.976, 1],
+    radial: [1.61, 1.31, 1.044, 0.87, 0.724, 0.586, 0.425, 0.232, 0.025],
+    axial: [0, 0, 0.082, 0.247, 0.437, 0.642, 0.829, 0.951, 1],
   },
   prominent: {
     scale: 1.06,
@@ -481,8 +519,8 @@ export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
     collar: -0.55,
     lobule: 1.15,
     stiffness: 0.96,
-    radial: [1.26, 1.02, 0.915, 0.875, 0.905, 0.918, 0.79, 0.468, 0.052],
-    axial: [0, 0, 0.14, 0.37, 0.625, 0.817, 0.927, 0.986, 1],
+    radial: [1.53, 1.219, 0.975, 0.834, 0.812, 0.817, 0.675, 0.395, 0.035],
+    axial: [0, 0, 0.075, 0.242, 0.465, 0.658, 0.83, 0.956, 1],
   },
   broad: {
     scale: 1.14,
@@ -494,8 +532,8 @@ export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
     collar: -0.78,
     lobule: 1.32,
     stiffness: 0.92,
-    radial: [1.22, 0.99, 0.91, 0.935, 0.965, 0.935, 0.795, 0.485, 0.055],
-    axial: [0, 0, 0.135, 0.365, 0.61, 0.815, 0.935, 0.988, 1],
+    radial: [1.48, 1.18, 0.955, 0.895, 0.941, 0.897, 0.753, 0.438, 0.044],
+    axial: [0, 0, 0.073, 0.251, 0.458, 0.667, 0.852, 0.962, 1],
   },
   conical: {
     scale: 1.0,
@@ -507,8 +545,8 @@ export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
     collar: 0.85,
     lobule: 0.82,
     stiffness: 1.12,
-    radial: [1.38, 1.12, 0.94, 0.77, 0.62, 0.475, 0.335, 0.185, 0.032],
-    axial: [0, 0, 0.13, 0.32, 0.525, 0.72, 0.875, 0.968, 1],
+    radial: [1.56, 1.22, 0.966, 0.773, 0.615, 0.455, 0.315, 0.169, 0.022],
+    axial: [0, 0, 0.081, 0.271, 0.468, 0.665, 0.847, 0.963, 1],
   },
   flat: {
     scale: 0.94,
@@ -520,8 +558,8 @@ export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
     collar: 0.12,
     lobule: 0.52,
     stiffness: 0.88,
-    radial: [1.27, 1.035, 0.896, 0.775, 0.644, 0.49, 0.332, 0.186, 0.034],
-    axial: [0, 0, 0.095, 0.284, 0.506, 0.718, 0.88, 0.968, 1],
+    radial: [1.48, 1.178, 0.947, 0.796, 0.636, 0.47, 0.314, 0.17, 0.023],
+    axial: [0, 0, 0.079, 0.256, 0.471, 0.68, 0.856, 0.962, 1],
   },
   inverted: {
     scale: 1,
@@ -533,8 +571,8 @@ export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
     collar: -0.35,
     lobule: 0.78,
     stiffness: 0.84,
-    radial: [1.35, 1.06, 0.928, 0.804, 0.682, 0.554, 0.418, 0.24, 0.044],
-    axial: [0, 0, 0.147, 0.379, 0.616, 0.786, 0.907, 0.977, 1],
+    radial: [1.55, 1.214, 0.969, 0.82, 0.681, 0.54, 0.394, 0.218, 0.027],
+    axial: [0, 0, 0.089, 0.283, 0.501, 0.697, 0.861, 0.963, 1],
   },
   bumpy: {
     scale: 1.12,
@@ -546,8 +584,8 @@ export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
     collar: -0.1,
     lobule: 1.38,
     stiffness: 1.02,
-    radial: [1.33, 1.06, 0.945, 0.905, 0.87, 0.785, 0.625, 0.355, 0.046],
-    axial: [0, 0, 0.145, 0.382, 0.615, 0.806, 0.918, 0.98, 1],
+    radial: [1.53, 1.226, 0.983, 0.88, 0.851, 0.77, 0.602, 0.341, 0.036],
+    axial: [0, 0, 0.074, 0.27, 0.492, 0.68, 0.84, 0.954, 1],
   },
   saucer: {
     scale: 1.48,
@@ -559,7 +597,7 @@ export const PAPILLA: Readonly<Record<NippleShape, PapillaSection>> = {
     collar: 0.1,
     lobule: 0.86,
     stiffness: 0.88,
-    radial: [1.34, 1.065, 0.945, 0.895, 0.85, 0.76, 0.6, 0.34, 0.044],
-    axial: [0, 0, 0.142, 0.375, 0.605, 0.798, 0.915, 0.978, 1],
+    radial: [1.55, 1.238, 0.985, 0.866, 0.811, 0.724, 0.561, 0.316, 0.033],
+    axial: [0, 0, 0.083, 0.269, 0.49, 0.681, 0.84, 0.951, 1],
   },
 };

@@ -1,3 +1,4 @@
+import { breastVolumeFor, sideOf } from "@ephemera/core";
 import { type Anatomy, axillaryFascia, CONTACT_EPSILON, type Mound } from "../body/anatomy.ts";
 import type { ButtMorph } from "../body/glutes.ts";
 import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
@@ -108,33 +109,11 @@ export function regionalMaterial(
     cage: { nodes },
   } = model;
   const n = nodes.length;
-  const b = person.intimate?.breasts;
-  const implanted = b?.shape === "augmented";
   const age = clamp((person.age - 25) / 55, 0, 1);
-  // Placement still follows the saved profile. An implant retains its
-  // support even on an older body or a profile with low natural firmness.
-  const laxity = implanted ? 0 : age;
-  const ptosis = implanted ? 0 : (b?.ptosis ?? 0.34);
-  const firmness = implanted ? 1 : (b?.firmness ?? 0.54);
   const female = 1 - person.male;
   const chestWeight = Math.max(female, mound?.development ?? 0);
   const adiposity = smooth(16, 50, c.fatPercent);
-  const load = smooth(120, 1450, person.breast);
   const tone = clamp(0.55 * c.muscle + 0.45 * (butt.lift + 0.5), 0, 1);
-  const support = 0.72 + 1.85 * firmness ** 2;
-  const gland = implanted
-    ? 12000
-    : Math.max(
-        850,
-        2200 * (1 - 0.38 * age * (1 - 0.7 * firmness)) * (1.42 - 0.9 * ptosis) * support,
-      );
-  const glandFraction = clamp(0.44 - 0.16 * age - 0.18 * adiposity - 0.075 * load, 0.08, 0.5);
-  // The fat and gland can shear relative to one another without losing
-  // volume. Limit the reduction where the tissue is already very soft.
-  const shear = Math.max(690 / gland, 0.17 + 0.24 * firmness);
-  const slack = implanted
-    ? -0.015
-    : 0.032 * age * (1 - 0.65 * firmness) + 0.085 * clamp(ptosis - 0.25, -0.2, 0.75);
   const stiffness = new Float64Array(2 * n);
   const shearScale = new Float64Array(2 * n);
   const density = new Float64Array(2 * n);
@@ -148,16 +127,55 @@ export function regionalMaterial(
   // Pressure grows with mass per unit attachment area. More of the load
   // passes through the deep tissue and the upper skin. Keep the free pole
   // compliant, with a longer response time as its length increases.
-  const supportFor = (stress: number) => ({
-    stress,
-    compliance: 1 / stress ** 2,
-    skin: stress ** 0.86,
-    loss: stress ** (-1 / 6),
-    root: breastRootDepth(stress),
-    fold: (205 * (1 - 1 / stress)) ** 2 * Math.cbrt(stress),
-  });
-  const left = supportFor(mound?.loadScale[0] ?? 1);
-  const right = supportFor(mound?.loadScale[1] ?? 1);
+  const supportFor = (side: 1 | -1) => {
+    const pair = person.intimate?.breasts;
+    const b = pair && sideOf(pair, side);
+    const stress = mound?.loadScale[side > 0 ? 0 : 1] ?? 1;
+    const load = smooth(
+      120,
+      1450,
+      pair ? breastVolumeFor(person.breast, pair, side) : person.breast,
+    );
+    const implanted = b?.shape === "augmented";
+    // Placement still follows the saved profile. An implant retains its
+    // support even on an older body or a profile with low natural firmness.
+    const laxity = implanted ? 0 : age;
+    const ptosis = implanted ? 0 : (b?.ptosis ?? 0.34);
+    const firmness = implanted ? 1 : (b?.firmness ?? 0.54);
+    const support = 0.72 + 1.85 * firmness ** 2;
+    const gland = implanted
+      ? 12000
+      : Math.max(
+          850,
+          2200 * (1 - 0.38 * age * (1 - 0.7 * firmness)) * (1.42 - 0.9 * ptosis) * support,
+        );
+    const glandFraction = clamp(0.44 - 0.16 * age - 0.18 * adiposity - 0.075 * load, 0.08, 0.5);
+    // The fat and gland can shear relative to one another without losing
+    // volume. Limit the reduction where the tissue is already very soft.
+    const shear = Math.max(690 / gland, 0.17 + 0.24 * firmness);
+    const slack = implanted
+      ? -0.015
+      : 0.032 * age * (1 - 0.65 * firmness) + 0.085 * clamp(ptosis - 0.25, -0.2, 0.75);
+    return {
+      implanted,
+      load,
+      laxity,
+      ptosis,
+      firmness,
+      gland,
+      glandFraction,
+      shear,
+      slack,
+      stress,
+      compliance: 1 / stress ** 2,
+      skin: stress ** 0.86,
+      loss: stress ** (-1 / 6),
+      root: breastRootDepth(stress),
+      fold: (205 * (1 - 1 / stress)) ** 2 * Math.cbrt(stress),
+    };
+  };
+  const left = supportFor(1);
+  const right = supportFor(-1);
   for (let i = 0; i < n; i++) {
     const v = nodes[i]!;
     const tx = T[3 * v]!;
@@ -166,6 +184,7 @@ export function regionalMaterial(
     const z = T[3 * v + 2]!;
     const h = mound?.height[v] ?? 0;
     const scale = tx > 0 ? left : right;
+    const { implanted, load, laxity, ptosis, firmness, gland, glandFraction, shear, slack } = scale;
     const glute =
       smooth(-0.035, -0.085, z) *
       smooth(0.71, 0.8, y) *
@@ -173,7 +192,11 @@ export function regionalMaterial(
       smooth(0.18, 0.12, ax);
     const upper = smooth(0.75, 0.9, y);
     const chest = smooth(0.003, 0.023, h);
-    const suspension = smooth(1.195, 1.31, y);
+    // Follow this side's fitted meridian rather than a fixed horizontal
+    // stripe. A low, long lobe recruits its superior fibres lower down.
+    const level = mound?.elevation[v] ?? 0;
+    const suspension = smooth(-0.26, 0.86, level);
+    const inferior = smooth(0.06, -0.75, level);
     const thick = smooth(0.005, 0.045, depth[v]!);
     const lock =
       midlineAttachment(ax, y, z) * mix(1, 1 / (1 + (h / scale.root) ** 4), scale.compliance);
@@ -183,6 +206,9 @@ export function regionalMaterial(
     // Gravitational stress rises with column thickness. Increase the
     // effective support of a deep implant while retaining finite compliance.
     const implantSupport = implanted ? 1 + 0.8 * smooth(0.025, 0.085, h) : 1;
+    // The thin peripheral attachment transmits load to the ribs. Let
+    // the thicker lower envelope shear and recoil over its deeper core.
+    const yieldLower = inferior * (1 - firmness) * smooth(0.006, 0.045, h);
     const breastE = gland * (1 + 0.32 * firmness * suspension) * implantSupport * scale.stress;
     const coverage = h / (h + Math.max(0.004, depth[v]!));
     for (let layer = 0; layer < 2; layer++) {
@@ -199,14 +225,14 @@ export function regionalMaterial(
             : 0.74
           : deep
             ? 1.08 + 0.46 * glandFraction
-            : 0.86 - 0.1 * thick);
+            : 0.86 - 0.1 * thick - 0.09 * yieldLower);
       const at = layer * n + i;
       // A supported implant still moves with its envelope. Allow more
       // shear near the skin than in the core, keeping the attachment and
       // resistance to compression intact. Recruit support under heavy loads.
       const slip = implanted
         ? 1 - (deep ? 0.56 : 0.86) * scale.compliance
-        : shear * (1 - 0.54 * scale.compliance);
+        : shear * (1 - (0.54 + (deep ? 0 : 0.07 * yieldLower)) * scale.compliance);
       shearScale[at] = mix(1, slip, free);
       const bulk = mix(mix(base.bulk[at]!, gluteLayer, glute), breastLayer, chest);
       stiffness[at] = mix(bulk, 18000, lock);
@@ -285,7 +311,7 @@ export function regionalMaterial(
       // The lower surface hangs from higher on the ribs. For a lower
       // resting pole the attachment spans more of the breast footprint.
       // Taper to zero at the rim and limit the rise on deep projections.
-      const reach = h * (0.5 + ptosis ** 2);
+      const reach = h * (0.5 + ptosis ** 2) * (1 + 0.28 * inferior - 0.42 * suspension);
       const rise = reach / Math.hypot(1, reach / 0.06);
       // For an elastic strand k/m scales as (EA/L)/(rho A L). Add
       // the rise to the load-scaled path in units of its estimated

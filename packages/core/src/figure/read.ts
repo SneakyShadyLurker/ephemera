@@ -26,6 +26,8 @@ import {
 } from "./conditions.ts";
 import { hairShape } from "./hair.ts";
 import {
+  chestPhrases,
+  groupNippleModifiers,
   NEGATED_SEAT,
   normalizeModifierParens,
   readIntimate,
@@ -58,6 +60,7 @@ import {
   allOf,
   BODY_PART,
   BUILD_WORDS,
+  BUST_NOUN_SRC,
   type Build,
   bodyTerms,
   bustInWords,
@@ -70,6 +73,7 @@ import {
   GROUP_UNDERTONE,
   GROUP_WORDS,
   HAIR_COLOURS,
+  IMPLANT_KIND,
   PART_WORDS,
   SEAT_NOUN,
   seatTerms,
@@ -946,11 +950,37 @@ function perSide(volumes: Amount[], text: string) {
   return { ml: match.ml / count, words: match.words, qualifier: match.qualifier, count };
 }
 
+const IMPLANT_DOSE = new RegExp(
+  String.raw`^\s+(?:of )?(?:${IMPLANT_KIND}\s+){0,3}implants?\b`,
+  "i",
+);
+const SINGLE_IMPLANT = new RegExp(String.raw`\b(?:${IMPLANT_KIND}\s+){0,3}implant\b`, "i");
+const IMPLANT_SIDE = new RegExp(
+  String.raw`\b(left|right)\s+(?:(?:augmented|${IMPLANT_KIND}|\d+\s*(?:cc|ml))\s+){0,3}(?:breast|boob|implant)\b`,
+  "i",
+);
+interface SideImplant {
+  ml: number | undefined;
+  description: string;
+}
+
+function* chestStatements(text: string) {
+  for (const raw of physicalStatements(text)) {
+    const clause = currentMeasurements(raw);
+    if (/\b(?:implant|augmented|augmentation)\b/i.test(clause) && IMPLANT_SIDE.test(clause))
+      yield* chestPhrases(clause);
+    else yield clause;
+  }
+}
+const SIDE_BEFORE_AMOUNT =
+  /\b(left|right)\s+(?:breast|boob)(?:\s+volume)?\s*[:=]?\s*(?:(?:is|measures|of|about|at)\s+){0,2}$/i;
+
 function clauseVolumes(text: string, augmented: boolean | undefined) {
   // Keep the qualifier with its own amount, in either order. A bare
   // "350 mL" can be followed by "(700 mL total)" or vice versa.
   const volumes: Amount[] = [];
   const implants: Amount[] = [];
+  const sides: { left?: number; right?: number } = {};
   for (const match of text.matchAll(
     /(?<!\w)((?:\d{1,3}(?:[, \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d+)?|[.,]\d+)\s*(ml|cc|cm³|millilit(?:re|er)s?|lit(?:re|er)s?|l)(?!\w)(?:\s*(?:(each|per (?:breast|side))|((?:in )?total|combined|both breasts together))\b)?/gi,
   )) {
@@ -986,7 +1016,7 @@ function clauseVolumes(text: string, augmented: boolean | undefined) {
     // Keep an implant dose separate from the final volume, even in one
     // sentence. "350 cc implants, final volume 650 mL each" states both.
     const before = text.slice(Math.max(0, match.index - 85), match.index);
-    const attached = /^\s+(?:of )?(?:(?:silicone|saline|breast)\s+){0,2}implants?\b/i.test(suffix);
+    const attached = IMPLANT_DOSE.test(suffix);
     if (attached && !augmented) continue;
     const dose =
       augmented &&
@@ -998,11 +1028,16 @@ function clauseVolumes(text: string, augmented: boolean | undefined) {
           !!total &&
           !/\b(?:final|resulting) (?:breast )?volume\b/i.test(before)));
     const qualifier = words.slice(words.indexOf(unit) + unit.length);
+    if (!dose && !each && !total && ml <= FIGURE_RANGE.breast[1]) {
+      const owner = SIDE_BEFORE_AMOUNT.exec(before)?.[1]?.toLowerCase();
+      if (owner === "left" || owner === "right") sides[owner] = ml;
+    }
     (dose ? implants : volumes).push({ ml, words, qualifier, each: !!each, total: !!total });
   }
   return {
     volume: perSide(volumes, implants.length ? "" : text),
     implant: perSide(implants, volumes.length ? "" : text),
+    sides,
   };
 }
 
@@ -1011,28 +1046,64 @@ function clauseVolumes(text: string, augmented: boolean | undefined) {
 export function breastVolumes(text: string, scope: "field" | "prose" = "prose") {
   let volumeMatch: ReturnType<typeof perSide>;
   let implantMatch: ReturnType<typeof perSide>;
+  let left: number | undefined;
+  let right: number | undefined;
   let augmented: boolean | undefined;
-  for (const raw of physicalStatements(text)) {
-    const clause = currentMeasurements(raw);
+  const implants: Partial<Record<"left" | "right", SideImplant | null>> = {};
+  for (const clause of chestStatements(text)) {
     const status = implantStatus(clause);
-    if (status !== undefined) augmented = status;
-    if (status === false) implantMatch = undefined;
+    const side =
+      status !== undefined &&
+      !/\b(?:implants|bilateral(?:ly)?|both|each|per (?:breast|side))\b/i.test(clause)
+        ? IMPLANT_SIDE.exec(clause)?.[1]?.toLowerCase()
+        : undefined;
+    if (status !== undefined && !side) augmented = status;
+    if (status === false) {
+      if (side === "left" || side === "right") {
+        // A named removal leaves the other side of a previous pair intact.
+        if (augmented && implants.left === undefined && implants.right === undefined)
+          implants[side === "left" ? "right" : "left"] = {
+            ml: implantMatch?.ml,
+            description: "implant",
+          };
+        implants[side] = null;
+      } else {
+        delete implants.left;
+        delete implants.right;
+        implantMatch = undefined;
+      }
+    }
     const size =
-      /\b(?:breasts?|bust)\b/i.test(clause) ||
-      (augmented && /\b(?:final|resulting) volume\b/i.test(clause));
+      /\b(?:breasts?|bust|boobs?)\b/i.test(clause) ||
+      ((augmented || implants.left || implants.right) &&
+        /\b(?:final|resulting) volume\b/i.test(clause));
     if (scope === "prose" && !status && !size) continue;
     if (scope === "prose" && /\b(?:bottle|drink|output|water|cup of|holds?)\b/i.test(clause))
       continue;
     const amounts = clauseVolumes(clause, status);
+    left ??= amounts.sides.left;
+    right ??= amounts.sides.right;
     volumeMatch ??= amounts.volume;
-    if (amounts.implant) implantMatch = amounts.implant;
+    if (status && (side === "left" || side === "right")) {
+      implants[side] = {
+        ml: amounts.implant?.ml,
+        description: SINGLE_IMPLANT.exec(clause)?.[0].replace(/^breast /i, "") ?? "augmented",
+      };
+    } else if (amounts.implant) implantMatch = amounts.implant;
   }
+  const pair = left !== undefined && right !== undefined ? { left, right } : undefined;
+  const sideImplants =
+    implants.left !== undefined || implants.right !== undefined ? implants : undefined;
   return {
-    volume: volumeMatch?.ml,
-    volumeMatch,
-    implantMl: implantMatch?.ml,
-    implantMatch,
-    augmented,
+    volume: pair ? (pair.left + pair.right) / 2 : volumeMatch?.ml,
+    // Neither individual measurement is an editable phrase for the mean.
+    volumeMatch: pair ? undefined : volumeMatch,
+    pair,
+    // A flat summary of a named implant is not a second procedure.
+    implantMl: sideImplants ? undefined : implantMatch?.ml,
+    implantMatch: sideImplants ? undefined : implantMatch,
+    sideImplants,
+    augmented: sideImplants ? undefined : augmented,
   };
 }
 
@@ -1106,7 +1177,10 @@ export function readAppearance(sheet: FigureSubject["anchor"], appearance: strin
     const next = anchor.breasts.replace(previous.words, size.eu);
     if (next.length <= castFieldLimit("breasts")) anchor.breasts = next;
   }
-  if (anchor.gender !== "male" && (stated.augmented || stated.volume !== undefined)) {
+  if (
+    anchor.gender !== "male" &&
+    (stated.augmented || stated.sideImplants || stated.volume !== undefined)
+  ) {
     const prior = breastVolumes(anchor.breasts, "field");
     // A previous summary can have lost the word "implant". Restore the
     // qualifier rather than preserving the dose as a second, false total.
@@ -1126,7 +1200,23 @@ export function readAppearance(sheet: FigureSubject["anchor"], appearance: strin
       if (next.length <= castFieldLimit("breasts")) anchor.breasts = next;
     };
     correct(prior.implantMatch, dose);
-    if (!mislabeled) correct(prior.volumeMatch, stated.volume);
+    if (!mislabeled && !stated.pair) correct(prior.volumeMatch, stated.volume);
+    for (const side of ["left", "right"] as const) {
+      const implant = stated.sideImplants?.[side];
+      if (!implant || prior.sideImplants?.[side]) continue;
+      const amount = implant.ml === undefined ? "" : `${implant.ml} mL `;
+      const detail = `${side} breast ${amount}${implant.description}`;
+      // Older cast readings could expand a single implant to a pair.
+      // Correct that generated label in place, preserving the rest.
+      const former =
+        prior.implantMl === undefined
+          ? "breast augmentation"
+          : `${prior.implantMl} mL implants per side`;
+      const revised = anchor.breasts.replace(former, detail);
+      if (revised !== anchor.breasts && revised.length <= castFieldLimit("breasts"))
+        anchor.breasts = revised;
+      else add("breasts", detail);
+    }
     if (dose !== undefined && prior.implantMl === undefined) {
       const detail = `${dose} mL implants per side`;
       if (mislabeled) {
@@ -1135,7 +1225,9 @@ export function readAppearance(sheet: FigureSubject["anchor"], appearance: strin
       } else add("breasts", detail);
     } else if (stated.augmented && prior.augmented === undefined)
       add("breasts", "breast augmentation");
-    if (stated.volume !== undefined && (prior.volume === undefined || mislabeled))
+    if (stated.pair && !prior.pair)
+      add("breasts", `left breast ${stated.pair.left} mL, right breast ${stated.pair.right} mL`);
+    else if (stated.volume !== undefined && (prior.volume === undefined || mislabeled))
       add("breasts", `${stated.augmented ? "final volume " : ""}${stated.volume} mL per side`);
   }
   return { anchor: withAppearanceCues(anchor, cues), cues, stated };
@@ -1213,24 +1305,28 @@ function readMeasurements(
 ) {
   const { bustGirth, underbust } = tapes;
   const band = underbust === undefined ? estimatedBand(bmi) : Math.round(underbust / 5) * 5;
-  const text = withoutNippleClauses(
-    anchor.breasts.replace(
-      NIPPLE_MODIFIERS,
-      (_, prefix: string, adjectives: string) => prefix + adjectives.replaceAll(",", " "),
-    ),
-  )
+  const text = withoutNippleClauses(groupNippleModifiers(anchor.breasts))
     .replace(LOCAL_BREAST_POLE_PHRASE, " ")
     .replace(NEGATED_BUILD_DESC, " ");
   // The cast reader converts sizes to EU cups and can round measurements.
   // Use the original card first for each field. Legacy breastMl could be
   // guessed, so it only applies when no literal volume or cup is available.
   const local = breastVolumes(anchor.breasts, "field");
-  const augmented = card.augmented ?? local.augmented;
-  const implantMl = card.implantMl ?? local.implantMl;
+  const implants =
+    card.augmented === undefined ? (card.sideImplants ?? local.sideImplants) : undefined;
+  const active = implants?.left || implants?.right;
+  const augmented = implants ? (active ? undefined : false) : (card.augmented ?? local.augmented);
+  const implantMl = implants ? undefined : (card.implantMl ?? local.implantMl);
   // Older summaries and extractions can mistake the implant for the
   // completed size. Preserve a genuinely independent final measurement.
-  const finalVolume = (ml?: number) => (ml === implantMl ? undefined : ml);
-  const volume = card.volume ?? finalVolume(extracted?.statedBreastMl) ?? finalVolume(local.volume);
+  const finalVolume = (ml?: number) =>
+    ml === implantMl || ml === implants?.left?.ml || ml === implants?.right?.ml ? undefined : ml;
+  const pair = card.volume === undefined ? local.pair : card.pair;
+  const volume =
+    card.volume ??
+    (pair && local.volume) ??
+    finalVolume(extracted?.statedBreastMl) ??
+    finalVolume(local.volume);
   const cup =
     readBust(appearance, band, "prose") ??
     (extracted?.cupSize ? readBust(extracted.cupSize, band) : undefined) ??
@@ -1240,7 +1336,7 @@ function readMeasurements(
   // An implant does not erase the described result. When a tape or
   // implant dose is given, keep it ahead of qualitative size estimates.
   const inferred =
-    augmented && (bustGirth !== null || implantMl !== undefined)
+    active || (augmented && (bustGirth !== null || implantMl !== undefined))
       ? undefined
       : ((flat && !augmented ? 0 : extracted?.breastMl) ?? bustInWords(text));
   const raw =
@@ -1251,19 +1347,30 @@ function readMeasurements(
       (augmented && bustGirth === null ? (implantMl ?? DEFAULT_IMPLANT_ML) : 0);
   // The smallest cup bounds estimates only. A literal volume can sit
   // anywhere between flat and that cup, just as it can in the editor.
-  const breast =
+  const baseMl =
     volume !== undefined || raw === 0
       ? clamp(raw, [0, FIGURE_RANGE.breast[1]])
       : clamp(raw, FIGURE_RANGE.breast);
+  // A final volume, cup or tape already describes the result. Otherwise
+  // add each implant to its named side and keep the bilateral mean editable.
+  const addedMl = (implant?: SideImplant | null) =>
+    implant ? Math.min(implant.ml ?? DEFAULT_IMPLANT_ML, FIGURE_RANGE.breast[1] - baseMl) : 0;
+  const added =
+    active && volume === undefined && !cup && bustGirth === null
+      ? { baseMl, left: addedMl(implants.left), right: addedMl(implants.right) }
+      : undefined;
+  const breast = added ? baseMl + (added.left + added.right) / 2 : baseMl;
   const stated =
-    volume !== undefined ? volume === breast : cup !== undefined || (flat && !augmented);
+    volume !== undefined ? volume === breast : cup !== undefined || (flat && !augmented && !active);
   const label =
     breast === 0
       ? "Flat"
-      : volume !== undefined || (cup === undefined && extracted?.breastMl !== undefined)
-        ? `${breast} mL per side`
-        : (cup?.words ?? cupOf(breast, band));
-  return { breast, label, stated, augmented };
+      : pair
+        ? `Left ${pair.left} mL · right ${pair.right} mL`
+        : volume !== undefined || (!added && cup === undefined && extracted?.breastMl !== undefined)
+          ? `${breast} mL per side`
+          : (cup?.words ?? cupOf(breast, band));
+  return { breast, label, stated, augmented, pair, added, sideImplants: implants };
 }
 
 /** Negated build/appearance descriptor phrase ("not overly muscular", "never fat", "neither plump nor thin"). */
@@ -1894,15 +2001,11 @@ function readPubic(raw: string): { pubic: FigurePubic; stated: boolean } {
 
 const LOCAL_NIPPLE_NOUN =
   /\b(?:nipples?|nips?|areolas?|areolae|(?:montgomery(?:['’]s)?|areolar)\s*(?:glands?|tubercles?|bumps?))\b/i;
-const BODY_OR_BUST_NOUN = /\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b/i;
-// Group adjectives after an explicit introduction such as "with tiny,
-// pale pink nipples". In a plain list each comma can start a new feature.
-const NIPPLE_MODIFIERS = new RegExp(
-  String.raw`(\b(?:with|bearing|featuring|having|showing)\s+)((?:(?!${BODY_OR_BUST_NOUN.source}|(?:with|on|bearing|featuring)\b)[a-z-]+(?:,\s*|\s+)){1,8})(?=${LOCAL_NIPPLE_NOUN.source})`,
+const BODY_OR_BUST_NOUN = new RegExp(`\\b(?:skin(?:ned)?|complexion|${BUST_NOUN_SRC})\\b`, "i");
+const LOCAL_NIPPLE_PHRASE = new RegExp(
+  String.raw`\b(?:(?:bearing|having|showing|featuring|(?:topped|capped|tipped)\s+with)\s+(?:(?!${BODY_OR_BUST_NOUN.source})[a-z0-9-]+\s+)*|(?:(?!${BODY_OR_BUST_NOUN.source})[a-z0-9-]+\s+){0,8})${LOCAL_NIPPLE_NOUN.source}`,
   "gi",
 );
-const LOCAL_NIPPLE_PHRASE =
-  /\b(?:(?:bearing|having|showing|featuring|(?:topped|capped|tipped)\s+with)\s+(?:(?!\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b)[a-z0-9-]+\s+)*|(?:(?!\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?)\b)[a-z0-9-]+\s+){0,8})(?:nipples?|nips?|areolas?|areolae|(?:montgomery(?:['’]s)?|areolar)\s*(?:glands?|tubercles?|bumps?))\b/gi;
 // Standalone colour/shade or nipple-exclusive modifier clauses that belong to an immediately
 // following comma-connected nipple/areola clause ("Pale, very pink nipples", "Bright pink, erect nipples"),
 // excluding bust-size adjectives ("huge, dark nipples"), full predicates ("Her skin is dark, pink nipples"),
@@ -2253,29 +2356,27 @@ export function readFigure(
 
   const activity =
     edits?.activity ?? direct.activity ?? extracted?.activity ?? build.activity ?? 1.4;
-  const extraNippleCues = cues
+  const extraChestCues = cues
     .filter(
-      ({ field, noun, phrase }) =>
-        field === "breasts" &&
-        isNippleAppearanceNoun(noun) &&
-        !anchor.breasts.toLowerCase().includes(phrase),
+      ({ field, phrase }) => field === "breasts" && !anchor.breasts.toLowerCase().includes(phrase),
     )
     .map(({ phrase }) => phrase)
     .join(", ");
-  const breastsBase = extraNippleCues
+  const breastsBase = extraChestCues
     ? anchor.breasts
-      ? `${anchor.breasts}, ${extraNippleCues}`
-      : extraNippleCues
+      ? `${anchor.breasts}, ${extraChestCues}`
+      : extraChestCues
     : anchor.breasts;
-  const extractedNippleShape =
-    extracted?.intimate?.nipples?.shape ??
-    ((extracted?.intimate?.nipples?.inversion ?? 0) > 0.05 ? "inverted" : undefined);
-  const excludeInvertedNipple =
-    edits?.intimate?.nippleShape === undefined &&
-    extracted?.intimate?.nipples?.shape === undefined &&
-    extracted?.intimate?.nipples?.inversion !== undefined &&
-    extracted.intimate.nipples.inversion <= 0.05;
   const intimate = readIntimate({
+    statedBreasts: cues
+      .filter(({ field, noun }) => field === "breasts" && !isNippleAppearanceNoun(noun))
+      .map(({ phrase }) => phrase)
+      .join(", "),
+    suggestedBreasts: extracted?.intimate?.breasts,
+    suggestedNipples: extracted?.intimate?.nipples,
+    measuredBreasts: measures.pair,
+    sideImplants: measures.sideImplants,
+    addedImplants: hasBust ? measures.added : undefined,
     breastsText:
       measures.augmented === false
         ? breastsBase.replace(/\b(?:silicone|augmented|implants?|boob job)\b/gi, "")
@@ -2300,8 +2401,7 @@ export function readFigure(
     age,
     activity,
     seed,
-    nippleShapeOverride: edits?.intimate?.nippleShape ?? extractedNippleShape,
-    excludeInvertedNipple,
+    nippleShapeOverride: edits?.intimate?.nippleShape,
   });
 
   return {

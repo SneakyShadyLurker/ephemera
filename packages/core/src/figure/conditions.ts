@@ -1,6 +1,6 @@
 import type { CastGender } from "../cast/register.ts";
 import { noncurrent } from "./appearance.ts";
-import { digits } from "./words.ts";
+import { digits, IMPLANT_KIND } from "./words.ts";
 
 const uncertain =
   /\b(?:if|whether|maybe|might|may|could|would|will|wants?|wanted|plans?|planning|planned|hopes?|hoped|wishes?|worr(?:ied|ies)|consider(?:s|ed|ing)?|discuss(?:ed|es|ing)?|think(?:s|ing)?|thought (?:of|about)|suspects?|possibly|possible|imagines?|dreams?|pretends?|scheduled|getting (?:a |an |her )?(?:breast (?:implants?|augmentation)|implants?|boob job)|booking|booked|appointments?|consult(?:ed|ing|ation)?|research(?:ed|ing)?|advice|debating|proposal|class|counselling|trying|simulated|rumou?red|appears? to be|hoping|believes?|afraid|denies|denied|awaits?|waiting for|saving (?:up )?for|preparing (?:for|to)|going to|due to (?:get|have|undergo|receive)|to (?:get|have|undergo|receive|remove)|decid(?:ed|es|ing) (?:on|to)|asks?|seems?|threaten(?:s|ed)?|wonders?|before (?:she |he |they )?(?:became |got )?pregnant|pregnancy (?:test|scare)|tomorrow|next (?:week|year|month)|postponed|cancel(?:ed|led)|consideration|risk of|looking like|looks? (?:like|as if)|test(?:ed)? (?:for|whether))\b/i;
@@ -187,9 +187,13 @@ export function readPregnancy(text: string, gender: CastGender) {
 }
 
 const removed =
-  /\b(?:(?:had |got )?(?:her |the )?(?:breast )?implants?(?:,? but they)? (?:were |have been )?(?:removed|taken out)|(?:removed|lost) (?:her |the )?(?:breast )?implants?|no longer (?:has|have) (?:her |the )?(?:breast )?implants?|explant(?:ed|ation)?)\b/i;
-const augmented =
-  /\b(?:breast augmentation|augmentation mammoplasty|surgical breast (?:enhancement|enlargement)|augmented (?:her |their )?(?:breasts?|bust|chest)|breast implants?|boob job|(?:silicone|saline) implants?|\d+\s*(?:cc|ml|cm³)(?: each| per side)? (?:breast )?implants?|implants? (?:of |are )?\d+\s*(?:cc|ml|cm³))\b/i;
+  /\b(?:implants?(?:,? but they)? (?:(?:was|were|has been|have been) )?(?:removed|taken out)|(?:(?:removed|lost)|no longer (?:has|have)) (?:her |the )?(?:(?:left|right) )?(?:breast )?implants?|explant(?:ed|ation)?)\b/i;
+const augmented = new RegExp(
+  String.raw`\b(?:breast augmentation|augmentation mammoplasty|surgical breast (?:enhancement|enlargement)|augmented (?:her |their )?(?:breasts?|bust|chest)|boob job|(?:${IMPLANT_KIND}\s+){1,3}implants?|\d+\s*(?:cc|ml|cm³)(?: each| per side)? (?:${IMPLANT_KIND}\s+){0,3}implants?|implants? (?:of |are )?\d+\s*(?:cc|ml|cm³))\b`,
+  "i",
+);
+const placedImplant =
+  /\b(?:(?:left|right) (?:breast|boob) (?:(?:has|contains|with) (?:an? )?implant|(?:is )?augmented)|implant (?:in|on) (?:her |the )?(?:left|right) breast)\b/i;
 
 /** The state is unknown without a confirmed procedure. Use the same
  * interpretation for the original card, a cast field and a memory. */
@@ -204,7 +208,7 @@ export function implantStatus(clause: string): boolean | undefined {
       /\b(?:not|never|(?:has|did|have|had)n['’]t)\b/i.test(removal[0])
       ? undefined
       : false;
-  const change = augmented.exec(clause);
+  const change = augmented.exec(clause) ?? placedImplant.exec(clause);
   if (
     change &&
     !noncurrent(clause, change.index) &&

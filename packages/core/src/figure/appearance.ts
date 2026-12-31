@@ -1,10 +1,13 @@
 import { castFieldLimit } from "../cast/limits.ts";
 import type { CastAnchor, CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
-import { vulvaContinuation } from "./intimate.ts";
+import { groupBreastModifiers, isBreastShape, vulvaContinuation } from "./intimate.ts";
 import {
+  attachedNipple,
   BUILD_WORDS,
+  BUST_NOUN_SRC,
   bodyTerms,
+  breastDegrees,
   bustInWords,
   CURL_WORDS,
   EYE_WORDS,
@@ -93,8 +96,10 @@ const NOUNS = {
   build:
     /\b(?:build|frame|physique|figure|silhouette|body(?![- ](?:fat|hair|art|paint|language|weight|temperature|mass|piercings?)\b)|woman|man|person|shoulders|waist|hips|thighs|legs|torso|arms|belly|tummy|stomach|abdomen|midriff|abs)\b/i,
   ass: SEAT_NOUN,
-  breasts:
-    /\b(?:(?:breast|silicone|saline) implants?|breasts?|bust|chest|(?:montgomery(?:['’]s)?|areolar)\s+(?:glands?|tubercles?|bumps?)|nipples?|nips?|areolas?|areolae)\b/i,
+  breasts: new RegExp(
+    `\\b(?:(?:(?:breast|silicone|saline) )?implants?|${BUST_NOUN_SRC}|(?:montgomery(?:['’]s)?|areolar)\\s+(?:glands?|tubercles?|bumps?)|nipples?|nips?|areolas?|areolae)\\b`,
+    "i",
+  ),
   face: /\b(?:face|features|nose|lips?|mouth|chin|jaw(?:line)?|cheek(?:bones?|s)?|forehead|(?:eye)?brows?|eyelids?|lashes|temples?|ears?|earlobes?|nostrils?|philtrum|hairline|dimples?|skull|teeth)\b/i,
   eyes: /\beyes?\b/i,
   skin: /\b(?:skin|complexion)\b/i,
@@ -188,7 +193,8 @@ function describes(field: Field, noun: string, word: string): boolean {
       if (NIPPLE_APPEARANCE_NOUN.test(noun)) return NIPPLE_CUE_MOD.test(word);
       return (
         bustInWords(word) !== undefined ||
-        /^(?:round|shallow|teardrop|conical|bell-shaped|pear-shaped|perky|pendulous|sagging|asymmetric|uneven|wide-set|close-set|natural|augmented|firm|soft)$/.test(
+        isBreastShape(word) ||
+        /^(?:natural(?:ly|-looking)?|anatomic(?:al)?|(?:high|low)-profile|mild(?:ly)?|gently|firm|soft|fake|cute|full|upper|lower|slope|spaced|widely|closely|set|apart|far|close|wide|east|west|tear|drop|torpedo|shaped|like|low|high|upward|outward|pointing|facing|heavy|based|broad|narrow)$/.test(
           word,
         )
       );
@@ -256,6 +262,9 @@ function compound(field: Field, noun: string, word: string) {
   return (
     (field === "face" && faceModifier(noun, word)) ||
     (field === "ass" && SEAT_WORD.test(word)) ||
+    (field === "breasts" &&
+      (isBreastShape(word) ||
+        /^(?:high-profile|natural-looking|itty-bitty|teeny-tiny)$/.test(word))) ||
     /^(?:(?:bell|pear|apple|oval|spoon|triangle|rectangle|diamond|heart|almond|v|cone|bullet)-shaped|inverted-triangle|(?:top|bottom)-hourglass|(?:close|deep|wide|narrow)-set|nipped-in|high-bridged|heavy-lidded|sun-kissed|dime-sized|silver-dollar|dinner-plate|low-profile|wide-based|soft-edged|barely-raised|pebble-hard|pencil-eraser|grade-i{1,3})$/.test(
       word,
     ) ||
@@ -458,6 +467,8 @@ export function appearanceCues(source: string): AppearanceCue[] {
       "$1-shaped",
     )
     .replace(/\b(wide|close|deep|narrow) set\b/g, "$1-set")
+    .replace(/\bhigh profile\b/g, "high-profile")
+    .replace(/\bitty bitty\b/g, "itty-bitty")
     .replace(/\bdime sized\b/g, "dime-sized")
     .replace(/\bsilver dollar\b/g, "silver-dollar")
     .replace(/\bdinner plate\b/g, "dinner-plate")
@@ -496,9 +507,9 @@ export function appearanceCues(source: string): AppearanceCue[] {
     cues.push({ field: "skin", noun: "freckles", phrase: faint ? "faint freckles" : "freckles" });
     break;
   }
-  // Preserve explicit unilateral nipple/areola asymmetry comparisons ("her right nipple is larger").
+  // Keep the side and direction of comparisons together.
   const sideAsymRe =
-    /\b(left|right)\s+(nipple|areola)\s+(?:(?:is|looks?|seems?|sits?|appears?)\s+)?(?:(?:slightly|noticeably|a\s+bit|a\s+little|somewhat|visibly|much)\s+)?(larger|bigger|fuller|higher)\b|\b(larger|bigger|fuller|higher)\s+(left|right)\s+(nipple|areola)\b/g;
+    /\b(left|right)\s+(breast|boob|nipple|areola)\s+(?:(?:is|looks?|seems?|sits?|appears?)\s+)?(?:(?:slightly|noticeably|a\s+bit|a\s+little|somewhat|visibly|much)\s+)?(larger|bigger|fuller|higher|smaller)\b|\b(larger|bigger|fuller|higher|smaller)\s+(left|right)\s+(breast|boob|nipple|areola)\b/g;
   for (const m of text.matchAll(sideAsymRe)) {
     const before = text.slice(Math.max(0, m.index - 85), m.index);
     const afterMatch = text.slice(m.index + m[0].length, m.index + m[0].length + 40);
@@ -521,6 +532,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
   // A modifier already read after one noun can't also precede the next
   // one in a list such as "hips narrow, waist wide".
   let consumedThrough = 0;
+  let previousChest: { end: number; side: string } | undefined;
   for (const match of text.matchAll(FEATURES)) {
     const noun = match[0];
     const field = fieldOf(noun);
@@ -567,10 +579,24 @@ export function appearanceCues(source: string): AppearanceCue[] {
       following.match(/^(?::\s*|[ \t]+)(?:(?:is|are|looks?|sits?|runs?)\s+)?([a-z, \t-]+)/)?.[1] ??
       "";
     const words: string[] = [];
+    let side = "";
     // Preserve shared modifiers ("small and round") but stop before a
     // different owner ("hips narrow and full thighs").
     const right: string[] = [];
-    const rest = field === "hair" ? hairModifiers(tail) : tail.replace(/^an? /, "");
+    let rest =
+      field === "hair"
+        ? hairModifiers(tail)
+        : (field === "breasts" ? breastDegrees(tail) : tail).replace(/^an? /, "");
+    // Keep multiword contours together before the adjective scan stops
+    // at a linker, as in "full breasts that hang low".
+    if (field === "breasts" && NIPPLE_APPEARANCE_NOUN.test(noun)) {
+      rest = groupBreastModifiers(rest);
+    } else if (field === "breasts") {
+      rest = rest
+        .replace(/^(?:(?:that|which) )?hangs? (?:low|down)\b/, "hanging")
+        .replace(/\bwith deep cleavage\b/, "close-set")
+        .replace(/\bwith (?:a )?slightly (?:sag|droop|ptosis)\b/, "slightly drooping");
+    }
     const pieces =
       field === "face" ? faceList(rest).split(/,|\b(?:and|but)\b/) : rest.split(/,|\band\b/);
     for (const piece of field === "ass" ? pieces : pieces.slice(0, 3)) {
@@ -590,11 +616,15 @@ export function appearanceCues(source: string): AppearanceCue[] {
       if (next) break;
     }
     for (const [prefix, tokens] of [
-      [true, left.trim().split(/\s+/).reverse()],
+      [true, (field === "breasts" ? breastDegrees(left) : left).trim().split(/\s+/).reverse()],
       [false, right],
     ] as const) {
       const found: string[] = [];
       for (const word of tokens) {
+        if (prefix && field === "breasts" && /^(?:left|right)$/.test(word)) {
+          side = word;
+          continue;
+        }
         if (prefix && WHOLE.test(noun) && /^(?:young|adult|mature|older)$/.test(word)) continue;
         // These describe the eyes or the surface of the jaw. They don't
         // interrupt a measurement as a separate piercing or beard would.
@@ -657,9 +687,22 @@ export function appearanceCues(source: string): AppearanceCue[] {
       }
       words.push(...(prefix ? found.reverse() : found));
     }
+    // Keep an attached singular feature with its owner, as in "left
+    // breast with a puffy nipple". A new body part or sentence ends it.
+    if (
+      !side &&
+      previousChest?.side &&
+      match.index - previousChest.end <= 85 &&
+      attachedNipple(text.slice(previousChest.end, match.index), noun)
+    )
+      side = previousChest.side;
+    // An implant can intervene between a breast and its own nipple.
+    // Keep the original sentence boundary and distance for the next noun.
+    if (side || !/\bimplant$/.test(noun))
+      previousChest = field === "breasts" ? { end, side } : undefined;
     if (!words.length) continue;
     const label = WHOLE.test(noun) ? "build" : noun.replace(/\bmontgomery['’]s\b/i, "montgomery");
-    let phrase = `${words.join(" ")} ${label}`;
+    let phrase = [...(side ? [side] : []), ...words, label].join(" ");
     if (field === "hair") {
       phrase = phrase
         .replace(/\b(?:loose )?waves\b/g, "wavy")
@@ -828,7 +871,12 @@ export function nippleNegativeCues(source: string): string {
       )
         continue;
       const withParts = pred.split(/\bwith\b/i).map((p) => p.trim());
-      if (withParts.length > 1 && withParts.some((p) => NIPPLE_NEG_SCOPE_NOUN.test(p))) {
+      // Keep a named breast with its own negated feature through "with".
+      if (
+        withParts.length > 1 &&
+        !/\b(?:left|right)\s+(?:breast|boob|nipple|areola)\b/i.test(pred) &&
+        withParts.some((p) => NIPPLE_NEG_SCOPE_NOUN.test(p))
+      ) {
         for (const part of withParts) {
           if (part && NIPPLE_NEG_SCOPE_NOUN.test(part) && NEG_APPEARANCE_CUE.test(part)) {
             out.push(part);

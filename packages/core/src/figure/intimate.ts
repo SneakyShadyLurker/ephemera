@@ -1,14 +1,20 @@
 import type {
+  BreastProfile,
   BreastShape,
   ButtShape,
   FigureGroup,
   FigureIntimate,
   ForeskinKind,
   LabiaMinoraKind,
+  NippleProfile,
   NippleShape,
   VulvaShape,
 } from "./spec.ts";
+import { breastVolumeFor } from "./spec.ts";
 import {
+  attachedNipple,
+  BUST_NOUN_SRC,
+  breastDegrees,
   firstOf,
   hasSeatSize,
   SEAT_GLUTE_WORDS,
@@ -155,8 +161,10 @@ const NEG_GLAND_SRC =
   `|\\b${GLAND_NOUN_SRC}\\s+(?:are|is|look(?:s)?|seem(?:s)?|stay(?:s)?|remain(?:s)?)\\s+(?:not|never|hardly|barely|scarcely)(?:\\s*(?:,|or|nor|and)?\\s*${GLAND_MOD}){1,5}\\b`;
 const NEG_GLAND_RE = new RegExp(NEG_GLAND_SRC, "gi");
 const HAS_NEG_GLAND_RE = new RegExp(NEG_GLAND_SRC, "i");
-const OTHER_BODY_NOUN =
-  /\b(?:skin|complexion|freckles?|scars?|moles?|spots?|blemishes?|acne|breasts?|bust|chest|boobs?|tits?|cleavage|mounds?|globes?|orbs?|twins?|melons?)\b/i;
+const OTHER_BODY_NOUN = new RegExp(
+  `\\b(?:skin|complexion|freckles?|scars?|moles?|spots?|blemishes?|acne|${BUST_NOUN_SRC}|cleavage|mounds?|globes?|orbs?|twins?|melons?)\\b`,
+  "i",
+);
 
 const PRIMARY_MALE_NOUN =
   /\b(?:penis|cock|dick|phallus|shaft|scrotum|testes|testicles|balls|glans)\b/i;
@@ -389,9 +397,9 @@ export function breastShapeAsymmetry(shape: BreastShape, seed: number): number {
   return clamp(sign * mag, -0.24, 0.24);
 }
 
-const BREAST_BODY_NOUN = /\b(?:breasts?|bust|chest|boobs?|tits?)\b/i;
+const BREAST_BODY_NOUN = new RegExp(`\\b${BUST_NOUN_SRC}\\b`, "i");
 const BREAST_LOCAL_NIPPLE = new RegExp(
-  `\\b(?:(?:bearing|having|showing|featuring)\\s+)?(?:(?!\\b(?:breasts?|bust|chest|boobs?|tits?)\\b)(?:and\\s+)?[a-z-]+\\s+){0,6}(?:nipples?|nips?|areolas?|areolae|buds?|tips?|${GLAND_NOUN_SRC})\\b`,
+  `\\b(?:(?:bearing|having|showing|featuring)\\s+)?(?:(?!\\b${BUST_NOUN_SRC}\\b)(?:and\\s+)?[a-z-]+\\s+){0,6}(?:nipples?|nips?|areolas?|areolae|buds?|tips?|${GLAND_NOUN_SRC})\\b`,
   "gi",
 );
 // Only group comma-separated gland modifiers after an explicit introduction ("with firm, visible areolar glands")
@@ -408,43 +416,75 @@ const BARE_GLAND_NP = new RegExp(`^(?:${PRENOMINAL_MOD_WORD}\\s+){0,4}${GLAND_NO
 const GLAND_NP_REJECT =
   /^(?:no|not|never|without|her|his|their|she|he|they|its|the|an?|some|many|few|several)\b|\b(?:is|are|was|were|be|been|have|has|had|looks?|seems?|appears?|sits?|stays?|remains?)\b/i;
 
-const BREAST_SHAPE_PATTERNS: readonly (readonly [BreastShape, RegExp])[] = [
+// Specific silhouettes outrank general fullness. Match the same terms
+// in the dedicated field, scoped appearance prose and negated lists.
+const BREAST_TERMS: readonly (readonly [BreastShape, string])[] = [
   [
     "augmented",
-    /\b(?:silicone|augmented|implants?|enhanced|bolt[- ]?ons?|fake\s*(?:breasts?|boobs?|tits?)|boob[- ]?job|surgically[- ]?enhanced)\b/i,
+    `silicone|augmented|implants?|enhanced|bolt[- ]?ons?|fake\\s*${BUST_NOUN_SRC}|boob[- ]?job|surgically[- ]?enhanced`,
   ],
-  ["eastWest", /\b(?:east[- ]?west|outward[- ]?(?:pointing|facing|angled)|splayed)\b/i],
-  ["sideSet", /\b(?:side[- ]?set|wide[- ]?set|widely[- ]?spaced|far[- ]?apart)\b/i],
+  [
+    "eastWest",
+    "east[- ]?(?:and[- ]?)?west|outward[- ]?(?:pointing|facing|angled)|splayed|divergent",
+  ],
+  ["sideSet", "side[- ]?set|wide[- ]?set|widely[- ]?spaced|far[- ]?apart|wide[- ]?spaced"],
   [
     "closeSet",
-    /\b(?:close[- ]?set|closely[- ]?spaced|narrow[- ]?gap|touching|deep[- ]?cleavage)\b/i,
+    "close[- ]?set|closely[- ]?spaced|close[- ]?together|narrow[- ]?gap|touching|deep[- ]?cleavage",
   ],
-  ["conical", /\b(?:conical|cone[- ]?shaped|pointed|torpedo|tapered|bullet|tubular)\b/i],
-  ["bell", /\b(?:bell[- ]?shaped|bell|pear[- ]?shaped|bottom[- ]?heavy)\b/i],
+  [
+    "conical",
+    "conical|cone[- ]?(?:shaped|like)|point(?:ed|y)|(?:torpedo(?:es)?|bullets?|rockets?)(?:[- ]?(?:shaped|like))?|tapered|tubular|tuberous",
+  ],
+  ["bell", "bell(?:[- ]?(?:shaped|like))?|pear[- ]?(?:shaped|like)|bottom[- ]?heavy"],
   [
     "relaxed",
-    /\b(?:relaxed|pendulous|low[- ]?hanging|sagg(?:y|ing)|droop(?:y|ing)|heavy[- ]?hanging)\b/i,
+    "relaxed|pendulous|ptotic|ptosis|(?:low[- ]?|heavy[- ]?|free[- ]?)?hanging|hangs?[- ]?(?:low|down)|sag(?:gy|ging|s)?|droop(?:s|y|ing)?|downturned",
   ],
-  ["athletic", /\b(?:athletic|muscular|broad[- ]?based|shallow|compact[- ]?firm)\b/i],
-  ["slender", /\b(?:slender|narrow[- ]?based|elongated|long[- ]?narrow)\b/i],
-  ["teardrop", /\b(?:tear[- ]?drop|natural[- ]?slope|sloped[- ]?upper)\b/i],
+  ["athletic", "athletic|muscular|broad[- ]?based|shallow|compact[- ]?firm"],
+  ["slender", "slender|narrow[- ]?based|elongated|long[- ]?(?:and[- ]?)?narrow"],
+  [
+    "teardrop",
+    "(?:tear|rain|water)[- ]?drops?(?:[- ]?shaped)?|drop[- ]?shaped|natural[- ]?slope|slop(?:ed|ing)[- ]?upper|ski[- ]?slope",
+  ],
   [
     "round",
-    /\b(?:round(?:ed)?|spherical|globular|full[- ]?round|apple[- ]?shaped|hemispherical)\b/i,
+    "round(?:ed)?|spherical|globular|orb[- ]?shaped|full[- ]?round|apple[- ]?shaped|hemispherical",
   ],
-  ["perky", /\b(?:perky|pert|upturned|buoyant|high[- ]?set|lifted)\b/i],
+  [
+    "perky",
+    "perky|pert|upturned|buoyant|high[- ]?set|lifted|youthful|upward[- ]?(?:facing|pointing)|sprightly",
+  ],
   [
     "full",
-    /\b(?:full[- ]?bodied|lush|plush[- ]?full|full\s*(?:breasts?|bust|chest|boobs?|tits?))\b/i,
+    "full[- ]?bodied|lush|plush[- ]?full|plump|voluminous|full(?![- ](?:upper|lower|of|cups?|volume)\\b)",
   ],
-  ["asymmetric", /\b(?:asymmetric(?:al)?|uneven|lopsided|mismatched)\b/i],
+  ["asymmetric", "asymmetric(?:al)?|uneven|lopsided|mismatched|unequal"],
 ];
+const BREAST_SHAPE_PATTERNS = BREAST_TERMS.map(
+  ([shape, terms]) => [shape, new RegExp(`\\b(?:${terms})\\b`, "i")] as const,
+);
+const SHAPE_WORD = new RegExp(`^(?:${BREAST_TERMS.map(([, terms]) => terms).join("|")})$`, "i");
+
+export function isBreastShape(word: string): boolean {
+  // In prose an implant is a noun with its own scope, e.g. a dental
+  // implant in a list of features. Its type is checked by implantStatus.
+  return !/^implants?$/i.test(word) && SHAPE_WORD.test(word);
+}
 
 const NEG_DET = "(?:(?:an?|any|the)\\s+)?(?:(?:very|too|really|overly)\\s+)?";
-
-const NEG_BREAST_TERM =
-  "(?:(?:silicone|saline|gel|gummy[- ]?bear|cosmetic)\\s+)?(?:breast\\s+)?implants?|(?:silicone|augmented|fake|lush)\\s*(?:breasts?|bust|chest|boobs?|tits?)|boob[- ]?job|surgically[- ]?enhanced|full[- ]?bodied|plush[- ]?full|full[- ]?round|full[- ]?upper|full[- ]?lower|full\\s*(?:breasts?|bust|chest|boobs?|tits?)|natural[- ]?slope|sloped[- ]?upper|compact[- ]?firm|long[- ]?narrow|heavy[- ]?lower|prominent[- ]?projection|wide[- ]?based|silicone|augmented|enhanced|bolt[- ]?ons?|fake|lush|east[- ]?west|outward[- ]?(?:pointing|facing|angled)|splayed|side[- ]?set|wide[- ]?set|widely[- ]?spaced|far[- ]?apart|close[- ]?set|closely[- ]?spaced|narrow[- ]?gap|touching|deep[- ]?cleavage|conical|cone[- ]?shaped|pointed|torpedo|tapered|bullet|tubular|bell[- ]?shaped|bell|pear[- ]?shaped|bottom[- ]?heavy|top[- ]?heavy|relaxed|pendulous|low[- ]?hanging|sagg(?:y|ing)|droop(?:y|ing)|heavy[- ]?hanging|athletic|muscular|broad[- ]?based|shallow|slender|narrow[- ]?based|elongated|tear[- ]?drop|round(?:ed)?|spherical|globular|apple[- ]?shaped|hemispherical|asymmetric(?:al)?|uneven|lopsided|mismatched|perky|pert|upturned|buoyant|lifted|upright|firm|high[- ]?set|low[- ]?set|soft|plush|projected|big|large|huge|small|tiny|full";
-const NEG_BREAST_NOUN = "(?:breasts?|bust|chest|boobs?|tits?)";
+const CONTOUR_TERMS = [
+  ...BREAST_TERMS.map(([, terms]) => terms),
+  "full[- ]?(?:upper|lower)|top[- ]?heavy|heavy[- ]?lower|prominent[- ]?projection|wide[- ]?based",
+  "upright|firm|low[- ]?set|soft|plush|projected|(?:low|high)[- ]?profile|anatomic(?:al)?",
+].join("|");
+const HAS_CONTOUR = new RegExp(`\\b(?:${CONTOUR_TERMS})\\b`, "i");
+const NEG_BREAST_TERM = [
+  "(?:(?:silicone|saline|gel|gummy[- ]?bear|cosmetic)\\s+)?(?:breast\\s+)?implants?",
+  CONTOUR_TERMS,
+  "fake|big|large|huge|small|tiny|full",
+].join("|");
+const NEG_BREAST_NOUN = BUST_NOUN_SRC;
 const NEG_BREAST_ITEM = `(?:${NEG_BREAST_TERM})(?:\\s+${NEG_DET}(?:${NEG_BREAST_TERM}))*(?:\\s+${NEG_BREAST_NOUN})?`;
 const NEG_BREAST_RE = new RegExp(
   `\\b(?:not|never|no|without|neither)\\s+${NEG_DET}(${NEG_BREAST_ITEM}(?:\\s+(?:or|nor)\\s+${NEG_DET}${NEG_BREAST_ITEM})*)\\b`,
@@ -500,6 +540,12 @@ export function readBreasts(
   age: number,
   activity: number,
   seed: number,
+  options?: {
+    stated?: string;
+    suggested?: Partial<BreastPreset & { shape: BreastShape; asymmetry: number }> | undefined;
+    shared?: BreastProfile;
+    naturalBase?: boolean;
+  },
 ): FigureIntimate["breasts"] {
   const rand = prng(seed ^ 0x4f7a2d91);
   // Unconditional draws so editing one descriptor never perturbs unrelated seeded variations.
@@ -516,8 +562,9 @@ export function readBreasts(
   const rHeight = rand();
   const rFirm = rand();
 
-  const raw = breastDescriptorText(breastsText);
+  const raw = breastDegrees(breastDescriptorText(breastsText));
   const excluded = new Set<BreastShape>();
+  if (options?.naturalBase) excluded.add("augmented");
   let negatedPerky = false;
   let negatedSaggy = false;
   let negatedAsym = false;
@@ -526,32 +573,30 @@ export function readBreasts(
     for (const [shape, re] of BREAST_SHAPE_PATTERNS) {
       if (re.test(full)) excluded.add(shape);
     }
-    if (/\b(?:perky|pert|firm|high[- ]?set|buoyant|lifted|upright)\b/i.test(full))
-      negatedPerky = true;
-    if (/\b(?:sagg(?:y|ing)|droop(?:y|ing)|pendulous|relaxed|low[- ]?hanging)\b/i.test(full))
-      negatedSaggy = true;
-    if (/\b(?:asymmetric(?:al)?|uneven|lopsided|mismatched)\b/i.test(full)) negatedAsym = true;
+    if (excluded.has("perky") || /\b(?:firm|upright)\b/i.test(full)) negatedPerky = true;
+    if (excluded.has("relaxed")) negatedSaggy = true;
+    if (excluded.has("asymmetric")) negatedAsym = true;
     return " ";
   });
 
-  // Match explicit breast silhouette (preferring non-asymmetric shape when paired with "asymmetric").
-  let shape: BreastShape | undefined;
-  let explicitShape = false;
-  for (const [candidate, re] of BREAST_SHAPE_PATTERNS) {
-    if (candidate === "asymmetric" || excluded.has(candidate)) continue;
-    if (re.test(cleaned)) {
-      shape = candidate;
-      explicitShape = true;
-      break;
-    }
-  }
+  // Prefer a complete cue in the original prose to a condensed summary.
+  // An explicit implant still determines the material under that contour.
+  const named = (words: string) =>
+    BREAST_SHAPE_PATTERNS.find(
+      ([candidate, re]) => !excluded.has(candidate) && re.test(words),
+    )?.[0];
+  const summary = named(cleaned);
+  const local = options?.stated ? named(breastDescriptorText(options.stated)) : undefined;
+  // Fullness and asymmetry can accompany a more specific contour. A
+  // short phrase from the prose must not erase one recorded in the sheet.
+  const explicitShape =
+    local && local !== "full" && local !== "asymmetric" && summary !== "augmented"
+      ? local
+      : (summary ?? local);
   const hasAsymWord =
-    !negatedAsym && /\b(?:asymmetric(?:al)?|uneven|lopsided|mismatched)\b/i.test(cleaned);
-  if (shape === undefined && hasAsymWord) {
-    shape = "asymmetric";
-    explicitShape = true;
-  }
-
+    !negatedAsym && /\b(?:asymmetric(?:al)?|uneven|lopsided|mismatched|unequal)\b/i.test(cleaned);
+  const fallback = options?.shared?.shape;
+  let shape = explicitShape ?? (fallback && !excluded.has(fallback) ? fallback : undefined);
   if (shape === undefined) {
     // Realistic natural population distribution weighted gently by athleticism, age, and volume.
     const table: readonly [number, BreastShape][] =
@@ -605,21 +650,28 @@ export function readBreasts(
   const volLower = breastMl > 0 ? clamp((breastMl - 340) / 1600, -0.06, 0.14) : 0;
   const firm = shape === "perky" || shape === "athletic" || shape === "round";
 
-  let upperFullness = preset.upperFullness + (rUpper - 0.5) * 0.14;
+  // Apply local modifiers to the fitted pair. An explicitly different
+  // silhouette starts from its own preset, without the other shape's cues.
+  const inherited = !explicitShape && options?.shared?.shape === shape ? options.shared : undefined;
+  let upperFullness = inherited?.upperFullness ?? preset.upperFullness + (rUpper - 0.5) * 0.14;
   let lowerFullness =
+    inherited?.lowerFullness ??
     preset.lowerFullness + (rLower - 0.5) * 0.14 + volLower * (implanted ? 0.25 : 1);
-  let spacing = preset.spacing + (rSpace - 0.5) * 0.12;
-  let splay = preset.splay + (rSplay - 0.5) * 0.14;
-  let projection = preset.projection + (rProj - 0.5) * 0.14;
-  const conicality = preset.conicality + (rCon - 0.5) * 0.12;
-  let ptosis = preset.ptosis + (rPtosis - 0.5) * 0.1 + (firm ? 0.35 : 1) * (agePtosis + volPtosis);
-  let firmness = preset.firmness + (rFirm - 0.5) * 0.12 - 0.18 * agePtosis;
-  let heightOffset = preset.heightOffset + (rHeight - 0.5) * 0.1 - agePtosis * 0.26;
+  let spacing = inherited?.spacing ?? preset.spacing + (rSpace - 0.5) * 0.12;
+  let splay = inherited?.splay ?? preset.splay + (rSplay - 0.5) * 0.14;
+  let projection = inherited?.projection ?? preset.projection + (rProj - 0.5) * 0.14;
+  const conicality = inherited?.conicality ?? preset.conicality + (rCon - 0.5) * 0.12;
+  let ptosis =
+    inherited?.ptosis ??
+    preset.ptosis + (rPtosis - 0.5) * 0.1 + (firm ? 0.35 : 1) * (agePtosis + volPtosis);
+  let firmness = inherited?.firmness ?? preset.firmness + (rFirm - 0.5) * 0.12 - 0.18 * agePtosis;
+  let heightOffset =
+    inherited?.heightOffset ?? preset.heightOffset + (rHeight - 0.5) * 0.1 - agePtosis * 0.26;
 
   // Secondary descriptive modifiers compose cleanly on top of any silhouette without erasing its archetype.
   if (
     !negatedPerky &&
-    /\b(?:perky|pert|firm|upright|high[- ]?set|buoyant|lifted)\b/i.test(cleaned)
+    /\b(?:perky|pert|youthful|firm|upright|high[- ]?set|buoyant|lifted)\b/i.test(cleaned)
   ) {
     ptosis = Math.min(ptosis, 0.12 + 0.06 * rPtosis);
     firmness = Math.max(firmness, 0.78 + 0.1 * rFirm);
@@ -632,10 +684,39 @@ export function readBreasts(
     lowerFullness += 0.12;
     heightOffset -= 0.08;
   }
+  const mildDrop =
+    shape === "relaxed" &&
+    /\b(?:mild(?:ly)?|slight(?:ly)?|gentl[ey]|light(?:ly)?)\s+(?:sag\w*|droop\w*|ptos\w*|ptotic|relaxed|pendulous)\b/i.test(
+      cleaned,
+    );
+  if (mildDrop) {
+    ptosis = 0.39 + 0.08 * rPtosis;
+    firmness = 0.44 + 0.12 * rFirm;
+    heightOffset = -0.07 + 0.08 * rHeight;
+    upperFullness = 0.74 + 0.12 * rUpper;
+    lowerFullness = 1.16 + 0.1 * rLower;
+  }
+  const slopedImplant =
+    implanted &&
+    /\b(?:anatomic(?:al)?|(?:tear|rain|water)[- ]?drops?(?:[- ]?shaped)?|natural[- ]?(?:slope|looking)|sloping[- ]?upper)\b/i.test(
+      cleaned,
+    );
   if (implanted) {
     firmness = Math.max(firmness, 0.94);
     ptosis = Math.min(ptosis, 0.1);
-    upperFullness = Math.max(upperFullness, 1.36);
+    // Support describes the core. Contour and projection describe the
+    // result on this chest and need not imply a spherical upper pole.
+    if (slopedImplant) {
+      upperFullness = 0.91 + 0.14 * rUpper;
+      lowerFullness = 1.18 + 0.12 * rLower;
+    } else if (
+      !inherited &&
+      !/\b(?:round|spherical|high[- ]?profile|bolt[- ]?ons?)\b/i.test(cleaned)
+    ) {
+      upperFullness = 1.14 + 0.26 * rUpper;
+    }
+    if (/\b(?:high|extra[- ]?high)[- ]?profile\b/i.test(cleaned)) projection = 1.22 + 0.1 * rProj;
+    else if (/\blow[- ]?profile\b/i.test(cleaned)) projection = 0.86 + 0.1 * rProj;
   }
   if (/\b(?:full[- ]?upper|top[- ]?heavy)\b/i.test(cleaned)) {
     upperFullness += 0.24;
@@ -663,8 +744,14 @@ export function readBreasts(
 
   // Natural bilateral breast asymmetry (most humans have subtle 1-5% asymmetry; asymmetric/directional 16-22%).
   let explicitSide: 1 | -1 | 0 = 0;
-  if (/\bleft\s+(?:breast\s+)?(?:bigger|larger|fuller)\b/i.test(cleaned)) explicitSide = 1;
-  else if (/\bright\s+(?:breast\s+)?(?:bigger|larger|fuller)\b/i.test(cleaned)) explicitSide = -1;
+  const comparison = new RegExp(
+    `\\b(left|right)\\s+(?:${BUST_NOUN_SRC}\\s+)?(?:is\\s+)?(?:(?:slightly|noticeably|much)\\s+)?(bigger|larger|fuller|smaller)\\b`,
+    "i",
+  ).exec(cleaned);
+  if (comparison) {
+    const left = comparison[1]?.toLowerCase() === "left";
+    explicitSide = left !== (comparison[2]?.toLowerCase() === "smaller") ? 1 : -1;
+  }
   const asymSign = explicitSide !== 0 ? explicitSide : rAsymSign < 0.56 ? 1 : -1;
   const asymMag =
     shape === "asymmetric" || hasAsymWord || explicitSide !== 0
@@ -674,7 +761,7 @@ export function readBreasts(
         : 0.015 + 0.035 * rAsymMag;
   const asymmetry = asymSign * asymMag;
 
-  return {
+  const localProfile = {
     shape,
     upperFullness: clamp(upperFullness, 0.45, 1.42),
     lowerFullness: clamp(lowerFullness, 0.72, 1.48),
@@ -686,6 +773,27 @@ export function readBreasts(
     firmness: clamp(firmness, 0.1, 1.0),
     asymmetry: clamp(asymmetry, -0.24, 0.24),
     heightOffset: clamp(heightOffset, -0.35, 0.35),
+  };
+  const suggestion = options?.suggested;
+  if (!suggestion || mildDrop || slopedImplant) return localProfile;
+  // A guessed shape must not replace a named contour or restore one that
+  // the author specifically ruled out. Apply user edits after this fit.
+  if (suggestion.shape && suggestion.shape !== shape) {
+    if (explicitShape || excluded.has(suggestion.shape)) return localProfile;
+    return {
+      ...breastShapePreset(suggestion.shape),
+      shape: suggestion.shape,
+      ...suggestion,
+      asymmetry:
+        explicitSide || hasAsymWord || negatedAsym
+          ? localProfile.asymmetry
+          : (suggestion.asymmetry ?? breastShapeAsymmetry(suggestion.shape, seed)),
+    };
+  }
+  return {
+    ...localProfile,
+    ...suggestion,
+    ...(explicitSide || hasAsymWord || negatedAsym ? { asymmetry: localProfile.asymmetry } : {}),
   };
 }
 
@@ -1224,11 +1332,47 @@ function pickNippleFallback(
   return "classic";
 }
 
-const MIXED_BREAST_PREFIX =
-  /\b(?:(?!\b(?:nipples?|nips?|areolas?|areolae|buds?|tips?)\b)[a-z-]+\s+){0,3}(?:breasts?|bust|chest|boobs?|tits?)\b/gi;
+const MIXED_BREAST_PREFIX = new RegExp(
+  String.raw`\b(?:(?!${NIPPLE_NOUN.source})[a-z-]+\s+){0,3}${BUST_NOUN_SRC}\b`,
+  "gi",
+);
 const NIP_BASE_COLOR_WORD =
   "(?:pink|rosy|rose|mauve|berry|plum|peach(?:y)?|coral|blush|brown|tan|caramel|cinnamon|tawny|honey|chocolate|mocha|cocoa|espresso|ebony|black|dark)";
 const NIP_COLOR_WORD = `(?:(?:pale|baby|light|soft|shell|dusty|dark|deep|very[-\\s]*dark)[-\\s]+)?${NIP_BASE_COLOR_WORD}`;
+const NIP_COLOR_LIST = new RegExp(
+  String.raw`\b(${NIP_COLOR_WORD}),\s*(?=(?:${PRENOMINAL_MOD_WORD}\s+){0,4}${NIPPLE_NOUN.source})`,
+  "gi",
+);
+const BEFORE_NIPPLE = new RegExp(
+  String.raw`\b(?:with|and|has|have|bearing|featuring|features|having|showing|shows|left|right)\s+(?:(?:an?|the|her|his|their|left|right)\s+){0,2}(?:(?:${PRENOMINAL_MOD_WORD}|and)(?:\s*,\s*|\s+)){1,8}(?=${NIPPLE_OR_GLAND_NOUN.source})`,
+  "gi",
+);
+const BEFORE_BREAST = new RegExp(
+  String.raw`(?<=,)[ \t]*(?:${PRENOMINAL_MOD_WORD},[ \t]*){1,4}(?=(?:${PRENOMINAL_MOD_WORD}[ \t]+){0,5}${BUST_NOUN_SRC}\b)`,
+  "gi",
+);
+
+/** The following noun owns its list in "inverted, tiny, perky breasts". */
+export function groupBreastModifiers(text: string): string {
+  return text.replace(BEFORE_BREAST, (list) => list.replace(/,[ \t]*/g, " "));
+}
+
+const NIPPLE_LIST_ITEM = String.raw`,[ \t]*(?:${PRENOMINAL_MOD_WORD}[ \t]+){0,4}${PRENOMINAL_MOD_WORD}(?=[ \t]*(?:[,;.!?\r\n]|$|(?:and|but|while|with)\b))`;
+const AFTER_NIPPLE = new RegExp(
+  String.raw`\b(?:nipple|nip|areola|bud|tip)\b(?:\s+(?:is|looks|seems))?(?:\s+${PRENOMINAL_MOD_WORD}){0,6}(?:${NIPPLE_LIST_ITEM}){1,4}`,
+  "gi",
+);
+
+/** Group an introduced list before assigning a side or reading size. In
+ * "left breast has a flat, pink nipple", flat describes only the nipple. */
+export function groupNippleModifiers(text: string): string {
+  if (!text.includes(",")) return text;
+  const join = (list: string) => list.replace(/,\s*/g, " ");
+  const grouped = text.replace(BEFORE_NIPPLE, join).replace(NIP_COLOR_LIST, "$1 ");
+  return /\b(?:left|right)\b/i.test(grouped)
+    ? groupBreastModifiers(grouped).replace(AFTER_NIPPLE, join)
+    : grouped;
+}
 const SOFT_SHADE_RE = new RegExp(`\\bsoft[-\\s]+${NIP_COLOR_WORD}\\b`, "gi");
 const NIP_TRAIT_WORD =
   "(?:inverted|recessed|inward|retractile|dimpled|innie|sunken|indented|grade[- ]?(?:1|2|3|iii|ii|i)|puffy|puffed|poofy|swollen|domed|mounded|plump|raised|pillowy|flat|flush|low[- ]?profile|barely[- ]?raised|prominent|long|protruding|projecting|elongated|pronounced|tall|perky|pert|erect|hard|stiff|jutting|pebble[- ]?hard|pencil[- ]?eraser|broad|bulbous|mushroom|thick|stubby|wide[- ]?based|stout|chunky|conical|pointed|pointy|tapered|cone[- ]?shaped|bullet[- ]?shaped|bumpy|pebbled|textured|crinkled|wrinkled|ridged|smooth|sleek|unblemished|feathered|blended|blurred|soft[- ]?edged?|mottled|faded|crisp|sharp|defined|distinct|neat|firm|taut|soft|supple|yielding|classic|normal|regular|typical|standard|tiny|small|petite|delicate|dainty|button|little|large|big|fat|wide|generous|huge|oversized|saucer|silver[- ]?dollar|dinner[- ]?plate|expansive|dime(?:[- ]?sized)?|narrow|asymmetric(?:al)?|uneven|montgomery(?:['’]s)?\\s*(?:glands?|tubercles?|bumps?))";
@@ -1279,6 +1423,27 @@ const LOCAL_GLAND_IN_NIP = new RegExp(
   "gi",
 );
 
+interface NippleReading {
+  profile: FigureIntimate["nipples"];
+  stated: Partial<Omit<NippleProfile, "shape">>;
+  papilla: NippleShape | undefined;
+}
+
+/** An areola's size and surface can be common to different papillae.
+ * The projection and cushion of a prominent nipple cannot describe a flat one. */
+function nippleTraits(traits: NippleReading["stated"], sameShape: boolean) {
+  if (sameShape) return traits;
+  const {
+    papillaScale: _scale,
+    papillaWidth: _width,
+    puffiness: _puff,
+    firmness: _firmness,
+    inversion: _depth,
+    ...surface
+  } = traits;
+  return surface;
+}
+
 function readNipples(
   breastsText: string,
   skinText: string,
@@ -1291,7 +1456,11 @@ function readNipples(
   nippleShapeOverride?: NippleShape,
   excludeInverted?: boolean,
   negativeAppearanceText = "",
-): FigureIntimate["nipples"] {
+  shared?: NippleReading,
+): NippleReading {
+  // Carry declared properties across the pair, leaving each local
+  // shape's own seeded dimensions intact where the card is silent.
+  const declared: Exclude<keyof NippleProfile, "shape">[] = [];
   // Draw all baseline random variates unconditionally so card edits never shift unrelated traits.
   const rPig = rand();
   const rRose = rand();
@@ -1491,6 +1660,7 @@ function readNipples(
     (rRose - 0.5) * 0.26;
 
   // Color overrides from negation-cleaned nipple/areola clauses (check "dusty rose" before "rose").
+  let hasColour = true;
   if (/\b(?:pale|baby|light|soft|shell)\s*pink\b/i.test(cleanedNip)) {
     pigmentShift = -0.68;
     roseShift = 0.85;
@@ -1511,7 +1681,8 @@ function readNipples(
   } else if (/\b(?:brown|chocolate|mocha|cocoa|dark)\b/i.test(cleanedNip)) {
     pigmentShift = 0.55;
     roseShift = -0.25;
-  }
+  } else hasColour = false;
+  if (hasColour) declared.push("pigmentShift", "roseShift");
 
   // Scope areola vs papilla clauses first so mixed phrases ("flat nipples with wide areolas",
   // "petite button nipples with large areolas") keep papilla shape and areola scale independent.
@@ -1540,39 +1711,43 @@ function readNipples(
   // Tier 1: resolve explicit papilla shapes from nipOnly first so areola width, puffiness,
   // or gland modifiers never override a stated papilla phenotype.
   // Tier 2: fall back to areola-driven and gland-driven phenotypes when papilla shape is unstated.
-  let parsedShape: NippleShape;
+  let papilla: NippleShape | undefined;
   if (
     /\b(?:inverted|recessed|inward|retractile|dimpled|innie|sunken|indented|grade[- ]?(?:1|2|3|iii|ii|i))\b/i.test(
       nipOnly,
     )
   )
-    parsedShape = "inverted";
+    papilla = "inverted";
   else if (/\b(?:puffy|puffed|poofy|swollen|domed|mounded|pillowy)\b/i.test(nipOnly))
-    parsedShape = "puffy";
+    papilla = "puffy";
   else if (
     /\b(?:conical|pointed|pointy|tapered|cone[- ]?shaped|bullet[- ]?shaped)\b/i.test(nipOnly)
   )
-    parsedShape = "conical";
-  else if (/\b(?:flat|flush|low[- ]?profile|barely[- ]?raised)\b/i.test(nipOnly))
-    parsedShape = "flat";
+    papilla = "conical";
+  else if (/\b(?:flat|flush|low[- ]?profile|barely[- ]?raised)\b/i.test(nipOnly)) papilla = "flat";
   else if (
     /\b(?:broad|bulbous|mushroom|thick|stubby|wide[- ]?based|stout|chunky|wide|fat)\b/i.test(
       nipOnly,
     )
   )
-    parsedShape = "broad";
+    papilla = "broad";
   else if (
     /\b(?:prominent|long|protruding|projecting|elongated|pronounced|tall|perky|pert|erect|hard|stiff|jutting|pebble[- ]?hard|pencil[- ]?eraser)\b/i.test(
       nipOnly,
     )
   )
-    parsedShape = "prominent";
-  else if (/\b(?:petite|dainty|button)\b/i.test(nipOnly)) parsedShape = "petite";
-  else if (/\b(?:bumpy|pebbled)\b/i.test(nipOnly)) parsedShape = "bumpy";
-  else if (/\b(?:classic|normal|regular|typical|standard)\b/i.test(nipOnly))
-    parsedShape = "classic";
+    papilla = "prominent";
+  else if (/\b(?:petite|dainty|button)\b/i.test(nipOnly)) papilla = "petite";
+  else if (/\b(?:bumpy|pebbled)\b/i.test(nipOnly)) papilla = "bumpy";
+  else if (/\b(?:classic|normal|regular|typical|standard)\b/i.test(nipOnly)) papilla = "classic";
   else if (!excludedShapes.has("petite") && /\b(?:tiny|small|delicate|little)\b/i.test(nipOnly))
-    parsedShape = "petite";
+    papilla = "petite";
+
+  // A named papilla still takes priority when the card describes
+  // the surrounding areola on just one side.
+  let parsedShape: NippleShape;
+  if (papilla) parsedShape = papilla;
+  else if (shared?.papilla && !excludedShapes.has(shared.papilla)) parsedShape = shared.papilla;
   else if (
     /\b(?:inverted|recessed|inward|retractile|dimpled|innie|sunken|indented|grade[- ]?(?:1|2|3|iii|ii|i))\b/i.test(
       cleanedNip,
@@ -1611,7 +1786,10 @@ function readNipples(
       fallbackExcluded.add("petite");
       fallbackExcluded.add("flat");
     }
-    parsedShape = pickNippleFallback(rShape, male, fallbackExcluded);
+    parsedShape =
+      shared && !fallbackExcluded.has(shared.profile.shape)
+        ? shared.profile.shape
+        : pickNippleFallback(rShape, male, fallbackExcluded);
   }
 
   if (excludeInverted && parsedShape === "inverted") {
@@ -1627,6 +1805,7 @@ function readNipples(
   const bustLift = breastMl > 0 ? clamp((breastMl - 280) / 1400, -0.08, 0.2) : 0;
   let areolaScale = preset.areolaScale + (rAr - 0.5) * 0.26 + bustLift + ageDark * 0.4;
   if (hasExplicitSmallAr) {
+    declared.push("areolaScale");
     areolaScale = 0.66 + 0.1 * rAr;
   } else if (
     /\b(?:huge|oversized|very\s*large|saucer|silver[- ]?dollar|dinner[- ]?plate|expansive)\b/i.test(
@@ -1634,11 +1813,13 @@ function readNipples(
     ) &&
     AREOLA_NOUN.test(arScoped)
   ) {
+    declared.push("areolaScale");
     areolaScale = 1.48 + 0.14 * rAr;
   } else if (
     /\b(?:large|wide|broad|big|generous)\b/i.test(arScoped) &&
     AREOLA_NOUN.test(arScoped)
   ) {
+    declared.push("areolaScale");
     areolaScale = 1.28 + 0.14 * rAr;
   }
 
@@ -1651,20 +1832,18 @@ function readNipples(
       `\\b(?:${words})\\s+(?:(?:and\\s+)?${PRENOMINAL_MOD_WORD}\\s+){0,4}(?:nipples?|nips?)\\b|\\b(?:nipples?|nips?)\\s+(?:(?:are|is|look(?:s)?|seem(?:s)?|stay(?:s)?|remain(?:s)?)\\s+)?(?:(?:and\\s+)?${PRENOMINAL_MOD_WORD}\\s+){0,3}(?:${words})\\b`,
       "i",
     ).test(nipOnly);
-  let explicitPapillaSize = false;
   if (hasNipSize("tiny|small|petite|delicate|dainty|little")) {
     papillaScale = 0.72 + 0.08 * rPapH;
     papillaWidth = 0.78 + 0.08 * rPapW;
-    explicitPapillaSize = true;
+    declared.push("papillaScale", "papillaWidth");
   } else if (hasNipSize("long|tall|protruding|prominent")) {
     papillaScale = 1.38 + 0.18 * rPapH;
-    explicitPapillaSize = true;
+    declared.push("papillaScale");
   } else if (hasNipSize("large|big|thick|fat|wide|broad|bulbous")) {
     papillaScale = 1.28 + 0.16 * rPapH;
     papillaWidth = 1.28 + 0.14 * rPapW;
-    explicitPapillaSize = true;
-  }
-  if (!explicitPapillaSize) {
+    declared.push("papillaScale", "papillaWidth");
+  } else {
     if (shape === "prominent") papillaScale = Math.max(papillaScale, 1.3);
     if (shape === "flat") papillaScale = Math.min(papillaScale, 0.76);
     if (shape === "broad") papillaWidth = Math.max(papillaWidth, 1.28);
@@ -1676,6 +1855,7 @@ function readNipples(
 
   let montgomery = preset.montgomery + (rMont - 0.5) * 0.28 + (breastMl > 450 ? 0.08 : 0);
   if (negatedBumpy || /\b(?:smooth|sleek|unblemished)\b/i.test(cleanedNip)) {
+    declared.push("montgomery");
     montgomery = Math.min(montgomery, 0.22 + 0.08 * rMont);
   } else if (
     shape === "bumpy" ||
@@ -1683,6 +1863,7 @@ function readNipples(
     /\b(?:bumpy|pebbled)\b/i.test(cleanedNip) ||
     GLAND_NOUN.test(cleanedNip)
   ) {
+    declared.push("montgomery");
     montgomery = Math.max(montgomery, 0.84 + 0.14 * rMont);
   }
 
@@ -1690,18 +1871,21 @@ function readNipples(
   const hasPuffyAreola =
     /\b(?:puffy|puffed|poofy|swollen|domed|mounded|pillowy)\b/i.test(arScoped) ||
     (/\b(?:plump|raised)\b/i.test(arScoped) && AREOLA_NOUN.test(arScoped));
+  if (hasPuffyAreola) declared.push("puffiness");
   if (shape === "puffy" || hasPuffyAreola) puffiness = Math.max(puffiness, 0.84 + 0.14 * rPuff);
   else if (shape === "flat") puffiness = Math.min(puffiness, 0.12);
 
   let borderSoftness =
     preset.borderSoftness + (rBorder - 0.5) * 0.22 + tone * 0.14 + ageDark * 0.45;
   if (/\b(?:crisp|sharp|defined|distinct|neat)\b/i.test(arScoped)) {
+    declared.push("borderSoftness");
     borderSoftness = 0.16 + 0.1 * rBorder;
   } else if (
     /\b(?:feathered|blended|blurred|soft[- ]?edged?|mottled|faded)\b|\bsoft\s+(?:at|around|along)\s+(?:the\s+|their\s+)?(?:edges?|borders?|margins?|rims?)\b/i.test(
       cleanedNip,
     )
   ) {
+    declared.push("borderSoftness");
     borderSoftness = 0.78 + 0.18 * rBorder;
   }
 
@@ -1714,8 +1898,10 @@ function readNipples(
     );
   let firmness = preset.firmness + (rFirm - 0.5) * 0.22 - ageDark * 0.3;
   if (/\b(?:firm|taut|tight|hard|perky|resilient)\b/i.test(firmnessText)) {
+    declared.push("firmness");
     firmness = Math.max(firmness, 0.74 + 0.18 * rFirm);
   } else if (/\b(?:soft|supple|yielding|squishy|pillowy|tender)\b/i.test(firmnessText)) {
+    declared.push("firmness");
     firmness = Math.min(firmness, 0.26 + 0.12 * rFirm);
   }
 
@@ -1736,8 +1922,10 @@ function readNipples(
 
   let texture = preset.texture + (rTex - 0.5) * 0.22 + ageDark * 0.35;
   if (/\b(?:smooth|sleek)\b/i.test(cleanedNip)) {
+    declared.push("texture");
     texture = Math.min(texture, 0.24 + 0.1 * rTex);
   } else if (/\b(?:textured|pebbled|crinkled|wrinkled|ridged|bumpy)\b/i.test(cleanedNip)) {
+    declared.push("texture");
     texture = Math.max(texture, 0.74 + 0.2 * rTex);
   }
 
@@ -1749,6 +1937,7 @@ function readNipples(
         cleanedNip,
       )
     ) {
+      declared.push("inversion");
       inversion = 0.88 + 0.1 * rInv;
     } else if (
       !negatedMildInv &&
@@ -1756,11 +1945,12 @@ function readNipples(
         cleanedNip,
       )
     ) {
+      declared.push("inversion");
       inversion = 0.38 + 0.14 * rInv;
     }
   }
 
-  return {
+  const profile = {
     areolaScale: clamp(areolaScale, 0.55, 1.75),
     papillaScale: clamp(papillaScale, 0.55, 1.75),
     papillaWidth: clamp(papillaWidth, 0.65, 1.55),
@@ -1774,6 +1964,13 @@ function readNipples(
     asymmetry: clamp(asymmetry, -0.35, 0.35),
     texture: clamp(texture, 0.15, 1),
     inversion: clamp(inversion, 0, 1),
+  };
+  const stated: NippleReading["stated"] = {};
+  for (const key of declared) stated[key] = profile[key];
+  return {
+    profile,
+    stated,
+    papilla: papilla === shape ? papilla : undefined,
   };
 }
 
@@ -2800,9 +2997,80 @@ function readVulva(
   };
 }
 
+const NEXT_CHEST_OWNER = new RegExp(
+  String.raw`,(?!\d)|\b(?:and|but|with|while)\s+(?=(?:(?:her|his|their|the|an?|natural|augmented|${PRENOMINAL_MOD_WORD})\s+){0,6}(?:left|right)\b)`,
+  "i",
+);
+
+/** A new named side ends the preceding description, including its dose. */
+export function chestPhrases(sentence: string) {
+  return sentence.split(NEXT_CHEST_OWNER);
+}
+
+/** Comparisons belong to the pair. Keep the modifiers attached to a
+ * named side, including a nipple described in the same clause. */
+function chestClauses(text: string) {
+  const parts: { common: string[]; left: string[]; right: string[] } = {
+    common: [],
+    left: [],
+    right: [],
+  };
+  const grouped = groupNippleModifiers(text);
+  if (!/\b(?:left|right)\b/i.test(grouped)) return { ...parts, common: [grouped] };
+  for (const sentence of grouped.split(/[;!?\r\n]|\.(?!\d)/)) {
+    let previous: "left" | "right" | undefined;
+    for (const clause of chestPhrases(sentence)) {
+      const owner = /\b(left|right)\b/i.exec(clause)?.[1]?.toLowerCase();
+      const feature =
+        BREAST_BODY_NOUN.exec(clause) ??
+        /\bimplant\b/i.exec(clause) ??
+        NIPPLE_OR_GLAND_NOUN.exec(clause);
+      if (
+        !owner &&
+        previous &&
+        (feature
+          ? attachedNipple(clause.slice(0, feature.index), feature[0])
+          : HAS_CONTOUR.test(clause))
+      ) {
+        parts[previous].push(clause);
+        continue;
+      }
+      previous = undefined;
+      if ((owner !== "left" && owner !== "right") || !feature) {
+        parts.common.push(clause);
+        continue;
+      }
+      if (BREAST_BODY_NOUN.test(feature[0])) previous = owner;
+      const comparison = /\b(larger|smaller|bigger|fuller|higher)\b/i.exec(clause);
+      if (comparison) {
+        const smaller = comparison[0].toLowerCase() === "smaller";
+        const larger = smaller ? (owner === "left" ? "right" : "left") : owner;
+        parts.common.push(`${larger} ${feature[0]} ${smaller ? "larger" : comparison[0]}`);
+        // A comparison alone must not replace the shared profile.
+        if (!/\b(?:and|with|but)\b/i.test(clause)) continue;
+      }
+      parts[owner].push(clause);
+    }
+  }
+  return parts;
+}
+
+/** Keep the placement bias smaller than a pronounced difference in volume.
+ * The measured split itself must preserve the full difference. */
+export function breastSplit(left: number, right: number) {
+  const measuredLeftShare = left / (left + right);
+  return { measuredLeftShare, asymmetry: clamp(2 * measuredLeftShare - 1, -0.24, 0.24) };
+}
+
 /** Reads complete intimate anatomy parameters for a character from card fields and stable seed. */
 export function readIntimate(input: {
   breastsText: string;
+  statedBreasts?: string;
+  measuredBreasts?: { left: number; right: number } | undefined;
+  addedImplants?: { baseMl: number; left: number; right: number } | undefined;
+  sideImplants?: Partial<Record<"left" | "right", { description: string } | null>> | undefined;
+  suggestedBreasts?: Partial<BreastPreset & { shape: BreastShape; asymmetry: number }> | undefined;
+  suggestedNipples?: Partial<NippleProfile & { asymmetry: number }> | undefined;
   seat: ReturnType<typeof readSeatCues>;
   suggestedButt?: Partial<FigureIntimate["butt"]> | undefined;
   buttShapeOverride?: ButtShape | undefined;
@@ -2822,11 +3090,104 @@ export function readIntimate(input: {
   activity: number;
   seed: number;
   nippleShapeOverride?: NippleShape | undefined;
-  excludeInvertedNipple?: boolean;
 }): FigureIntimate {
+  const clauses = chestClauses(input.breastsText);
+  const common = clauses.common.join(", ");
+  const negative = chestClauses(input.negativeAppearanceText ?? "");
+  const localReading = (side: "left" | "right") => {
+    const implant = input.sideImplants?.[side];
+    if (implant) clauses[side].push(`${side} breast ${implant.description}`);
+    const local = clauses[side].join(", ");
+    const contour = local && breastDescriptorText(local);
+    // A named nipple alone doesn't describe the breast it belongs to.
+    const hasContour =
+      (BREAST_BODY_NOUN.test(contour) || /\bimplant\b/i.test(contour)) && HAS_CONTOUR.test(contour);
+    const hasNipple = NIPPLE_OR_GLAND_NOUN.test(local) || negative[side].length > 0;
+    return { side, local, hasContour, hasNipple };
+  };
+  const sides = [localReading("left"), localReading("right")];
+  // Fit the natural tissue before adding a dose. The opposite breast
+  // keeps its previous size, support and seeded variation.
+  const added = input.addedImplants;
+  const baseMl = added?.baseMl ?? input.breastMl;
+  const breasts = readBreasts(common, baseMl, input.age, input.activity, input.seed, {
+    stated: chestClauses(input.statedBreasts ?? "").common.join(", "),
+    // A single inferred profile cannot identify which side it describes.
+    suggested: sides.some(({ hasContour }) => hasContour) ? undefined : input.suggestedBreasts,
+    naturalBase: !!input.sideImplants,
+  });
+  const pair = added
+    ? {
+        left: breastVolumeFor(baseMl, breasts, 1) + added.left,
+        right: breastVolumeFor(baseMl, breasts, -1) + added.right,
+      }
+    : input.measuredBreasts;
+  if (pair && pair.left + pair.right > 0)
+    Object.assign(breasts, breastSplit(pair.left, pair.right));
+  // The extractor supplies one profile. On a sided card it may describe
+  // just one nipple, so let the local nouns select the shapes first.
+  const sided = sides.some(({ hasNipple }) => hasNipple);
+  const { shape, asymmetry, inversion, ...dimensions } = input.suggestedNipples ?? {};
+  const depth = inversion !== undefined && inversion > 0.05 ? inversion : undefined;
+  const suggested = shape ?? (depth !== undefined ? "inverted" : undefined);
+  const override = input.nippleShapeOverride ?? (sided ? undefined : suggested);
+  const excludeInverted = !override && !sided && inversion !== undefined && inversion <= 0.05;
+  const nipple = (text: string, source?: NippleReading, volume = baseMl, side?: "left" | "right") =>
+    readNipples(
+      text,
+      source ? "" : input.skinText,
+      input.male,
+      volume,
+      input.tone,
+      input.groups,
+      input.age,
+      prng(input.seed ^ 0x3b8c91d5),
+      source ? undefined : override,
+      excludeInverted,
+      (side ? negative.common.concat(negative[side]) : negative.common).join(". "),
+      source,
+    );
+  const shared = nipple(common);
+  const nipples = shared.profile;
+  const dimensionsFor = (target: NippleShape) =>
+    nippleTraits(dimensions, !sided || target === (suggested ?? nipples.shape));
+  Object.assign(nipples, dimensionsFor(nipples.shape));
+  if (asymmetry !== undefined) nipples.asymmetry = asymmetry;
+  if (nipples.shape === "inverted" && depth !== undefined) nipples.inversion = depth;
+  for (const { side, local, hasContour, hasNipple } of sides) {
+    const volume = pair?.[side] ?? input.breastMl;
+    if (hasContour) {
+      const { asymmetry: _split, ...profile } = readBreasts(
+        local,
+        volume,
+        input.age,
+        input.activity,
+        input.seed,
+        { shared: breasts, naturalBase: input.sideImplants?.[side] === null },
+      );
+      breasts[side] = profile;
+    }
+    if (hasNipple) {
+      const {
+        profile: { asymmetry: _split, ...profile },
+        stated,
+      } = nipple(local, shared, volume, side);
+      nipples[side] = {
+        ...profile,
+        ...nippleTraits(shared.stated, profile.shape === nipples.shape),
+        ...dimensionsFor(profile.shape),
+        ...stated,
+        inversion:
+          profile.shape === "inverted"
+            ? (stated.inversion ?? depth ?? (nipples.inversion || profile.inversion))
+            : 0,
+      };
+    }
+  }
   return {
     anatomy: resolveAnatomy(input.genitalsText, input.male),
-    breasts: readBreasts(input.breastsText, input.breastMl, input.age, input.activity, input.seed),
+    breasts,
+    nipples,
     butt: readButt(
       input.seat,
       input.suggestedButt,
@@ -2837,19 +3198,6 @@ export function readIntimate(input: {
       input.activity,
       input.bmi,
       prng(input.seed ^ 0x2c6e91b7),
-    ),
-    nipples: readNipples(
-      input.breastsText,
-      input.skinText,
-      input.male,
-      input.breastMl,
-      input.tone,
-      input.groups,
-      input.age,
-      prng(input.seed ^ 0x3b8c91d5),
-      input.nippleShapeOverride,
-      input.excludeInvertedNipple,
-      input.negativeAppearanceText ?? "",
     ),
     penis: readPenis(
       input.genitalsText,

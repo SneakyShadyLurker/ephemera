@@ -13,8 +13,14 @@ export function isBreastAreolaL5(x: number, y: number, z: number): boolean {
   if (z <= 0.068) return false;
   const ax = Math.abs(x);
   const dx = (ax - 0.101) / 0.069;
-  const dy = (y - 1.214) / 0.072;
+  const dy = (y - 1.214) / (y > 1.214 ? 0.08 : 0.072);
   return dx * dx + dy * dy < 1;
+}
+
+/** One more level where the fitted collars cross the free pole. A
+ * vertical oval covers variation in pitch without subdividing the trunk. */
+export function isBreastAreolaL6(x: number, y: number, z: number): boolean {
+  return z > 0.08 && ((Math.abs(x) - 0.101) / 0.01) ** 2 + ((y - 1.222) / 0.027) ** 2 < 1;
 }
 
 /**
@@ -65,7 +71,7 @@ interface MontgomerySample {
 
 /**
  * Evaluates 16 deterministic per-person seeded 3D Montgomery's tubercles on the fitted
- * areola plane `(u, v)` (in metres). Shared by `surface.ts` (L5 3D geometry displacement,
+ * areola plane `(u, v)` (in metres). Shared by `surface.ts` (fine skin displacement,
  * visible in Clay) and `skin.ts` (light sub-vertex slope reinforcement and subtle tonal
  * response) for 1:1 silhouette-to-shading alignment without blister exaggeration.
  */
@@ -180,7 +186,7 @@ export function montgomeryField(
 }
 
 /**
- * Subtle 3D smooth-muscle organic skin puckering on the L5 areola mesh during Cold
+ * Subtle 3D smooth-muscle puckering on the refined areola mesh during Cold
  * and Aroused states (visible in Clay mode). Strongly angularly broken up so it reads
  * as natural crinkled smooth-muscle skin rather than concentric target rings.
  */
@@ -200,7 +206,8 @@ export function areolaPucker3D(
   const rNorm = sqrt(sq(pu).add(sq(pv))).toVar();
   const band = smoothstep(0.28, 0.45, rNorm).mul(smoothstep(0.96, 0.74, rNorm));
   const drive = cold
-    .mul(0.95)
+    .mul(0.84)
+    .add(0.11)
     .add(arousal.mul(0.36))
     .mul(mix(float(0.55), float(1.25), textureAmt));
   const sideShift = isLeft.select(float(0), float(1.9));

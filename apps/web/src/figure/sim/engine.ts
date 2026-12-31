@@ -1,4 +1,4 @@
-import { DEFAULT_BUTT, DEFAULT_PROPORTIONS, FIGURE_RANGE } from "@ephemera/core";
+import { DEFAULT_BUTT, DEFAULT_PROPORTIONS, FIGURE_RANGE, sideOf } from "@ephemera/core";
 import { Anatomy, breastLandmark, breasts, FLAT_LANDMARK, type Mound } from "../body/anatomy.ts";
 import { type DensePortrait, prepareDense } from "../body/dense.ts";
 import { Faces, normal, random } from "../body/face.ts";
@@ -645,7 +645,6 @@ export class Engine {
     const old = (age - 25) / 55;
     const bMorph = person.intimate?.breasts;
     const buttMorph = person.intimate?.butt ?? DEFAULT_BUTT;
-    const firmness = bMorph?.firmness ?? 0.54;
     const fat = 2600 * (1 - 0.35 * clamp(old, 0, 1));
     const base = passiveMaterial(model, anatomy.belly, skin, wall, c.muscle, fat);
     const offset = yield* this.unload(standing, base);
@@ -791,12 +790,20 @@ export class Engine {
     const envelope = rest.slice();
     // Preserve true breast projection without crushing it via a half-size skin binder:
     // firm/augmented shapes hold taut near 96-100%, natural shapes relax gently at 88-96%.
-    const envShare = bMorph?.shape === "augmented" ? 0.99 : mix(0.88, 0.97, firmness);
     if (mound) {
-      for (let i = 0; i < 3 * n; i++) {
-        const raised = mound.height[Math.floor(i / 3)]! * mound.direction[i]!;
-        rest[i]! += raised;
-        envelope[i]! += envShare * raised;
+      const share = (side: 1 | -1) => {
+        const b = bMorph && sideOf(bMorph, side);
+        return b?.shape === "augmented" ? 0.99 : mix(0.88, 0.97, b?.firmness ?? 0.54);
+      };
+      const left = share(1);
+      const right = share(-1);
+      for (let v = 0; v < n; v++) {
+        const envShare = model.template[3 * v]! > 0 ? left : right;
+        for (let i = 3 * v; i < 3 * v + 3; i++) {
+          const raised = mound.height[v]! * mound.direction[i]!;
+          rest[i]! += raised;
+          envelope[i]! += envShare * raised;
+        }
       }
     }
     const middle = rest.map((value, i) => 0.5 * (value + restWall[i]!));

@@ -12,7 +12,7 @@ import {
   physicalStatements,
   readPregnancy,
 } from "./conditions.ts";
-import { breastShapePreset, readBreasts } from "./intimate.ts";
+import { breastSplit, readBreasts } from "./intimate.ts";
 import type { FigureUserOverrides } from "./profile.ts";
 import {
   breastFromBustGirth,
@@ -24,12 +24,13 @@ import {
   readBust,
   readWeight,
 } from "./read.ts";
-import { canShowFigure, FIGURE_RANGE, type FigureSpec } from "./spec.ts";
+import { breastVolumeFor, canShowFigure, FIGURE_RANGE, type FigureSpec, sideOf } from "./spec.ts";
 import { bustInWords } from "./words.ts";
 
 // The notebook projection contains only measured values and change types.
 // Omission leaves an earlier layer alone. Null explicitly ends a change.
 const measurement = z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const implant = z.strictObject({ ml: measurement.exactOptional() }).nullable().exactOptional();
 const canonicalCup = /^EU (?:\d{2,3}(?:AA|[A-Z])|(?:AA|[A-Z]) cup)$/;
 const figureDevelopmentSchema = z.strictObject({
   pregnancy: z
@@ -45,6 +46,7 @@ const figureDevelopmentSchema = z.strictObject({
       augmented: z.boolean(),
       removed: z.literal(true).exactOptional(),
       addedMl: measurement.exactOptional(),
+      sides: z.strictObject({ left: implant, right: implant }).exactOptional(),
       totalMl: measurement.exactOptional(),
       estimatedMl: measurement.exactOptional(),
       cup: z.string().regex(canonicalCup).exactOptional(),
@@ -67,13 +69,66 @@ export const figureMemorySchema = z.strictObject({
   changes: z.array(figureDevelopmentSchema.extend({ id: z.uuid() })).max(CAST_LIMITS.sheetEntries),
 });
 
-function measuredChest(chest: NonNullable<FigureDevelopment["chest"]>) {
+type Chest = NonNullable<FigureDevelopment["chest"]>;
+
+/** Project only procedure state and quantities. A missing dose is distinct
+ * from a removal, even when the previous dose is known. */
+function implantChange({
+  sideImplants,
+  augmented,
+  implantMl,
+}: ReturnType<typeof breastVolumes>): FigureDevelopment["chest"] {
+  if (sideImplants) {
+    const sides: NonNullable<Chest["sides"]> = {};
+    for (const side of ["left", "right"] as const) {
+      const current = sideImplants[side];
+      if (current !== undefined)
+        sides[side] = current === null ? null : current.ml === undefined ? {} : { ml: current.ml };
+    }
+    return { augmented: !!(sides.left || sides.right), sides };
+  }
+  if (augmented === false) return null;
+  if (augmented) return { augmented, ...(implantMl === undefined ? {} : { addedMl: implantMl }) };
+}
+
+function implantAt(chest: FigureDevelopment["chest"], side: "left" | "right") {
+  if (chest === null || chest?.removed) return null;
+  if (chest?.sides) return chest.sides[side];
+  if (chest?.augmented) return chest.addedMl === undefined ? {} : { ml: chest.addedMl };
+}
+
+function measuredChest(chest: Chest) {
   return (
     chest.cup !== undefined ||
     chest.girth !== undefined ||
     chest.totalMl !== undefined ||
     chest.addedMl !== undefined
   );
+}
+
+function mergeChest(previous: FigureDevelopment["chest"], next: Chest | null) {
+  if (!next || next.removed) return next;
+  if (next.sides) {
+    const sides = { ...next.sides };
+    for (const side of ["left", "right"] as const) {
+      const prior = implantAt(previous, side);
+      const update = sides[side];
+      if (
+        prior !== undefined &&
+        (update === undefined || (prior && update && update.ml === undefined))
+      )
+        sides[side] = prior;
+    }
+    return { ...next, sides, augmented: !!(sides.left || sides.right) };
+  }
+  if (!next.augmented && previous?.sides)
+    return { ...next, sides: previous.sides, augmented: previous.augmented };
+  if (!next.augmented && (previous === null || previous?.removed))
+    return { ...next, removed: true as const };
+  if (!previous?.augmented) return next;
+  if (measuredChest(next) || (next.estimatedMl !== undefined && !measuredChest(previous)))
+    return { ...next, augmented: true };
+  return previous;
 }
 
 /** A later measurement replaces a size, without undoing a procedure.
@@ -99,16 +154,7 @@ export function mergeFigureChanges(
       }
       result.pregnancy = pregnancy;
     }
-    if (chest !== undefined) {
-      if (chest && !chest.augmented && (result.chest === null || result.chest?.removed))
-        result.chest = { ...chest, removed: true };
-      else if (!chest || chest.removed || !result.chest?.augmented) result.chest = chest;
-      else if (
-        measuredChest(chest) ||
-        (chest.estimatedMl !== undefined && !measuredChest(result.chest))
-      )
-        result.chest = { ...chest, augmented: true };
-    }
+    if (chest !== undefined) result.chest = mergeChest(result.chest, chest);
     if (waist !== undefined) {
       result.waist = waist;
       if (change.waistAtWeek === undefined) delete result.waistAtWeek;
@@ -140,11 +186,12 @@ function readChange(
       );
     const current = currentMeasurements(clause);
     const measures = cardMeasurements(current, field === "breasts" ? "field" : "prose");
-    const { augmented: implants, volume, implantMl } = measures;
-    if (implants === undefined && !resized && !field) continue;
-    if (implants === false) result.chest = null;
+    const { volume } = measures;
+    const procedure = implantChange(measures);
+    if (procedure === undefined && !resized && !field) continue;
+    if (procedure === null) result.chest = null;
     if (
-      implants ||
+      procedure ||
       field === "breasts" ||
       (resized &&
         (/\b(?:bust|breasts?|chest|bra|cups?)\b/i.test(clause) || readBust(current, 75, "prose")))
@@ -152,14 +199,15 @@ function readChange(
       // A replacement field can say "from ... to ...". Read the destination.
       const destination =
         current.split(/\b(?:now|resulting in|final size|increased to)\b/i).at(-1) ?? current;
-      const size = readBust(destination, 75, field === "breasts" || implants ? "field" : "prose");
+      const size = readBust(destination, 75, field === "breasts" || procedure ? "field" : "prose");
       const cup = size?.eu && canonicalCup.test(size.eu) ? size.eu : undefined;
-      if (implants || cup || volume !== undefined || measures.bustGirth !== null) {
+      if (procedure || cup || volume !== undefined || measures.bustGirth !== null) {
         const estimatedMl =
-          implants &&
+          procedure?.augmented &&
+          !procedure.sides &&
           !cup &&
           volume === undefined &&
-          implantMl === undefined &&
+          procedure.addedMl === undefined &&
           measures.bustGirth === null
             ? bustInWords(
                 appearanceCues(destination)
@@ -168,15 +216,13 @@ function readChange(
                   .join(", "),
               )
             : undefined;
-        result.chest = {
-          augmented: implants || result.chest?.augmented === true,
-          ...(result.chest === null && !implants ? { removed: true } : {}),
+        result.chest = mergeChest(result.chest, {
+          ...(procedure ?? { augmented: false }),
           ...(cup ? { cup } : {}),
           ...(volume === undefined ? {} : { totalMl: volume }),
           ...(estimatedMl === undefined ? {} : { estimatedMl }),
-          ...(implantMl === undefined || volume !== undefined ? {} : { addedMl: implantMl }),
           ...(measures.bustGirth === null ? {} : { girth: measures.bustGirth }),
-        };
+        });
       }
     }
     const recent =
@@ -326,12 +372,11 @@ export function cardFigureChanges(entry: CastSheetEntry, appearance: string): Fi
   const result: FigureDevelopment = current ? { pregnancy: current.stage } : {};
   const measured = breastVolumes(appearance);
   const chest =
-    measured.augmented === undefined ? breastVolumes(entry.anchor.breasts, "field") : measured;
-  if (chest.augmented)
-    result.chest = {
-      augmented: true,
-      ...(chest.implantMl === undefined ? {} : { addedMl: chest.implantMl }),
-    };
+    measured.augmented === undefined && !measured.sideImplants
+      ? breastVolumes(entry.anchor.breasts, "field")
+      : measured;
+  const procedure = implantChange(chest);
+  if (procedure?.augmented) result.chest = procedure;
   return result;
 }
 
@@ -397,11 +442,30 @@ export function developFigure(
     if (!unlocked) notes.push("abdomen locked");
   }
   const original = base.intimate.breasts;
-  const wasAugmented =
-    card.chest?.augmented === true ||
-    (original.shape === "augmented" && locks.intimate?.breastShape === undefined);
-  const removed = wasAugmented && (chest === null || chest?.removed);
-  const added = !wasAugmented && chest?.augmented;
+  const procedure = (side: "left" | "right") => {
+    const prior = implantAt(card.chest, side);
+    const current = implantAt(chest, side);
+    const profile = sideOf(original, side === "left" ? 1 : -1);
+    const present =
+      prior !== undefined
+        ? prior !== null
+        : profile.shape === "augmented" && locks.intimate?.breastShape === undefined;
+    const removed = present && current === null;
+    const added = !present && !!current;
+    const previousMl = present ? (prior?.ml ?? DEFAULT_IMPLANT_ML) : 0;
+    const nextMl = removed ? 0 : (current?.ml ?? (added ? DEFAULT_IMPLANT_ML : previousMl));
+    return {
+      side,
+      added,
+      removed,
+      delta: nextMl - previousMl,
+      estimated: added && current?.ml === undefined,
+    };
+  };
+  const left = procedure("left");
+  const right = procedure("right");
+  const removed = left.removed || right.removed;
+  const added = left.added || right.added;
   const hasBust = base.male < 0.75;
   const girth =
     chest?.girth === undefined ? null : Math.max(FIGURE_RANGE.bustGirth[0], chest.girth);
@@ -434,12 +498,6 @@ export function developFigure(
       chest?.totalMl ??
       cup?.ml ??
       (girth === null ? chest?.estimatedMl : breastFromBustGirth(girth, band));
-    const previousImplant = wasAugmented ? (card.chest?.addedMl ?? DEFAULT_IMPLANT_ML) : 0;
-    const extra = removed
-      ? -previousImplant
-      : chest?.augmented && (added || chest.addedMl !== undefined)
-        ? (chest.addedMl ?? DEFAULT_IMPLANT_ML) - previousImplant
-        : 0;
     // A card measurement includes growth up to that stage. When the
     // pregnancy ends, estimate the earlier size from the same curve.
     const measuredOnCard =
@@ -451,36 +509,66 @@ export function developFigure(
         ? Math.round((96 * (Math.min(40, pregnancy?.weeks ?? 0) - start)) / 40)
         : 0;
     const minimum = Math.min(FIGURE_RANGE.breast[0], base.breast);
-    const breast = Math.min(
-      FIGURE_RANGE.breast[1],
-      final ?? Math.max(minimum, base.breast + extra + growth),
-    );
-    if (breast !== base.breast || girth !== null) {
+    // Apply each dose to its own baseline before taking the editable mean.
+    // A replacement can change the split without changing that mean.
+    const split =
+      final === undefined &&
+      (left.delta !== right.delta ||
+        (original.measuredLeftShare !== undefined && left.delta !== 0));
+    const leftMl = Math.max(0, breastVolumeFor(base.breast, original, 1) + left.delta + growth);
+    const rightMl = Math.max(0, breastVolumeFor(base.breast, original, -1) + right.delta + growth);
+    const mean = split ? (leftMl + rightMl) / 2 : base.breast + left.delta + growth;
+    const breast = Math.min(FIGURE_RANGE.breast[1], final ?? Math.max(minimum, mean));
+    if (split && leftMl + rightMl > 0)
+      spec.intimate = {
+        ...base.intimate,
+        breasts: { ...original, ...breastSplit(leftMl, rightMl) },
+      };
+    if (breast !== base.breast || girth !== null || split) {
       spec.breast = breast;
       spec.proportions = { ...base.proportions, bustGirth: girth };
       hide.add("bust");
       const estimated =
         chest?.estimatedMl !== undefined ||
-        (final === undefined && (growth !== 0 || removed || chest?.addedMl === undefined)) ||
+        (final === undefined && (growth !== 0 || removed || left.estimated || right.estimated)) ||
         (girth !== null && !cup && !chest?.totalMl);
-      notes.push(
-        `${cup ? `${cup.eu} · ` : ""}${Number(breast.toFixed(1))} mL per side${estimated ? " (estimated)" : ""}`,
-      );
+      const ml = (value: number) => `${Number(value.toFixed(1))} mL`;
+      const size =
+        spec.intimate.breasts.measuredLeftShare === undefined
+          ? `${ml(breast)} per side`
+          : `Left ${ml(breastVolumeFor(breast, spec.intimate.breasts, 1))} · right ${ml(breastVolumeFor(breast, spec.intimate.breasts, -1))}`;
+      notes.push(`${cup ? `${cup.eu} · ` : ""}${size}${estimated ? " (estimated)" : ""}`);
     }
   }
   if (hasBust && (removed || added) && locks.intimate?.breastShape === undefined) {
-    const next = removed
-      ? readBreasts("", spec.breast, spec.age, spec.activity, spec.seed)
-      : { ...original, ...breastShapePreset("augmented"), shape: "augmented" as const };
-    spec.intimate = {
-      ...base.intimate,
-      breasts: {
-        ...next,
-        asymmetry: original.asymmetry,
-        ptosis: locks.intimate?.breastPtosis ?? next.ptosis,
-      },
+    const breasts = { ...spec.intimate.breasts };
+    const changedProfile = (remove: boolean, ml: number) => {
+      const { asymmetry: _split, ...next } = readBreasts(
+        remove ? "" : "augmented",
+        ml,
+        spec.age,
+        spec.activity,
+        spec.seed,
+      );
+      return { ...next, ptosis: locks.intimate?.breastPtosis ?? next.ptosis };
     };
-    notes.unshift(removed ? "Implants removed" : "Breast augmentation");
+    if ((left.added && right.added) || (left.removed && right.removed)) {
+      Object.assign(breasts, changedProfile(removed, spec.breast));
+      delete breasts.left;
+      delete breasts.right;
+    } else {
+      for (const change of [left, right]) {
+        if (change.removed && original.shape !== "augmented") delete breasts[change.side];
+        else if (change.added || change.removed) {
+          const ml = breastVolumeFor(spec.breast, breasts, change.side === "left" ? 1 : -1);
+          breasts[change.side] = changedProfile(change.removed, ml);
+        }
+      }
+    }
+    spec.intimate = { ...base.intimate, breasts };
+    if (removed)
+      notes.unshift(left.removed && right.removed ? "Implants removed" : "Implant removed");
+    if (added) notes.unshift("Breast augmentation");
   }
   if (notes.length === 0) return;
   spec.facts = base.facts.filter(({ key }) => !hide.has(key));

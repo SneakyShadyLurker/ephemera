@@ -9,7 +9,7 @@ import {
   notebookFigureChanges,
 } from "./developments.ts";
 import { cardHasFigures, figureAgeConflict, readAppearance, readFigure } from "./read.ts";
-import type { FigureSpec } from "./spec.ts";
+import { breastVolumeFor, type FigureSpec, sideOf } from "./spec.ts";
 
 type Looks = Partial<CastAnchor>;
 const person = (looks: Looks, gender: CastAnchor["gender"] = "female") => ({
@@ -368,6 +368,8 @@ describe("the bust", () => {
     ["massive 36GGs", "36GG"],
     ["massive breasts on her tiny frame", "massive"],
     ["massive, heavy breasts with tiny, pink nipples", "massive"],
+    ["breasts are full, a little saggy", "full"],
+    ["breasts are heavy with very little sag", "heavy"],
     ["small breasts with nipples (large, 8 mm)", "small"],
     ["large, spilling out of a cup", "large"],
     ["EU 85D, heavy, lactating 2 litres a day", "EU 85D"],
@@ -377,8 +379,85 @@ describe("the bust", () => {
     expect(ml(words)).toBe(ml(size));
   });
 
+  it("keeps the size and silhouette beside the noun they describe", () => {
+    const figure = fromText("She has huge torpedo-shaped boobies with tiny nipples.");
+    expect(figure.breast).toBe(ml("huge"));
+    expect(figure.intimate.breasts.shape).toBe("conical");
+    expect(figure.intimate.nipples.shape).toBe("petite");
+    expect(fromText("Her breasts are a little heavy.").breast).toBe(ml("heavy"));
+    const mixed = readFigure(
+      person({ breasts: "pendulous" }),
+      42,
+      undefined,
+      "Her breasts are full.",
+    );
+    expect(mixed.intimate.breasts.shape).toBe("relaxed");
+  });
+
+  it("changes just the named feature on each side of the chest", () => {
+    const { breasts, nipples } = drawn({
+      breasts:
+        "Mildly sagging breasts; flat nipples and dark brown, wide areolas; " +
+        "left breast has an inverted nipple; right areola small",
+    }).intimate;
+    expect(sideOf(breasts, 1).ptosis).toBe(sideOf(breasts, -1).ptosis);
+    expect(sideOf(nipples, 1)).toMatchObject({
+      shape: "inverted",
+      pigmentShift: nipples.pigmentShift,
+      areolaScale: nipples.areolaScale,
+    });
+    const right = sideOf(nipples, -1);
+    expect(right.shape).toBe("flat");
+    expect(right.areolaScale).toBeLessThan(nipples.areolaScale);
+  });
+
+  it("keeps lists of nipple adjectives off the breast and the opposite side", () => {
+    const spec = drawn({
+      breasts:
+        "Pendulous breasts; right nipple is dark brown, flat and left breast has a wide areola and a pointed, pale pink nipple",
+    });
+    expect(spec.breast).toBe(plain.breast);
+    expect(sideOf(spec.intimate.breasts, 1).shape).toBe("relaxed");
+    expect(spec.intimate.nipples).toMatchObject({
+      left: { shape: "conical", pigmentShift: -0.68 },
+      right: { shape: "flat", pigmentShift: 0.85 },
+    });
+    expect(fromText("Left nipple is inverted, tiny, perky breasts.").breast).toBe(ml("tiny"));
+  });
+
+  it("keeps a single implant on the named side through a cast reading", () => {
+    const appearance =
+      "Her breasts have flat nipples. Her left breast has a 350 cc anatomical implant and a puffy nipple. Her right breast is natural.";
+    const { anchor } = readAppearance(
+      person({ breasts: "350 mL implants per side" }).anchor,
+      appearance,
+    );
+    const before = fromText("");
+    const after = readFigure({ anchor }, 42, {
+      intimate: { breasts: { shape: "round", firmness: 0.96, ptosis: 0.08 } },
+    });
+    const volume = (s: FigureSpec, side: 1 | -1) =>
+      breastVolumeFor(s.breast, s.intimate.breasts, side);
+    expect(volume(after, 1)).toBeCloseTo(volume(before, 1) + 350);
+    expect(volume(after, -1)).toBeCloseTo(volume(before, -1));
+    expect(sideOf(after.intimate.breasts, 1).shape).toBe("augmented");
+    expect(sideOf(after.intimate.breasts, -1).firmness).toBe(
+      sideOf(before.intimate.breasts, -1).firmness,
+    );
+    expect(sideOf(after.intimate.nipples, 1).shape).toBe("puffy");
+    expect(sideOf(after.intimate.nipples, -1).shape).toBe("flat");
+  });
+
   it("adds an implant to what was there, and shows a cup as the card has it", () => {
     expect(ml("350 mL implants (700 mL total)")).toBe(ml("") + 350);
+    const round = fromText("She has 350 cc high-profile round breast implants.");
+    const sloped = fromText("She has 350 cc anatomical teardrop breast implants.");
+    expect(round.breast).toBeCloseTo(fromText("").breast + 350);
+    expect(sloped.breast).toBe(round.breast);
+    expect(sloped.intimate.breasts.shape).toBe("augmented");
+    expect(sloped.intimate.breasts.upperFullness).toBeLessThan(
+      round.intimate.breasts.upperFullness,
+    );
     const figure = drawn({ breasts: "EU 85D, round" });
     expect(fact(figure, "bust")).toEqual({ key: "bust", value: "EU 85D", from: "card" });
     expect(fact(drawn({ breasts: "large" }), "bust")?.from).toBe("estimate");
@@ -562,6 +641,9 @@ describe("the anatomy", () => {
 
   it.each([
     ["breasts", "breasts", "perky upturned breasts", "perky"],
+    ["breasts", "breasts", "youthful, pert bosom", "perky"],
+    ["breasts", "breasts", "not bullet-shaped, low hanging breasts", "relaxed"],
+    ["breasts", "breasts", "ptotic breasts with prominent nipples", "relaxed"],
     ["breasts", "breasts", "fake implants", "augmented"],
     ["breasts", "breasts", "teardrop breasts", "teardrop"],
     ["breasts", "breasts", "relaxed pendulous breasts", "relaxed"],
@@ -675,6 +757,29 @@ describe("current physical changes", () => {
     ["Mara Gray has a 66 cm waist, 93 cm hips.", [{ id: "two", waist: 66, hips: 93 }]],
   ])("takes the change from %j", (fact, changes) => {
     expect(said(fact)).toEqual(changes);
+  });
+
+  it("projects a one-sided procedure and its removal from the saved measurements", () => {
+    const placement = "Mara Gray got a 350 cc implant in her left breast.";
+    const removal = "Mara Gray had her breast implant removed.";
+    const natural = { ...fromText(""), statedAdult: true };
+    const fitted = { ...fromText(placement), statedAdult: true };
+    const card = cardFigureChanges(namesake, placement);
+    const project = (saved: FigureSpec, fact: string, prior = {}) =>
+      developFigure(saved, mergeFigureChanges(prior, said(fact)[0]), {}, prior)?.spec;
+    const added = project(natural, placement);
+    const restored = project(fitted, removal, card);
+    const volumes = (spec?: FigureSpec) =>
+      spec && [
+        breastVolumeFor(spec.breast, spec.intimate.breasts, 1),
+        breastVolumeFor(spec.breast, spec.intimate.breasts, -1),
+      ];
+    expect(volumes(added)).toEqual(volumes(fitted));
+    expect(added?.intimate.breasts.left?.shape).toBe("augmented");
+    expect(project(fitted, placement, card)).toBeUndefined();
+    expect(volumes(restored)).toEqual(volumes(natural));
+    expect(restored?.intimate.breasts.left).toBeUndefined();
+    expect(fromText(`${placement} ${removal}`).breast).toBe(natural.breast);
   });
 
   it("adds to the card's measurements only what they do not yet include", () => {

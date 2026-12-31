@@ -1,4 +1,10 @@
-import { FIGURE_RANGE, type FigureIntimate } from "@ephemera/core";
+import {
+  type BreastProfile,
+  breastVolumeFor,
+  FIGURE_RANGE,
+  type FigureIntimate,
+  sideOf,
+} from "@ephemera/core";
 import {
   areaAndNormals,
   areaNormals,
@@ -14,7 +20,7 @@ import {
   smooth,
   volume,
 } from "./model.ts";
-import { CHEST, section } from "./sections.ts";
+import { CHEST, poleHeight } from "./sections.ts";
 import type { Work } from "./work.ts";
 
 type Point = readonly [number, number];
@@ -393,6 +399,8 @@ export interface Mound {
   development: number;
   /** Weight per unit attachment area relative to the reference load, left and right. */
   loadScale: readonly [number, number];
+  /** Position along this side's fitted meridian, inferior -1 to superior +1. */
+  elevation: Float32Array;
   /** Outward height per skin vertex, in metres. */
   height: Float32Array;
   /** The direction each vertex rises in. */
@@ -479,47 +487,77 @@ export function axillaryFascia(ax: number, y: number, z: number): number {
 }
 
 /** Fullness and support shared by the free pole and its landmark. */
-function upperSupport(morph: BreastMorph): number {
+function upperSupport(morph: BreastProfile): number {
   return smooth(0.82, 1.24, morph.upperFullness) * morph.firmness;
 }
+
+// A supported implant can have a long upper slope. A mildly relaxed
+// envelope can still face forward. Vary those contours independently
+// of the material, using the same fitted pitch for the landmark.
+function chestSection({ shape, upperFullness, ptosis }: BreastProfile) {
+  const section = CHEST[shape];
+  const slope =
+    shape === "augmented"
+      ? smooth(1.34, 0.91, upperFullness)
+      : shape === "relaxed"
+        ? smooth(0.94, 0.36, ptosis)
+        : 0;
+  const reference = CHEST.teardrop;
+  return {
+    ...section,
+    slope,
+    length: mix(section.length, reference.length, slope),
+    taper: mix(section.taper, reference.taper, slope),
+    offset: mix(section.offset, reference.offset, slope),
+    pitch: mix(section.pitch, reference.pitch, slope),
+  };
+}
+
+const SAMPLE_RING = Array.from({ length: 6 }, (_, i) => {
+  const angle = (i * Math.PI) / 3;
+  return [Math.cos(angle), Math.sin(angle)] as const;
+});
 
 /** Fit one unloaded surface per side. All distances are in metres, volume in ml per side. */
 export function breasts(
   anatomy: Anatomy,
   P: Float32Array,
   ml: number,
-  morph: BreastMorph = DEFAULT_BREAST,
+  pair: BreastMorph = DEFAULT_BREAST,
   fatDepth?: Float32Array,
 ): Mound {
   const { skinCount: n, template: T } = anatomy.model;
   const height = new Float32Array(n);
   const direction = new Float32Array(3 * n);
+  const elevation = new Float32Array(n);
   // The editor also accepts volumes between zero and the first cup size.
   // Grow out of the flat attachment instead of changing roots at 1 mL.
   const development = smooth(0, FIGURE_RANGE.breast[0], ml);
   const loadScale: [number, number] = [1, 1];
-  if (ml <= 0) return { height, direction, development, loadScale };
+  if (ml <= 0) return { height, direction, development, loadScale, elevation };
   const placement = smooth(0, 2 * FIGURE_RANGE.breast[0], ml);
   const { normals: N, areas: area } = anatomy.areaAndNormals(P);
-  const { shape, projection, splay, spacing, ptosis, upperFullness, lowerFullness, conicality } =
-    morph;
-  const profile = CHEST[shape];
-  const implant = shape === "augmented";
-  // The fuller, firmer pole curves back toward its attachment. Keep
-  // the longer, sloping upper section of softer reference profiles.
-  const dome = upperSupport(morph);
-  const widthScale = profile.width / Math.cbrt(projection);
-  const taper = clamp((conicality - 0.65) / 0.8, 0, 1);
-  const sternalHalf = clamp(0.008 + spacing * 0.023, STERNAL_HALF, 0.024);
-  const sternalRamp = implant || shape === "closeSet" ? 0.014 : 0.018;
   const bQuads = anatomy.breastQuads;
   const baseVol = volume(P, bQuads);
   const scratchP = P.slice();
 
   for (const side of [1, -1] as const) {
+    const morph = sideOf(pair, side);
+    const { shape, projection, splay, spacing, ptosis, upperFullness, lowerFullness, conicality } =
+      morph;
+    const profile = chestSection(morph);
+    const implant = shape === "augmented";
+    // The fuller, firmer pole curves back toward its attachment. Keep
+    // the longer, sloping upper section of softer reference profiles.
+    const dome = upperSupport(morph);
+    const widthScale = profile.width / Math.cbrt(projection);
+    const taper = clamp((conicality - 0.65) / 0.8, 0, 1);
+    const sternalHalf = clamp(0.008 + spacing * 0.023, STERNAL_HALF, 0.024);
+    const sternalRamp = implant || shape === "closeSet" ? 0.014 : 0.018;
     // Split around the requested mean. Clipping each side independently would erase
     // the asymmetry at the upper and lower ends of the volume range.
-    const sideMl = ml * (1 + side * morph.asymmetry);
+    const sideMl = breastVolumeFor(ml, pair, side);
+    if (sideMl <= 0) continue;
     const targetSideVol = sideMl / 1e6;
     // With increasing load the apex descends in the gravity solve. Keep the
     // unloaded pole inside the thoracic attachment, clear of the lower tether.
@@ -537,7 +575,7 @@ export function breasts(
       1.231 +
         morph.heightOffset * 0.033 -
         ptosis * (0.018 - 0.009 * suspension) -
-        side * morph.asymmetry * 0.025,
+        side * pair.asymmetry * 0.025,
       placement,
     );
     const list: number[] = [];
@@ -595,7 +633,7 @@ export function breasts(
     const outerReach = radX * (1.025 + 0.1 * splay + 0.06 * Math.max(0, spacing));
     const upperSpan =
       1.13 + 0.15 * (upperFullness - 1) + mix(0.07 * round, 0.38 * (1.45 - morph.firmness), drape);
-    const lowerSpan = 0.945 + 0.17 * (lowerFullness - 1) - 0.06 * drape;
+    const lowerSpan = 0.953 + 0.19 * (lowerFullness - 1) - 0.06 * drape;
     const apexShiftU = splay * 0.13 * radX;
     const apexShiftY =
       (profile.offset + 0.074 * round - 0.035 * ptosis - 0.07 * drape * (1 - ptosis)) *
@@ -611,12 +649,12 @@ export function breasts(
     const tall = (cap * profile.length) / projection ** 0.18;
     const depthScale = projection ** (1 / 3 + 0.18);
     const medial = 0.14 * cap * inward;
-    let linVol = 0;
-    for (const v of list) {
+    const fall = smooth(1.23, 0.48, upperFullness) * drape * (0.6 + 0.4 * ptosis);
+    // Integrate the sculpt over a patch of the curved rib surface at each
+    // material control. This retains a rounded return even where a coarse
+    // column straddles the fold. The volume solve sees the integrated shape.
+    const sample = (v: number, dx: number, dy: number, dz: number, weight: number) => {
       const v3 = 3 * v;
-      const dx = P[v3]! - ox;
-      const dy = P[v3 + 1]! - oy;
-      const dz = P[v3 + 2]! - oz;
       const u = dx * latX + dz * latZ;
       const yRaw = dx * upX + dy * upY + dz * upZ;
       const y = yRaw / radY;
@@ -627,25 +665,23 @@ export function breasts(
       const xNorm = (u - apexShiftU * wApex) / reach;
       const yNorm = (yRaw - apexShiftY * wApex) / span;
       const r2 = xNorm * xNorm + yNorm * yNorm;
-      if (r2 >= 1) continue;
+      if (r2 >= 1) return yNorm;
       const r = Math.sqrt(r2);
       // Taper the longer superior span continuously around the sides,
       // keeping the zero slopes at the common peak and attachment.
-      const arc = r + drape * yNorm * smooth(0, 0.22, yNorm) * (1 - r);
-      const vertical = section(yNorm > 0 ? profile.upper : profile.lower, arc);
-      const across = section(profile.across, arc);
-      const outer = smooth(-0.55, 0.45, xNorm);
-      const lateral = across + outer * (0.42 + 0.16 * load) * across * (1 - across);
+      const top = smooth(-0.26, 0.26, yNorm);
+      const outer = smooth(-0.38, 0.38, xNorm);
+      const arc = r + 0.58 * drape * yNorm * smooth(0, 0.35, yNorm) * (1 - r);
+      const upper = poleHeight(profile.upper, arc);
+      const superior = profile.slope
+        ? mix(upper, poleHeight(CHEST.teardrop.upper, arc), profile.slope)
+        : upper;
+      const vertical = mix(poleHeight(profile.lower, arc), superior, top);
+      const across = mix(poleHeight(profile.medial, arc), poleHeight(profile.lateral, arc), outer);
       const diagonal = (yNorm * yNorm) / Math.max(r2, 1e-12);
-      const pole = mix(lowerFullness, upperFullness, smooth(-0.22, 0.22, yNorm));
-      const relief = mix(lateral, vertical, diagonal) ** (1 + 0.21 * (conicality - 0.94));
-      const fullness = 1 + 0.24 * (pole - 1) * smooth(0, 0.66, Math.abs(yNorm));
-      const tether = smooth(sternalHalf, sternalHalf + sternalRamp, Math.abs(T[v3]!));
-      // Thin the lateral tail as it meets the anterior axillary fold.
-      // A wide root must not project the full lobe onto the arm anchors.
-      const fascia = axillaryFascia(Math.abs(T[v3]!), T[v3 + 1]!, T[v3 + 2]!);
-      const axillary = smooth(0.025, 0.104, T[v3 + 2]!) * (1 - fascia);
-      const mask = tether * anatomy.breast[v]! * axillary;
+      const pole = mix(lowerFullness, upperFullness, top);
+      const relief = mix(across, vertical, diagonal) ** (1 + 0.32 * (conicality - 0.94));
+      const fullness = 1 + 0.29 * (pole - 1) * smooth(0, 0.66, Math.abs(yNorm));
       // Spread the volume around the ribs. A nearly parallel extrusion
       // leaves a narrow stalk, especially when the sternum clips one side.
       // Fan most across the chest and gently around the lower curve.
@@ -658,13 +694,26 @@ export function breasts(
       // Sweep a rounded pole outside the footprint. Its widest section
       // moves out as it grows to leave room for the opposite side. Bring
       // the back of the sweep into the same attachment as the scan curve.
-      const free = mobile * smooth(0, 0.2, relief);
+      const free = mobile * smooth(1, 0.61, r);
       const angle = Math.PI * r;
       const ring = Math.sin(angle);
       const radial = r > 0 ? ring / r : Math.PI;
-      const forward = mix(0.5 + 0.5 * Math.cos(angle), relief, 0.32) * fullness;
-      const acrossFree = breadth * (radial * xNorm * width + offset * (r < 0.5 ? 1 : ring));
-      const upFree = length * radial * yNorm * pole ** 0.35;
+      // The unsupported sweep keeps its own meridians. A sloping upper
+      // pole leaves room above the mass while a round one fills that space.
+      const forward = mix(0.5 + 0.5 * Math.cos(angle), relief, 0.71) * fullness;
+      // Let a loaded upper envelope narrow toward the ribs, with the
+      // greatest transverse expansion below the equator. The shift and
+      // section width fade together so the outer return stays tangent.
+      const hang = fall * smooth(-0.42, 0.68, yNorm);
+      const acrossFree =
+        breadth *
+        (1 + 0.08 * fall - 0.28 * hang) *
+        (radial * xNorm * width + offset * (r < 0.5 ? 1 : ring));
+      // On a long, yielding envelope more of the unloaded volume lies
+      // below the attachment. The wall stays put as the envelope fills.
+      const upFree =
+        length * radial * yNorm * pole ** 0.42 * (1 - 0.68 * hang) -
+        (0.2 * fall + 0.24 * drape * suspension) * forward;
       const raised = (relief * fullness) / long(ex, ey, ez);
       const dxFree = side * acrossFree + forward * (outX - side * 0.18) * 0.42;
       // At the fold, leave the ribcage almost normally before wrapping
@@ -683,9 +732,13 @@ export function breasts(
       // on that deeper base would fold the inner layer through itself.
       const base = Math.hypot(1, (fatDepth?.[v] ?? 0) / (0.75 * radius));
       const roll =
-        (drape * smooth(0.18, 0.82, -yNorm)) / (base * Math.hypot(1, (stress * stress - 1) / 5));
+        (drape * smooth(0.06, 0.92, -yNorm)) / (base * Math.hypot(1, (stress * stress - 1) / 5));
       let dyOut = dyBase * Math.cos(roll) - dzBase * Math.sin(roll);
-      let dzOut = Math.max(0.14 * dzBase, dzBase * Math.cos(roll) + dyBase * Math.sin(roll));
+      // Ease into the minimum clearance instead of clipping the sweep to
+      // a plane. The transition scales down with the attachment itself.
+      const turn = dzBase * Math.cos(roll) + dyBase * Math.sin(roll);
+      const gap = 0.14 * dzBase;
+      let dzOut = 0.5 * (turn + gap + Math.hypot(turn - gap, 0.18 * dzBase * roll));
       const returnMedial = smooth(0.24, 0.77, -xNorm) * smooth(0.5, 0.06, spacing);
       let dxOut = dxBase - (side * (0.43 + 0.12 * drape) * returnMedial * dzOut) / stress;
       if (round > 0) {
@@ -702,8 +755,42 @@ export function breasts(
         dxOut = mix(dxOut, (east * Math.cos(yaw) + front * Math.sin(yaw) - dx) / cap, join);
         dyOut = mix(dyOut, (north * Math.cos(pitch) + crown * outY - dy) / cap, join);
         const depth = 0.29 * cap + front * Math.cos(yaw) - east * Math.sin(yaw) - dz;
-        dzOut = mix(dzOut, Math.max(0.1 * dzOut, depth / cap), join);
+        const floor = 0.1 * dzOut;
+        const curve = depth / cap;
+        const capDepth = 0.5 * (curve + floor + Math.hypot(curve - floor, 0.24 * dzOut));
+        dzOut = mix(dzOut, capDepth, join);
       }
+      direction[v3]! += weight * dxOut;
+      direction[v3 + 1]! += weight * dyOut;
+      direction[v3 + 2]! += weight * dzOut;
+      return yNorm;
+    };
+    let linVol = 0;
+    for (const v of list) {
+      const v3 = 3 * v;
+      const dx = P[v3]! - ox;
+      const dy = P[v3 + 1]! - oy;
+      const dz = P[v3 + 2]! - oz;
+      // The centre and a six-point ring integrate quadratic variation
+      // isotropically. Size the footprint from local area, in metres.
+      const h = Math.min(0.009, 0.67 * Math.sqrt(area[v]!));
+      elevation[v] = clamp(sample(v, dx, dy, dz, 0.25), -1, 1);
+      for (const [a, b] of SAMPLE_RING) {
+        sample(
+          v,
+          dx + h * (a * latX + b * upX),
+          dy + h * b * upY,
+          dz + h * (a * latZ + b * upZ),
+          0.125,
+        );
+      }
+      const tether = smooth(sternalHalf, sternalHalf + sternalRamp, Math.abs(T[v3]!));
+      const fascia = axillaryFascia(Math.abs(T[v3]!), T[v3 + 1]!, T[v3 + 2]!);
+      const axillary = smooth(0.025, 0.104, T[v3 + 2]!) * (1 - fascia);
+      const mask = tether * anatomy.breast[v]! * axillary;
+      const dxOut = direction[v3]!;
+      const dyOut = direction[v3 + 1]!;
+      const dzOut = direction[v3 + 2]!;
       const lengthOut = long(dxOut, dyOut, dzOut);
       direction[v3] = mask * dxOut;
       direction[v3 + 1] = mask * dyOut;
@@ -763,7 +850,7 @@ export function breasts(
       scratchP[v3 + 2] = P[v3 + 2]!;
     }
   }
-  return { height, direction, development, loadScale };
+  return { height, direction, development, loadScale, elevation };
 }
 
 /**
@@ -779,12 +866,13 @@ export function breastLandmark(
   area: Float32Array,
   mound: Mound,
   side: 1 | -1,
-  morph: BreastMorph = DEFAULT_BREAST,
+  pair: BreastMorph = DEFAULT_BREAST,
 ): Point | null {
+  const morph = sideOf(pair, side);
   const { template: T, skinCount } = anatomy.model;
   const yaw = side * (0.285 + 0.76 * morph.splay + 0.06 * morph.spacing);
   const pitch =
-    CHEST[morph.shape].pitch - 0.09 * (morph.ptosis - 0.25) + 0.065 * upperSupport(morph);
+    chestSection(morph).pitch - 0.09 * (morph.ptosis - 0.25) + 0.065 * upperSupport(morph);
   const nx = Math.sin(yaw) * Math.cos(pitch);
   const ny = Math.sin(pitch);
   const nz = Math.cos(yaw) * Math.cos(pitch);
