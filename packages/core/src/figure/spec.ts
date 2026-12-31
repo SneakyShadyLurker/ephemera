@@ -88,7 +88,7 @@ export const DEFAULT_PROPORTIONS: FigureProportions = {
 export type Rgb = readonly [red: number, green: number, blue: number];
 
 export type HairTie = "loose" | "ponytail" | "bun" | "braid" | "twintails" | "braids";
-export type HairParting = "middle" | "side" | "back";
+type HairParting = "middle" | "side" | "back";
 
 export interface FigureHair {
   /** Optional for existing profiles and cuts defined only by their measurements. */

@@ -161,12 +161,11 @@ export interface ColoredCage {
   };
 }
 
-export const TAG_BREAST = 1 << 0;
 export const TAG_LEFT_THIGH = 1 << 1;
 export const TAG_RIGHT_THIGH = 1 << 2;
 export const TAG_BELLY = 1 << 3;
-export const TAG_LEFT_ARM = 1 << 4;
-export const TAG_RIGHT_ARM = 1 << 5;
+const TAG_LEFT_ARM = 1 << 4;
+const TAG_RIGHT_ARM = 1 << 5;
 export const TAG_POST_THIGH_L = 1 << 6;
 export const TAG_POST_THIGH_R = 1 << 7;
 export const TAG_TRUNK_LATERAL = 1 << 8;
@@ -1477,7 +1476,7 @@ function pushOutCapsule(
 }
 
 /**
- * Pure CPU reference implementation of the real-time XPBD Stable Neo-Hookean dynamic soft-tissue
+ * CPU counterpart of the real-time XPBD Stable Neo-Hookean dynamic soft-tissue
  * solver with momentum, viscous relative damping, Layer-0 fascial sliding, and multi-region
  * skin-to-skin contact. Mirrors `render/dynamics.ts` 1:1 so unit tests verify physics correctness
  * against Newton-FEM (`sim/tissue.ts`) without requiring headless WebGPU.
@@ -1615,23 +1614,6 @@ export class DynamicTissueCpu {
     this.updateKinematics(stand, true, 1 / 60);
   }
 
-  /** Resets cage nodes and velocities back to exact Newton-FEM standing equilibrium. */
-  reset(): void {
-    this.x.set(this.rig.settledCage);
-    this.xPrev.set(this.rig.settledCage);
-    this.v.fill(0);
-    this.kinOff.fill(0);
-    const stand = this.poser.evaluate(
-      this.rig.joints,
-      this.rig.standingQuats,
-      null,
-      this.rig.floorY,
-      undefined,
-      this.rig.ground,
-    );
-    this.updateKinematics(stand, true, 1 / 60);
-  }
-
   /** Rebases cage positions, wall history, and velocities cleanly onto a new pose after a clip switch or discontinuity. */
   rebase(frame: PoseFrame | null): EvaluatedPose {
     const pose = this.poser.evaluate(
@@ -1663,7 +1645,7 @@ export class DynamicTissueCpu {
   }
 
   /** Enforces unilateral muscle-wall non-penetration & strict monotone `Layer 0 < Layer 1 < Layer 2` ordering on interior columns only. */
-  private enforceLayers(ground = true, alpha?: number): void {
+  private enforceLayers(alpha?: number): void {
     const { baseNodes } = this.colored;
     const { x, wallNormal } = this;
     const { border } = this.model.cage;
@@ -1684,7 +1666,7 @@ export class DynamicTissueCpu {
         // The floor approach is a fraction of the full column depth.
         const old = this.borderPrev,
           next = this.borderTarget;
-        const penetration = ground ? Math.max(0, -mix(old[n2 + 1]!, next[n2 + 1]!, alpha)) : 0;
+        const penetration = Math.max(0, -mix(old[n2 + 1]!, next[n2 + 1]!, alpha));
         for (let l = 1; l <= LAYERS; l++) {
           const b = l === 1 ? n1 : n2;
           const ux = mix(old[b]! - old[i3]!, next[b]! - next[i3]!, alpha);
@@ -1717,10 +1699,9 @@ export class DynamicTissueCpu {
           }
         }
       }
-      if (ground) {
-        x[n2 + 1] = Math.max(0, x[n2 + 1]!);
-        x[n1 + 1] = Math.max(innerClearance(wy), x[n1 + 1]!);
-      }
+      x[n2 + 1] = Math.max(0, x[n2 + 1]!);
+      x[n1 + 1] = Math.max(innerClearance(wy), x[n1 + 1]!);
+
       let d2 = (x[n2]! - wx) * nx + (x[n2 + 1]! - wy) * ny + (x[n2 + 2]! - wz) * nz;
       if (d2 < 2 * MIN_LAYER_GAP) {
         const lift = 2 * MIN_LAYER_GAP - d2;
@@ -1745,17 +1726,15 @@ export class DynamicTissueCpu {
       }
       // Restoring the layer gaps can cross the floor again. Solve the
       // remaining gap along the floor, keeping the surface in contact.
-      if (ground) {
-        for (let l = 1; l <= LAYERS; l++) {
-          const b = l === 1 ? n1 : n2;
-          const floor = l === 1 ? innerClearance(wy) : 0;
-          const dy = floor - x[b + 1]!;
-          if (dy <= 0) continue;
-          const shift = (-ny * dy) / Math.max(MIN_FLOOR_TANGENT_SQ, nx * nx + nz * nz);
-          x[b]! += shift * nx;
-          x[b + 1] = floor;
-          x[b + 2]! += shift * nz;
-        }
+      for (let l = 1; l <= LAYERS; l++) {
+        const b = l === 1 ? n1 : n2;
+        const floor = l === 1 ? innerClearance(wy) : 0;
+        const dy = floor - x[b + 1]!;
+        if (dy <= 0) continue;
+        const shift = (-ny * dy) / Math.max(MIN_FLOOR_TANGENT_SQ, nx * nx + nz * nz);
+        x[b]! += shift * nx;
+        x[b + 1] = floor;
+        x[b + 2]! += shift * nz;
       }
     }
   }
@@ -2525,22 +2504,8 @@ export class DynamicTissueCpu {
     }
   }
 
-  /**
-   * Advances dynamic soft tissue by `dtFrame` seconds for `frame` using `substeps` XPBD substeps.
-   * Pass `allowSlide = false` and `allowContact = true` to verify exact static settling vs `Tissue`.
-   */
-  step(
-    frame: PoseFrame | null,
-    dtFrame: number,
-    options: {
-      substeps?: number;
-      damping?: number;
-      allowSlide?: boolean;
-      allowContact?: boolean;
-    } = {},
-  ): EvaluatedPose {
-    const allowSlide = options.allowSlide ?? true;
-    const allowContact = options.allowContact ?? true;
+  /** Advances dynamic soft tissue by `dtFrame` seconds for `frame`. */
+  step(frame: PoseFrame | null, dtFrame: number): EvaluatedPose {
     const pose = this.poser.evaluate(
       this.rig.joints,
       this.rig.standingQuats,
@@ -2550,7 +2515,7 @@ export class DynamicTissueCpu {
       this.rig.ground,
     );
     const clampedFrame = clamp(dtFrame, 1e-4, 1 / 30);
-    const substeps = options.substeps ?? motionSubsteps(clampedFrame);
+    const substeps = motionSubsteps(clampedFrame);
     this.updateKinematics(pose, false, clampedFrame);
 
     const {
@@ -2670,7 +2635,7 @@ export class DynamicTissueCpu {
         const wtx = mix(wallPrev[i3]!, wallTarget[i3]!, alpha);
         const wty = mix(wallPrev[i3 + 1]!, wallTarget[i3 + 1]!, alpha);
         const wtz = mix(wallPrev[i3 + 2]!, wallTarget[i3 + 2]!, alpha);
-        const slip = allowSlide ? nodeSlip[i]! : 0;
+        const slip = nodeSlip[i]!;
 
         if (border[i] || slip <= 0.02) {
           xPrev[i3] = x[i3]!;
@@ -2715,7 +2680,7 @@ export class DynamicTissueCpu {
 
       this.relaxColumns(dt, invDt2);
       halfTether(alpha, false);
-      this.solveElements(invDt2, allowSlide);
+      this.solveElements(invDt2);
 
       // 3. Graph-colored tension-only skin membrane fibres (slack skin wrinkles instead of pushing back).
       for (const batch of fibreBatches) {
@@ -2749,250 +2714,246 @@ export class DynamicTissueCpu {
       }
 
       // 4. Layer-0 fascial surface constraint: stick strictly to muscle-wall tangent plane with bounded tangential slip.
-      if (allowSlide) {
-        for (let i = 0; i < baseNodes; i++) {
-          const slip = nodeSlip[i]!;
-          if (border[i] || slip <= 0.02) continue;
-          const i3 = 3 * i;
-          const wtx = mix(wallPrev[i3]!, wallTarget[i3]!, alpha);
-          const wty = mix(wallPrev[i3 + 1]!, wallTarget[i3 + 1]!, alpha);
-          const wtz = mix(wallPrev[i3 + 2]!, wallTarget[i3 + 2]!, alpha);
-          const nx = wallNormal[i3]!;
-          const ny = wallNormal[i3 + 1]!;
-          const nz = wallNormal[i3 + 2]!;
-          const rx = x[i3]! - wtx;
-          const ry = x[i3 + 1]! - wty;
-          const rz = x[i3 + 2]! - wtz;
-          const dn = rx * nx + ry * ny + rz * nz;
-          // Project out normal separation/penetration; keep tangential fascial glide damped by retaining tether.
-          let tx = rx - dn * nx;
-          let ty = ry - dn * ny;
-          let tz = rz - dn * nz;
-          const tether = 1 / (1 + 26 * (1 - 0.72 * slip) * dt);
-          tx *= tether;
-          ty *= tether;
-          tz *= tether;
-          const tLen = long(tx, ty, tz);
-          const maxGlide = 0.018 * slip;
-          if (tLen > maxGlide && tLen > 1e-8) {
-            const sc = maxGlide / tLen;
-            tx *= sc;
-            ty *= sc;
-            tz *= sc;
-          }
-          x[i3] = wtx + tx;
-          x[i3 + 1] = wty + ty;
-          x[i3 + 2] = wtz + tz;
+      for (let i = 0; i < baseNodes; i++) {
+        const slip = nodeSlip[i]!;
+        if (border[i] || slip <= 0.02) continue;
+        const i3 = 3 * i;
+        const wtx = mix(wallPrev[i3]!, wallTarget[i3]!, alpha);
+        const wty = mix(wallPrev[i3 + 1]!, wallTarget[i3 + 1]!, alpha);
+        const wtz = mix(wallPrev[i3 + 2]!, wallTarget[i3 + 2]!, alpha);
+        const nx = wallNormal[i3]!;
+        const ny = wallNormal[i3 + 1]!;
+        const nz = wallNormal[i3 + 2]!;
+        const rx = x[i3]! - wtx;
+        const ry = x[i3 + 1]! - wty;
+        const rz = x[i3 + 2]! - wtz;
+        const dn = rx * nx + ry * ny + rz * nz;
+        // Project out normal separation/penetration; keep tangential fascial glide damped by retaining tether.
+        let tx = rx - dn * nx;
+        let ty = ry - dn * ny;
+        let tz = rz - dn * nz;
+        const tether = 1 / (1 + 26 * (1 - 0.72 * slip) * dt);
+        tx *= tether;
+        ty *= tether;
+        tz *= tether;
+        const tLen = long(tx, ty, tz);
+        const maxGlide = 0.018 * slip;
+        if (tLen > maxGlide && tLen > 1e-8) {
+          const sc = maxGlide / tLen;
+          tx *= sc;
+          ty *= sc;
+          tz *= sc;
         }
+        x[i3] = wtx + tx;
+        x[i3 + 1] = wty + ty;
+        x[i3 + 2] = wtz + tz;
       }
 
       halfTether(alpha, true);
 
       // 5. Dynamic multi-region skin-to-skin & self-contact folds.
-      if (allowContact) {
-        interpolate(planes, oldPlanes, newPlanes, alpha);
-        interpolate(wj, previous.worldJoints, pose.worldJoints, alpha);
-        arms.set(wj.subarray(3 * this.jLArm, 3 * this.jLArm + 3), 0);
-        arms.set(wj.subarray(3 * this.jLElb, 3 * this.jLElb + 3), 3);
-        arms.set(wj.subarray(3 * this.jRArm, 3 * this.jRArm + 3), 6);
-        arms.set(wj.subarray(3 * this.jRElb, 3 * this.jRElb + 3), 9);
-        this.palms.resolve(x, xPrev, wallNormal, rig.palmRate, dt, alpha, 1 / substeps);
-        resolvePatches(rig.patches, x, xPrev, this.contactSurface, invDt2, arms);
-        const slope = contactSlope(rig.breastSites, x, trunkField?.sternumZ ?? 0, spine2ToStand);
-        const skinBase = LAYERS * baseNodes;
-        for (let i = 0; i < baseNodes; i++) {
-          if (border[i]) continue;
-          const s3 = 3 * (skinBase + i);
-          let px = x[s3]!;
-          let py = x[s3 + 1]!;
-          let pz = x[s3 + 2]!;
+      interpolate(planes, oldPlanes, newPlanes, alpha);
+      interpolate(wj, previous.worldJoints, pose.worldJoints, alpha);
+      arms.set(wj.subarray(3 * this.jLArm, 3 * this.jLArm + 3), 0);
+      arms.set(wj.subarray(3 * this.jLElb, 3 * this.jLElb + 3), 3);
+      arms.set(wj.subarray(3 * this.jRArm, 3 * this.jRArm + 3), 6);
+      arms.set(wj.subarray(3 * this.jRElb, 3 * this.jRElb + 3), 9);
+      this.palms.resolve(x, xPrev, wallNormal, rig.palmRate, dt, alpha, 1 / substeps);
+      resolvePatches(rig.patches, x, xPrev, this.contactSurface, invDt2, arms);
+      const slope = contactSlope(rig.breastSites, x, trunkField?.sternumZ ?? 0, spine2ToStand);
+      const skinBase = LAYERS * baseNodes;
+      for (let i = 0; i < baseNodes; i++) {
+        if (border[i]) continue;
+        const s3 = 3 * (skinBase + i);
+        let px = x[s3]!;
+        let py = x[s3 + 1]!;
+        let pz = x[s3 + 2]!;
 
-          const limit = rig.medial[i]!;
-          // 5a. Breast-to-ribcage inframammary contact + medial breast-to-breast cleavage contact.
-          if (overhang[i] && trunkField !== null) {
-            // Map live point to standing spine_3 space in a single transform (`M_stand * M_live⁻¹`), matching GPU 1:1.
-            const sx =
-              spine2ToStand[0]! * px +
-              spine2ToStand[4]! * py +
-              spine2ToStand[8]! * pz +
-              spine2ToStand[12]!;
-            const sy =
-              spine2ToStand[1]! * px +
-              spine2ToStand[5]! * py +
-              spine2ToStand[9]! * pz +
-              spine2ToStand[13]!;
-            const sz =
-              spine2ToStand[2]! * px +
-              spine2ToStand[6]! * py +
-              spine2ToStand[10]! * pz +
-              spine2ToStand[14]!;
+        const limit = rig.medial[i]!;
+        // 5a. Breast-to-ribcage inframammary contact + medial breast-to-breast cleavage contact.
+        if (overhang[i] && trunkField !== null) {
+          // Map live point to standing spine_3 space in a single transform (`M_stand * M_live⁻¹`), matching GPU 1:1.
+          const sx =
+            spine2ToStand[0]! * px +
+            spine2ToStand[4]! * py +
+            spine2ToStand[8]! * pz +
+            spine2ToStand[12]!;
+          const sy =
+            spine2ToStand[1]! * px +
+            spine2ToStand[5]! * py +
+            spine2ToStand[9]! * pz +
+            spine2ToStand[13]!;
+          const sz =
+            spine2ToStand[2]! * px +
+            spine2ToStand[6]! * py +
+            spine2ToStand[10]! * pz +
+            spine2ToStand[14]!;
 
-            let pushedX = sx,
-              pushedY = sy,
-              pushedZ = sz;
-            const normal = this.contactNormal;
-            const depth = trunkContact(trunkField, sx, sy, sz, normal);
-            let hit = depth > 0;
-            if (hit) {
-              // Slip relative to the moving chest, expressed in the same
-              // standing frame as the obstacle. Limit drag by normal load.
-              const wall = 3 * i;
-              const dx = px - xPrev[s3]! - (wallTarget[wall]! - wallPrev[wall]!) / substeps;
-              const dy =
-                py - xPrev[s3 + 1]! - (wallTarget[wall + 1]! - wallPrev[wall + 1]!) / substeps;
-              const dz =
-                pz - xPrev[s3 + 2]! - (wallTarget[wall + 2]! - wallPrev[wall + 2]!) / substeps;
-              const rx = spine2ToStand[0]! * dx + spine2ToStand[4]! * dy + spine2ToStand[8]! * dz;
-              const ry = spine2ToStand[1]! * dx + spine2ToStand[5]! * dy + spine2ToStand[9]! * dz;
-              const rz = spine2ToStand[2]! * dx + spine2ToStand[6]! * dy + spine2ToStand[10]! * dz;
-              const [nx, ny, nz] = [normal[0]!, normal[1]!, normal[2]!];
-              const along = rx * nx + ry * ny + rz * nz;
-              const tx = rx - along * nx,
-                ty = ry - along * ny,
-                tz = rz - along * nz;
-              const push = Math.min(depth, MAX_CONTACT_STEP);
-              const stick = Math.min(1, (SKIN_FRICTION * push) / Math.max(1e-8, long(tx, ty, tz)));
-              pushedX += push * nx - stick * tx;
-              pushedY += push * ny - stick * ty;
-              pushedZ += push * nz - stick * tz;
-            }
-            // Transfer normal momentum across the moving contact patch.
-            const lever = Math.max(0, pushedZ - trunkField.sternumZ);
-            const depthX = slope * lever + limit - pushedX;
-            if (depthX * limit > 0) {
-              const push = lever ? depthX / (1 + slope * slope) : depthX;
-              pushedX += push;
-              if (lever) pushedZ -= slope * push;
-              hit = true;
-            }
-            if (hit) {
-              // Transform only the reaction by the transpose. An
-              // interpolated rotation and its transpose need not cancel.
-              const dx = pushedX - sx,
-                dy = pushedY - sy,
-                dz = pushedZ - sz;
-              px += spine2ToStand[0]! * dx + spine2ToStand[1]! * dy + spine2ToStand[2]! * dz;
-              py += spine2ToStand[4]! * dx + spine2ToStand[5]! * dy + spine2ToStand[6]! * dz;
-              pz += spine2ToStand[8]! * dx + spine2ToStand[9]! * dy + spine2ToStand[10]! * dz;
-              x[s3] = px;
-              x[s3 + 1] = py;
-              x[s3 + 2] = pz;
-            }
+          let pushedX = sx,
+            pushedY = sy,
+            pushedZ = sz;
+          const normal = this.contactNormal;
+          const depth = trunkContact(trunkField, sx, sy, sz, normal);
+          let hit = depth > 0;
+          if (hit) {
+            // Slip relative to the moving chest, expressed in the same
+            // standing frame as the obstacle. Limit drag by normal load.
+            const wall = 3 * i;
+            const dx = px - xPrev[s3]! - (wallTarget[wall]! - wallPrev[wall]!) / substeps;
+            const dy =
+              py - xPrev[s3 + 1]! - (wallTarget[wall + 1]! - wallPrev[wall + 1]!) / substeps;
+            const dz =
+              pz - xPrev[s3 + 2]! - (wallTarget[wall + 2]! - wallPrev[wall + 2]!) / substeps;
+            const rx = spine2ToStand[0]! * dx + spine2ToStand[4]! * dy + spine2ToStand[8]! * dz;
+            const ry = spine2ToStand[1]! * dx + spine2ToStand[5]! * dy + spine2ToStand[9]! * dz;
+            const rz = spine2ToStand[2]! * dx + spine2ToStand[6]! * dy + spine2ToStand[10]! * dz;
+            const [nx, ny, nz] = [normal[0]!, normal[1]!, normal[2]!];
+            const along = rx * nx + ry * ny + rz * nz;
+            const tx = rx - along * nx,
+              ty = ry - along * ny,
+              tz = rz - along * nz;
+            const push = Math.min(depth, MAX_CONTACT_STEP);
+            const stick = Math.min(1, (SKIN_FRICTION * push) / Math.max(1e-8, long(tx, ty, tz)));
+            pushedX += push * nx - stick * tx;
+            pushedY += push * ny - stick * ty;
+            pushedZ += push * nz - stick * tz;
           }
-
-          const tag = contactTag[i]!;
-          const glute = !overhang[i] && limit !== 0;
-          if (tag === 0 && !glute && !overhang[i]) continue;
-
-          // 5b. The thigh separator tilts with the knees independently of the pelvis.
-          if (glute || (tag & (TAG_LEFT_THIGH | TAG_RIGHT_THIGH)) !== 0) {
-            const bound = glute ? limit : (tag & TAG_LEFT_THIGH) !== 0 ? 0.0025 : -0.0025;
-            const o = glute ? 0 : 4;
-            const nx = planes[o]!,
-              ny = planes[o + 1]!,
-              nz = planes[o + 2]!;
-            const delta = bound - (nx * px + ny * py + nz * pz + planes[o + 3]!);
-            if (delta * bound > 0) {
-              px += nx * delta;
-              py += ny * delta;
-              pz += nz * delta;
-              x[s3] = px;
-              x[s3 + 1] = py;
-              x[s3 + 2] = pz;
-            }
+          // Transfer normal momentum across the moving contact patch.
+          const lever = Math.max(0, pushedZ - trunkField.sternumZ);
+          const depthX = slope * lever + limit - pushedX;
+          if (depthX * limit > 0) {
+            const push = lever ? depthX / (1 + slope * slope) : depthX;
+            pushedX += push;
+            if (lever) pushedZ -= slope * push;
+            hit = true;
           }
-
-          // 5c. Abdomen and breast overhang against the thighs during flexion.
-          if ((tag & TAG_BELLY) !== 0 || overhang[i]) {
-            for (const [leg, knee] of [
-              [this.jLLeg, this.jLKnee],
-              [this.jRLeg, this.jRKnee],
-            ] as const) {
-              if (
-                pushOutCapsule(
-                  x[s3]!,
-                  x[s3 + 1]!,
-                  x[s3 + 2]!,
-                  wj[3 * leg]!,
-                  wj[3 * leg + 1]!,
-                  wj[3 * leg + 2]!,
-                  wj[3 * knee]!,
-                  wj[3 * knee + 1]!,
-                  wj[3 * knee + 2]!,
-                  radii.thigh,
-                  x,
-                  s3,
-                )
-              ) {
-                px = x[s3]!;
-                py = x[s3 + 1]!;
-                pz = x[s3 + 2]!;
-              }
-            }
+          if (hit) {
+            // Transform only the reaction by the transpose. An
+            // interpolated rotation and its transpose need not cancel.
+            const dx = pushedX - sx,
+              dy = pushedY - sy,
+              dz = pushedZ - sz;
+            px += spine2ToStand[0]! * dx + spine2ToStand[1]! * dy + spine2ToStand[2]! * dz;
+            py += spine2ToStand[4]! * dx + spine2ToStand[5]! * dy + spine2ToStand[6]! * dz;
+            pz += spine2ToStand[8]! * dx + spine2ToStand[9]! * dy + spine2ToStand[10]! * dz;
+            x[s3] = px;
+            x[s3 + 1] = py;
+            x[s3 + 2] = pz;
           }
+        }
 
-          // 5d. Posterior thigh / hamstring-to-calf contact during deep knee flexion.
-          if ((tag & TAG_POST_THIGH_L) !== 0) {
-            pushOutCapsule(
-              px,
-              py,
-              pz,
-              wj[3 * this.jLKnee]!,
-              wj[3 * this.jLKnee + 1]!,
-              wj[3 * this.jLKnee + 2]!,
-              wj[3 * this.jLFoot]!,
-              wj[3 * this.jLFoot + 1]!,
-              wj[3 * this.jLFoot + 2]!,
-              radii.shin,
-              x,
-              s3,
-            );
-          } else if ((tag & TAG_POST_THIGH_R) !== 0) {
-            pushOutCapsule(
-              px,
-              py,
-              pz,
-              wj[3 * this.jRKnee]!,
-              wj[3 * this.jRKnee + 1]!,
-              wj[3 * this.jRKnee + 2]!,
-              wj[3 * this.jRFoot]!,
-              wj[3 * this.jRFoot + 1]!,
-              wj[3 * this.jRFoot + 2]!,
-              radii.shin,
-              x,
-              s3,
-            );
+        const tag = contactTag[i]!;
+        const glute = !overhang[i] && limit !== 0;
+        if (tag === 0 && !glute && !overhang[i]) continue;
+
+        // 5b. The thigh separator tilts with the knees independently of the pelvis.
+        if (glute || (tag & (TAG_LEFT_THIGH | TAG_RIGHT_THIGH)) !== 0) {
+          const bound = glute ? limit : (tag & TAG_LEFT_THIGH) !== 0 ? 0.0025 : -0.0025;
+          const o = glute ? 0 : 4;
+          const nx = planes[o]!,
+            ny = planes[o + 1]!,
+            nz = planes[o + 2]!;
+          const delta = bound - (nx * px + ny * py + nz * pz + planes[o + 3]!);
+          if (delta * bound > 0) {
+            px += nx * delta;
+            py += ny * delta;
+            pz += nz * delta;
+            x[s3] = px;
+            x[s3 + 1] = py;
+            x[s3 + 2] = pz;
           }
+        }
 
-          // 5e. Lateral trunk / outer breast against upper-arm capsules.
-          if ((tag & TAG_TRUNK_LATERAL) !== 0 || overhang[i]) {
-            const armRadius = radii.arm * armCapsuleScale(rig.axillaryTether[i]!);
-            for (const [arm, elb] of [
-              [this.jLArm, this.jLElb],
-              [this.jRArm, this.jRElb],
-            ] as const) {
+        // 5c. Abdomen and breast overhang against the thighs during flexion.
+        if ((tag & TAG_BELLY) !== 0 || overhang[i]) {
+          for (const [leg, knee] of [
+            [this.jLLeg, this.jLKnee],
+            [this.jRLeg, this.jRKnee],
+          ] as const) {
+            if (
               pushOutCapsule(
                 x[s3]!,
                 x[s3 + 1]!,
                 x[s3 + 2]!,
-                wj[3 * arm]!,
-                wj[3 * arm + 1]!,
-                wj[3 * arm + 2]!,
-                wj[3 * elb]!,
-                wj[3 * elb + 1]!,
-                wj[3 * elb + 2]!,
-                armRadius,
+                wj[3 * leg]!,
+                wj[3 * leg + 1]!,
+                wj[3 * leg + 2]!,
+                wj[3 * knee]!,
+                wj[3 * knee + 1]!,
+                wj[3 * knee + 2]!,
+                radii.thigh,
                 x,
                 s3,
-              );
+              )
+            ) {
+              px = x[s3]!;
+              py = x[s3 + 1]!;
+              pz = x[s3 + 2]!;
             }
+          }
+        }
+
+        // 5d. Posterior thigh / hamstring-to-calf contact during deep knee flexion.
+        if ((tag & TAG_POST_THIGH_L) !== 0) {
+          pushOutCapsule(
+            px,
+            py,
+            pz,
+            wj[3 * this.jLKnee]!,
+            wj[3 * this.jLKnee + 1]!,
+            wj[3 * this.jLKnee + 2]!,
+            wj[3 * this.jLFoot]!,
+            wj[3 * this.jLFoot + 1]!,
+            wj[3 * this.jLFoot + 2]!,
+            radii.shin,
+            x,
+            s3,
+          );
+        } else if ((tag & TAG_POST_THIGH_R) !== 0) {
+          pushOutCapsule(
+            px,
+            py,
+            pz,
+            wj[3 * this.jRKnee]!,
+            wj[3 * this.jRKnee + 1]!,
+            wj[3 * this.jRKnee + 2]!,
+            wj[3 * this.jRFoot]!,
+            wj[3 * this.jRFoot + 1]!,
+            wj[3 * this.jRFoot + 2]!,
+            radii.shin,
+            x,
+            s3,
+          );
+        }
+
+        // 5e. Lateral trunk / outer breast against upper-arm capsules.
+        if ((tag & TAG_TRUNK_LATERAL) !== 0 || overhang[i]) {
+          const armRadius = radii.arm * armCapsuleScale(rig.axillaryTether[i]!);
+          for (const [arm, elb] of [
+            [this.jLArm, this.jLElb],
+            [this.jRArm, this.jRElb],
+          ] as const) {
+            pushOutCapsule(
+              x[s3]!,
+              x[s3 + 1]!,
+              x[s3 + 2]!,
+              wj[3 * arm]!,
+              wj[3 * arm + 1]!,
+              wj[3 * arm + 2]!,
+              wj[3 * elb]!,
+              wj[3 * elb + 1]!,
+              wj[3 * elb + 2]!,
+              armRadius,
+              x,
+              s3,
+            );
           }
         }
       }
 
       // 5f-g. Enforce strict monotone layer separation on interior columns BEFORE strict star-guarded live recovery
       // (locked border & all Layer-0 wall nodes stay exact; zero previously positive incident cells can flip).
-      this.enforceLayers(allowContact, alpha);
+      this.enforceLayers(alpha);
       this.solveStarRecovery(this.x, RECOVERY_SWEEPS, true, true, RECOVERY.live.maxStep);
 
       // 6. Each layer has its own transport velocity. Using the wall's
@@ -3000,7 +2961,7 @@ export class DynamicTissueCpu {
       const invDt = 1 / dt;
       const maxVel = 3.5;
       for (let i = 0; i < baseNodes; i++) {
-        const loss = (options.damping ?? rig.damping[i]!) * dt;
+        const loss = rig.damping[i]! * dt;
         const dampFactor = Math.exp(-loss);
         for (let l = 0; l <= LAYERS; l++) {
           const nIdx = l * baseNodes + i;
@@ -3008,7 +2969,7 @@ export class DynamicTissueCpu {
           const vkx = (borderTarget[n3]! - borderPrev[n3]!) * invDtFrame;
           const vky = (borderTarget[n3 + 1]! - borderPrev[n3 + 1]!) * invDtFrame;
           const vkz = (borderTarget[n3 + 2]! - borderPrev[n3 + 2]!) * invDtFrame;
-          if (border[i] || (l === 0 && (!allowSlide || nodeSlip[i]! <= 0.02))) {
+          if (border[i] || (l === 0 && nodeSlip[i]! <= 0.02)) {
             v[n3] = vkx;
             v[n3 + 1] = vky;
             v[n3 + 2] = vkz;
@@ -3079,9 +3040,9 @@ export class DynamicTissueCpu {
     }
   }
 
-  private solveElements(invDt2: number, allowSlide: boolean): void {
+  private solveElements(invDt2: number): void {
     const { colored, rig, x } = this;
-    const { baseNodes, tetBatches, tetNodes } = colored;
+    const { tetBatches, tetNodes } = colored;
     const { tetInvRest, tetMat, nodeInvMass } = rig;
     // Coupled stable Neo-Hookean XPBD. The distortional and pressure
     // constraints share a gradient at rest. Solve their 2x2 system together
@@ -3099,10 +3060,10 @@ export class DynamicTissueCpu {
         const ib = tetNodes[o4 + 1]!;
         const ic = tetNodes[o4 + 2]!;
         const id = tetNodes[o4 + 3]!;
-        const wa = allowSlide || ia >= baseNodes ? nodeInvMass[ia]! : 0;
-        const wb = allowSlide || ib >= baseNodes ? nodeInvMass[ib]! : 0;
-        const wc = allowSlide || ic >= baseNodes ? nodeInvMass[ic]! : 0;
-        const wd = allowSlide || id >= baseNodes ? nodeInvMass[id]! : 0;
+        const wa = nodeInvMass[ia]!;
+        const wb = nodeInvMass[ib]!;
+        const wc = nodeInvMass[ic]!;
+        const wd = nodeInvMass[id]!;
         if (wa + wb + wc + wd === 0) continue;
 
         const a3 = 3 * ia;
@@ -3256,102 +3217,6 @@ export class DynamicTissueCpu {
         x[d3 + 2]! += limit * d3z;
       }
     }
-  }
-
-  /** Computes current minimum & mean tetrahedral volume Jacobian `det(F)`, active inversions, and signed adjacent-layer gaps. */
-  volumeStats(): {
-    minJ: number;
-    meanJ: number;
-    maxSlideMm: number;
-    activeTets: number;
-    invertedCount: number;
-    invertedVolCm3: number;
-    minLayerGapMm: number;
-  } {
-    const { tetNodes, tetCount, baseNodes } = this.colored;
-    const { tetInvRest, tetMat } = this.rig;
-    const { x, wallTarget, wallNormal } = this;
-    let minJ = Infinity;
-    let sumJ = 0;
-    let count = 0;
-    let invertedCount = 0;
-    let invertedVol = 0;
-    for (let e = 0; e < tetCount; e++) {
-      const vol = tetMat[4 * e]!;
-      if (vol <= 0) continue;
-      const o4 = 4 * e;
-      const a = 3 * tetNodes[o4]!;
-      const b = 3 * tetNodes[o4 + 1]!;
-      const c = 3 * tetNodes[o4 + 2]!;
-      const d = 3 * tetNodes[o4 + 3]!;
-      const o9 = 9 * e;
-      const b0 = tetInvRest[o9]!;
-      const b1 = tetInvRest[o9 + 1]!;
-      const b2 = tetInvRest[o9 + 2]!;
-      const b3 = tetInvRest[o9 + 3]!;
-      const b4 = tetInvRest[o9 + 4]!;
-      const b5 = tetInvRest[o9 + 5]!;
-      const b6 = tetInvRest[o9 + 6]!;
-      const b7 = tetInvRest[o9 + 7]!;
-      const b8 = tetInvRest[o9 + 8]!;
-      const ux = x[b]! - x[a]!;
-      const uy = x[b + 1]! - x[a + 1]!;
-      const uz = x[b + 2]! - x[a + 2]!;
-      const vx = x[c]! - x[a]!;
-      const vy = x[c + 1]! - x[a + 1]!;
-      const vz = x[c + 2]! - x[a + 2]!;
-      const wx = x[d]! - x[a]!;
-      const wy = x[d + 1]! - x[a + 1]!;
-      const wz = x[d + 2]! - x[a + 2]!;
-      const f0 = ux * b0 + vx * b3 + wx * b6;
-      const f1 = ux * b1 + vx * b4 + wx * b7;
-      const f2 = ux * b2 + vx * b5 + wx * b8;
-      const f3 = uy * b0 + vy * b3 + wy * b6;
-      const f4 = uy * b1 + vy * b4 + wy * b7;
-      const f5 = uy * b2 + vy * b5 + wy * b8;
-      const f6 = uz * b0 + vz * b3 + wz * b6;
-      const f7 = uz * b1 + vz * b4 + wz * b7;
-      const f8 = uz * b2 + vz * b5 + wz * b8;
-      const J = f0 * (f4 * f8 - f5 * f7) + f1 * (f5 * f6 - f3 * f8) + f2 * (f3 * f7 - f4 * f6);
-      if (J < minJ) minJ = J;
-      if (J <= 0) {
-        invertedCount++;
-        invertedVol += vol;
-      }
-      sumJ += J;
-      count++;
-    }
-    let maxSlide = 0;
-    let minGap = Infinity;
-    for (let i = 0; i < baseNodes; i++) {
-      const i3 = 3 * i;
-      const s = long(
-        x[i3]! - wallTarget[i3]!,
-        x[i3 + 1]! - wallTarget[i3 + 1]!,
-        x[i3 + 2]! - wallTarget[i3 + 2]!,
-      );
-      if (s > maxSlide) maxSlide = s;
-      const nx = wallNormal[i3]!;
-      const ny = wallNormal[i3 + 1]!;
-      const nz = wallNormal[i3 + 2]!;
-      const n1 = 3 * (baseNodes + i);
-      const n2 = 3 * (2 * baseNodes + i);
-      const g01 =
-        (x[n1]! - x[i3]!) * nx + (x[n1 + 1]! - x[i3 + 1]!) * ny + (x[n1 + 2]! - x[i3 + 2]!) * nz;
-      const g12 =
-        (x[n2]! - x[n1]!) * nx + (x[n2 + 1]! - x[n1 + 1]!) * ny + (x[n2 + 2]! - x[n1 + 2]!) * nz;
-      if (g01 < minGap) minGap = g01;
-      if (g12 < minGap) minGap = g12;
-    }
-    return {
-      minJ,
-      meanJ: sumJ / Math.max(1, count),
-      maxSlideMm: maxSlide * 1000,
-      activeTets: count,
-      invertedCount,
-      invertedVolCm3: invertedVol * 1e6,
-      minLayerGapMm: minGap * 1000,
-    };
   }
 }
 

@@ -128,12 +128,7 @@ function place(p: GroundPatch, joint: number, point: Transform) {
  * along the tangent beyond 90% to keep the law finite at grazing angles.
  * The first rigid contact carries any load left at the hard support limit.
  */
-export function balanceLoad(
-  weightN: number,
-  contacts: readonly Contact[],
-  limit: number,
-  lever: number,
-) {
+function balanceLoad(weightN: number, contacts: readonly Contact[], limit: number, lever: number) {
   let low = limit;
   for (const p of contacts) low = Math.min(low, p.y);
   let high = limit;

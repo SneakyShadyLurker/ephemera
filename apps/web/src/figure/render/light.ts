@@ -197,7 +197,7 @@ export class RoomLighting extends StudioLighting {
 }
 
 /** What a hair's light is worked out from, all in the camera's space. */
-export interface Fibre {
+interface Fibre {
   /** The way it runs, towards the tip. */
   tangent: N;
   /** What a full head of it reflects. */

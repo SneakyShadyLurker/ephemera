@@ -23,12 +23,6 @@ export interface PortraitCoefficients {
   portrait?: DensePortrait;
 }
 
-export function isPortraitCoefficients(value: unknown): value is PortraitCoefficients {
-  return (
-    !!value && typeof value === "object" && "kind" in value && value.kind === "gnm-coefficients"
-  );
-}
-
 /** Unpacked GNM Head v4 identity basis (`head.gnm`), shared across visits in tab memory. */
 export interface HeadBasis {
   local: Uint16Array;

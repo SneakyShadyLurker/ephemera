@@ -51,7 +51,7 @@ const limit = (v: N, length: N) => v.mul(min(1, length.div(max(v.length(), 1e-7)
 
 /** One shared volume for contact and the drag and pressure between locks.
  * Coordinates are local to the moving head. Velocities are in the body frame. */
-export class HairVolume {
+class HairVolume {
   readonly texture = new THREE.Storage3DTexture(SIDE, SIDE, SIDE);
   private readonly origin;
   private readonly scale;

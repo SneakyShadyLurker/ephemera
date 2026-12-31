@@ -80,12 +80,12 @@ export function commitFigureProfile(
   return accepted;
 }
 
-export type FigureFailure = CallFailure<FigureRefusal>;
+type FigureFailure = CallFailure<FigureRefusal>;
 
-export type FigureAnalyzeOutcome =
+type FigureAnalyzeOutcome =
   { ok: true; response: FigureProfileResponse } | { ok: false; reason: FigureFailure };
 
-export type FigurePatchOutcome =
+type FigurePatchOutcome =
   | { ok: true; response: FigureProfileResponse }
   | { ok: false; conflict: number }
   | { ok: false; error: "not_found" | "cast_missing" | "failed" };
