@@ -94,7 +94,7 @@ export function latestStory(
  * `tokens` by the cheap estimate, in story order: what the story block may
  * tell before the chat, fitted exactly at assembly.
  */
-export function latestWithin<T extends Pick<StoredEpisode, "title" | "summary">>(
+function latestWithin<T extends Pick<StoredEpisode, "title" | "summary">>(
   story: readonly T[],
   tokens: number,
 ): T[] {

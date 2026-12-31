@@ -35,10 +35,10 @@ export const MEMORY_CAST_NAME = "Ilse Brandt";
 export const MEMORY_SITUATION =
   "The sealed letter lies in the chandler's back room, unread. The harbour master expects an answer by the next tide.";
 export const MEMORY_FACT = "The chandler keeps a ledger of every ship that docks after dark.";
-export const MEMORY_THREAD = "Who sealed the letter with green wax?";
-export const MEMORY_RELATIONSHIP =
+const MEMORY_THREAD = "Who sealed the letter with green wax?";
+const MEMORY_RELATIONSHIP =
   "The chandler and the harbour master: civil on the quay, each now watching the other.";
-export const CHAPTER_TITLE = "The chandler's season";
+const CHAPTER_TITLE = "The chandler's season";
 /** The placing sentence of the next chat's opening, the persona as `{{user}}`. */
 export const MEMORY_OPENING_SCENE =
   "The chandler stands at the open strongbox with the sealed letter in hand while {{user}} waits by the shuttered window.";

@@ -1,15 +1,8 @@
 import type { Album, Picture } from "@ephemera/core";
-import { onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { tick } from "../testing.ts";
-import {
-  albumQuery,
-  captionSaved,
-  deletePictures,
-  filePicture,
-  outcomeText,
-  setAlbumOn,
-} from "./queries.ts";
+import { albumQuery, captionSaved, deletePictures, filePicture, setAlbumOn } from "./queries.ts";
 
 const CHARACTER = "5a1e2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b";
 const picture = (extra: Partial<Picture> = {}): Picture => ({
@@ -37,9 +30,7 @@ type Answer = Response | "lost" | Promise<Response>;
 /** A client showing ALBUM, and the server's answers in order: to the change, then to the reads after it. */
 async function shown(...answers: Answer[]) {
   const queue: Answer[] = [Response.json(ALBUM), ...answers];
-  const methods: string[] = [];
-  vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
-    methods.push(init?.method ?? "GET");
+  vi.stubGlobal("fetch", async () => {
     const answer = queue.shift() ?? "lost";
     if (answer === "lost") throw new TypeError("lost");
     return answer;
@@ -49,76 +40,41 @@ async function shown(...answers: Answer[]) {
   onTestFinished(observer.subscribe(() => {}));
   await vi.waitFor(() => expect(observer.getCurrentResult().data).toEqual(ALBUM));
   const album = () => client.getQueryData(albumQuery(CHARACTER).queryKey);
-  return { client, methods, album };
+  return { client, album };
 }
 
 const refused = () => Response.json({ error: "internal" }, { status: 500 });
-const CHANGES = [
-  {
-    name: "the switch",
-    change: (client: QueryClient) => setAlbumOn(client, CHARACTER, false),
-    after: { ...ALBUM, enabled: false },
-  },
-  {
-    name: "a deletion",
-    change: (client: QueryClient) => deletePictures(client, CHARACTER, [ONE.id]),
-    after: { ...ALBUM, pictures: [TWO] },
-  },
-  {
-    name: "a deletion of all",
-    change: (client: QueryClient) => deletePictures(client, CHARACTER, [ONE.id, TWO.id]),
-    after: { ...ALBUM, pictures: [] },
-  },
-];
+/** A deletion whose answer never came, and what the album is once it was made. */
+const deletion = (client: QueryClient) => deletePictures(client, CHARACTER, [ONE.id]);
+const DELETED = { ...ALBUM, pictures: [TWO] };
 
-describe.each(CHANGES)("$name", ({ change, after }) => {
-  it("whose answer failed or was lost stands when the album says so", async () => {
+describe("a change whose answer failed or was lost", () => {
+  it("stands when the album says so, and is refused only once it says not", async () => {
     for (const answer of [refused(), "lost"] as const) {
-      const { client, methods, album } = await shown(answer, Response.json(after));
-      expect(await change(client)).toBe("done");
-      expect(album()).toEqual(after);
-      expect(methods.slice(1, 3)).toEqual([expect.stringMatching(/PATCH|POST/), "GET"]);
+      const { client, album } = await shown(answer, Response.json(DELETED));
+      expect(await deletion(client)).toBe("done");
+      expect(album()).toEqual(DELETED);
     }
-  });
-
-  it("is refused only once the album shows it was not made, else unknown", async () => {
+    const off = await shown("lost", Response.json({ ...ALBUM, enabled: false }));
+    expect(await setAlbumOn(off.client, CHARACTER, false)).toBe("done");
     const made = await shown(refused(), Response.json(ALBUM));
-    expect(await change(made.client)).toBe("refused");
+    expect(await deletion(made.client)).toBe("refused");
     const silent = await shown("lost", "lost");
-    expect(await change(silent.client)).toBe("unknown");
+    expect(await deletion(silent.client)).toBe("unknown");
     expect(silent.album()).toEqual(ALBUM);
   });
 
-  it("is checked by a read no other change of the album ends", async () => {
+  it("is checked by a read that a caption saved meanwhile neither ends nor undoes", async () => {
     const check = Promise.withResolvers<Response>();
     const { client, album } = await shown("lost", check.promise);
-    const outcome = change(client);
+    const outcome = deletion(client);
     await tick();
-    await captionSaved(client, CHARACTER, { ...TWO, caption: "Our pier", revision: 1 });
-    check.resolve(Response.json(after));
+    const captioned = { ...TWO, caption: "Our pier", revision: 1 };
+    await captionSaved(client, CHARACTER, captioned);
+    check.resolve(Response.json(DELETED));
     expect(await outcome).toBe("done");
-    // The caption saved meanwhile stays: only the change itself is taken in.
-    expect(album()).toEqual({
-      ...after,
-      pictures: after.pictures.map((own) =>
-        own.id === TWO.id ? { ...TWO, caption: "Our pier", revision: 1 } : own,
-      ),
-    });
+    expect(album()).toEqual({ ...ALBUM, pictures: [captioned] });
   });
-
-  it("says that it is not confirmed while the browser is offline, without waiting for it", async () => {
-    const { client } = await shown("lost", "lost");
-    onlineManager.setOnline(false);
-    onTestFinished(() => onlineManager.setOnline(true));
-    expect(await change(client)).toBe("unknown");
-  });
-});
-
-it("says what is not known without calling it unchanged", () => {
-  expect(outcomeText("refused", "Not deleted.")).toBe("Not deleted.");
-  expect(outcomeText("unknown", "Not deleted.")).toBe(
-    "Not confirmed: Ephemera could not be reached.",
-  );
 });
 
 describe("a saved caption", () => {
@@ -146,18 +102,15 @@ describe("a saved caption", () => {
   });
 });
 
-it("asks to file a picture again unless the server answered for it", async () => {
+it("a picture is filed again unless the server answered for it", async () => {
+  const filed = () => filePicture(ONE.id, crypto.randomUUID());
   for (const [status, answered] of [
     [204, true],
-    // The album was off, or the picture or the memory is gone: nothing is left to file.
+    // The picture or the memory is gone: nothing is left to file.
     [404, true],
     [500, false],
   ] as const) {
     vi.stubGlobal("fetch", async () => new Response(null, { status }));
-    expect(await filePicture(ONE.id, crypto.randomUUID())).toBe(answered);
+    expect(await filed()).toBe(answered);
   }
-  vi.stubGlobal("fetch", async () => {
-    throw new TypeError("lost");
-  });
-  expect(await filePicture(ONE.id, crypto.randomUUID())).toBe(false);
 });

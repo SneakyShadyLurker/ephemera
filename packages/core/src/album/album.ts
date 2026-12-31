@@ -27,7 +27,7 @@ export const ALBUM_PREVIEW = { width: 512, height: 768 } as const;
 export const ALBUM_ON_BY_DEFAULT = true;
 
 /** What a picture shows: a moment of the story, a photo someone in it took, or someone of the cast. */
-export const PICTURE_KINDS = ["scene", "selfie", "photo", "portrait"] as const;
+const PICTURE_KINDS = ["scene", "selfie", "photo", "portrait"] as const;
 export type PictureKind = (typeof PICTURE_KINDS)[number];
 
 const personSchema = z.string().trim().min(1).max(CAST_LIMITS.name).refine(isOneLine, "one line");

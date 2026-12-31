@@ -3,20 +3,8 @@ import { type CharacterMemory, characterMemorySchema } from "../../packages/core
 import { uniqueName } from "./cards.ts";
 import { headerAction, lastReply, send } from "./chat.ts";
 import { createCharacterViaApi, patchSettings } from "./entities.ts";
-import { expect, unsafe } from "./test.ts";
+import { expect } from "./test.ts";
 import type { MockModel } from "./upstream.ts";
-
-/**
- * Turns memory off for a character never touched (memory is on for every
- * character until then), as its sheet's switch does the first time.
- */
-async function turnMemoryOff(request: APIRequestContext, characterId: string) {
-  const response = await request.patch(`/api/memory/characters/${characterId}`, {
-    headers: unsafe(),
-    data: { enabled: false, revision: 0 },
-  });
-  expect(response.status()).toBe(200);
-}
 
 /** A character's memory as `GET /api/memory/characters/:id` answers it. */
 export async function storedMemory(
@@ -42,20 +30,14 @@ const SMALL_MEMORY = {
 /**
  * The test's user chatting on `model` with a new character that has no
  * greeting unless `card` gives its greetings (or other card fields), memory
- * on as for every character unless `memory` is false (turned off), and
- * memory's smallest sizes.
+ * on as for every character, and memory's smallest sizes.
  */
 export async function memoryChat(
   request: APIRequestContext,
-  {
-    model = "mock-fast",
-    memory = true,
-    card = {},
-  }: { model?: MockModel; memory?: boolean; card?: Record<string, unknown> } = {},
+  { model = "mock-fast", card = {} }: { model?: MockModel; card?: Record<string, unknown> } = {},
 ) {
   const name = uniqueName("Rememberer");
   const characterId = await createCharacterViaApi(request, name, card);
-  if (!memory) await turnMemoryOff(request, characterId);
   await patchSettings(request, { model, characterId, ...SMALL_MEMORY });
   return { name, characterId };
 }
@@ -91,8 +73,7 @@ export const FOLDED_LINE = /^Remembered\. \d+ turns? folded(, \d+ still sent)?\.
 
 /**
  * Opens the chat character's memory screen from the mark in the chat's
- * header; the chat stays in the tab's memory, and the screen knows it came
- * from the chat (`from=chat`), so its Back returns there.
+ * header; the chat stays in the tab's memory.
  */
 export async function openMemory(page: Page) {
   await headerAction(page, "Memory");
@@ -100,10 +81,6 @@ export async function openMemory(page: Page) {
   await expect(page).toHaveURL((url) => url.searchParams.get("from") === "chat");
   await expect(page.getByRole("heading", { name: "Memory", level: 1 })).toBeVisible();
 }
-
-/** The memory screen's back control while the chat opened it. */
-export const backToChat = (page: Page) =>
-  page.getByRole("link", { name: "Back to chat", exact: true });
 
 /**
  * Remember now on the memory screen, then back to the chat. The memory call

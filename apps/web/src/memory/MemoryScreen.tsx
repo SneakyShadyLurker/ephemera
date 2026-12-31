@@ -120,7 +120,7 @@ export function MemoryScreen({ id, from }: { id: string; from?: MemoryFrom }) {
  * its edits. The one memory editor lives here, above both, so nothing the
  * book redraws closes it.
  */
-export function MemoryBook({
+function MemoryBook({
   id,
   name,
   memory,
@@ -206,7 +206,7 @@ function MemoryFrame({
   /** How the notebook and an open memory stand, while either is shown. */
   saving: ScreenSaving | null;
   /** After Forget everything, with the memory as the server left it. */
-  onForgotten?: (memory: CharacterMemory) => void;
+  onForgotten: (memory: CharacterMemory) => void;
   sections?: ReactNode;
   children: ReactNode;
   /** Kept at the end of the body, sticky above the bottom (a save conflict). */
@@ -258,7 +258,7 @@ function MemoryFrame({
             memory={memory}
             onFailed={setNotice}
             onForgotten={(answer) => {
-              onForgotten?.(answer);
+              onForgotten(answer);
               // The menu that held focus is gone with what it forgot: the screen's title takes it.
               requestAnimationFrame(() => focusById(SCREEN_TITLE, MEMORIES_HEADING));
             }}
@@ -703,7 +703,7 @@ function ForgetEverything({
   name: string;
   memory: CharacterMemory;
   onFailed: (notice: string) => void;
-  onForgotten: ((memory: CharacterMemory) => void) | undefined;
+  onForgotten: (memory: CharacterMemory) => void;
 }) {
   const queryClient = useQueryClient();
   const [confirm, setConfirm] = useState(false);
@@ -716,7 +716,7 @@ function ForgetEverything({
     if (forgotten !== "gone") {
       // The server's answer, the emptied notebook at its real revision: the notebook starts over on it.
       queryClient.setQueryData<CharacterMemory>(MEMORY_KEY(id), forgotten);
-      onForgotten?.(forgotten);
+      onForgotten(forgotten);
     }
     void refreshMemory(queryClient, id);
   };
