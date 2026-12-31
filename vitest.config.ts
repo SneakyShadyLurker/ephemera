@@ -1,4 +1,6 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
+
+const FIGURE = "src/figure/**/*.test.ts";
 
 export default defineConfig({
   test: {
@@ -15,20 +17,24 @@ export default defineConfig({
           name: "web",
           root: "apps/web",
           include: ["src/**/*.test.{ts,tsx}"],
-          // A figure test or its setup works for seconds, several times that on a loaded machine.
-          testTimeout: 30_000,
-          hookTimeout: 30_000,
+          exclude: [...configDefaults.exclude, FIGURE],
           // The theme's source text, which a test reads to keep cn's type scale in step.
           css: { include: [/styles\.css\?raw$/] },
         },
       },
-      { test: { name: "scripts", root: "scripts" } },
       {
+        resolve: { tsconfigPaths: true },
         test: {
-          name: "infra",
-          root: "infra",
+          name: "figure",
+          root: "apps/web",
+          include: [FIGURE],
+          // Building a body works for seconds, several times that on a loaded machine.
+          testTimeout: 30_000,
+          hookTimeout: 30_000,
         },
       },
+      { test: { name: "scripts", root: "scripts" } },
+      { test: { name: "infra", root: "infra" } },
     ],
   },
 });
