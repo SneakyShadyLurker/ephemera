@@ -42,7 +42,7 @@ import {
  */
 
 /** The `prompt_order` entry SillyTavern uses for its global order. */
-export const SILLYTAVERN_ORDER_ID = 100_001;
+const SILLYTAVERN_ORDER_ID = 100_001;
 const LEGACY_ORDER_ID = 100_000;
 
 type SourceId = (typeof SOURCE_BLOCKS)[number];

@@ -27,7 +27,6 @@ export const PORTRAIT_INPUT_PIXELS = 25_000_000;
 
 /** Accepted portrait formats (PRINCIPLES.md 3: PNG, JPEG, WebP only; no SVG). */
 export const PORTRAIT_FORMATS = ["png", "jpeg", "webp"] as const;
-export type PortraitFormat = (typeof PORTRAIT_FORMATS)[number];
 export const PORTRAIT_MIME_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 
 /**

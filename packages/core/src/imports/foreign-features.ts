@@ -21,7 +21,7 @@ const IGNORED_FEATURES = [
   "bookExtensions",
   "decorators",
 ] as const;
-export type IgnoredFeature = (typeof IGNORED_FEATURES)[number];
+type IgnoredFeature = (typeof IGNORED_FEATURES)[number];
 
 const SILLYTAVERN_KEYS: ReadonlySet<string> = new Set(Object.values(SILLYTAVERN_ENTRY_KEYS));
 
@@ -34,7 +34,7 @@ function filters(value: JsonValue | undefined): boolean {
 }
 
 /** Which ignored features one entry uses. */
-export function ignoredEntryFeatures(entry: Record<string, unknown>): IgnoredFeature[] {
+function ignoredEntryFeatures(entry: Record<string, unknown>): IgnoredFeature[] {
   const ext: JsonObject = isJsonObject(entry.extensions) ? entry.extensions : {};
   const converted = convertForeignEntrySettings(entry);
   const found: Record<IgnoredFeature, boolean> = {

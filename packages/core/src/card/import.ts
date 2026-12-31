@@ -29,8 +29,6 @@ import {
 } from "./schema.ts";
 import { uniqueTags } from "./tags.ts";
 
-export { emptyImportReport, type ImportReport };
-
 /** Imports V2/V3 cards into native data. Recognized foreign settings are converted once; unknown extensions and transport metadata are discarded. Flat V1 files are retired. */
 
 export type CardImportError =

@@ -50,7 +50,7 @@ export const AREAS = {
       ...server("persistence/characters.ts", "persistence/portrait"),
       ...core("card/", "native-files.ts"),
     ],
-    specs: ["autosave.spec.ts", "characters.spec.ts", "hostile-cards.spec.ts"],
+    specs: ["autosave.spec.ts", "characters.spec.ts", "hostile.spec.ts"],
   },
   personas: {
     source: [
@@ -58,7 +58,7 @@ export const AREAS = {
       ...server("personas.ts", "persistence/personas.ts"),
       ...core("persona.ts"),
     ],
-    specs: ["hostile-entities.spec.ts", "personas.spec.ts"],
+    specs: ["hostile.spec.ts", "personas.spec.ts"],
   },
   presets: {
     source: [
@@ -66,7 +66,7 @@ export const AREAS = {
       ...server("presets.ts", "persistence/presets.ts"),
       ...core("preset/"),
     ],
-    specs: ["preset-files.spec.ts", "presets.spec.ts", "sampler-choice.spec.ts"],
+    specs: ["hostile.spec.ts", "presets.spec.ts"],
   },
   creator: {
     source: [
