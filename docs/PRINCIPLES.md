@@ -356,9 +356,9 @@ for assistive technology, character names stay visible during their turn, and
 the header title yields while the character's nameplate is visible. One
 portrait accompanies the latest reply (above the text on phones, beside it on
 wider screens); a chat view with the 3D figure adds one stage outside the prose,
-which never narrows below a comfortable measure for it. Prose wraps around 75 characters per line, centered with
-aligned header controls. Above 1080p, interface scale and measure grow
-together up to 125% at 4K.
+which never narrows below a comfortable measure for it. Prose wraps around 75
+characters per line, centered with aligned header controls. Above 1080p,
+interface scale and measure grow together up to 125% at 4K.
 
 Navigation stays labelled at every width, and Chat and Edit stay separate
 controls without requiring hover. The composer keeps message input, Send or

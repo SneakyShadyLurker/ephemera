@@ -589,11 +589,11 @@ By night the room fades into the page around the figure; by day it is a
 window in the portrait's frame. Where the story would get too narrow beside
 it (phones, small windows, a docked Session on a mid-size one), the figure
 opens the latest reply as a band instead. Drag sideways to turn it. The wheel,
-and a vertical swipe over the band, keep scrolling the story. The controls that appear over it
-turn it, open its page and, for a group, choose who is shown; a group of more
-than three opens on its first person. Pose and starting view come from
-**Settings > 3D**, and current changes in the story apply as they do on the
-figure's page.
+and a vertical swipe over the band, keep scrolling the story. The controls
+that appear over it turn it, open its page and, for a group, choose who is
+shown; a group of more than three opens on its first person. Pose and starting
+view come from **Settings > 3D**, and current changes in the story apply as
+they do on the figure's page.
 
 The chat draws a figure from its saved measurements and never asks a model
 for them. For a card without current ones the portrait stays, with **Set up
