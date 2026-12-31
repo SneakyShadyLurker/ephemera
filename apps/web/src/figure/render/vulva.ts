@@ -43,18 +43,6 @@ const SEGMENTS = HALF * 2 + BACK;
 const STRIDE = SEGMENTS + 1;
 let layout: ReturnType<typeof pelvicLayout> | undefined;
 
-/** Cross-section landmarks, in columns from the centre towards either side. */
-export const VULVA_GRID = {
-  rows: ROWS + 1,
-  stride: STRIDE,
-  center: HALF,
-  floor: FLOOR,
-  margin: LIP + MARGIN / 2,
-  sulcus: RETURN + SULCUS / 2,
-  crown: CROWN,
-  back: HALF * 2 + BACK / 2,
-} as const;
-
 // Displacement along (0, -1, SLOPE) leaves z + SLOPE * y unchanged. This
 // gives the body, the sculpt and the aperture a common longitudinal chart.
 const SLOPE = 0.42;

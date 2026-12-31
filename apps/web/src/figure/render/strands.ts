@@ -67,7 +67,7 @@ const MAX_POOLED_HAIR_OUTPUTS = 1;
 const hairOutputPool = new WeakMap<THREE.WebGPURenderer, THREE.StorageBufferAttribute[]>();
 
 /** Acquires a pooled output storage attribute for this renderer when a compatible buffer is free, else a new one. */
-export function acquireHairOutput(
+function acquireHairOutput(
   renderer: THREE.WebGPURenderer,
   needed: number,
 ): THREE.StorageBufferAttribute {
@@ -92,7 +92,7 @@ export function acquireHairOutput(
 }
 
 /** Returns a scalp-hair output storage attribute to the renderer's bounded free-list for reuse across rebuilds. */
-export function releaseHairOutput(
+function releaseHairOutput(
   renderer: THREE.WebGPURenderer,
   attr: THREE.StorageBufferAttribute,
 ): void {

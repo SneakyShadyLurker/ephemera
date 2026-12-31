@@ -435,7 +435,7 @@ export function readAge(raw: string): { age: number; stated: boolean } {
 const real = (text: string | undefined): number => Number((text ?? "0").replace(",", "."));
 
 /** Whole centimetres, from metres, centimetres or feet and inches; "1.68" alone is metres. */
-export function readHeight(text: string): number | undefined {
+function readHeight(text: string): number | undefined {
   const metres = /(?<![\d.,])([12][.,]\d{1,2}) ?m(?:et|\b)|(?<![\d.,])([12]) ?m ?(\d{2})\b/i.exec(
     text,
   );
@@ -2345,7 +2345,7 @@ export function readFigure(
 }
 
 /** The EU cup a volume comes to on a band. */
-export function cupOf(ml: number, band: number): string {
+function cupOf(ml: number, band: number): string {
   const shift = bandShift(band);
   const cup = CUPS.find((_, index) => ml <= cupEdge(Math.max(1, index + 1 + shift)) * 1.001);
   return cup ? `EU ${band}${cup}` : `${ml} mL per side`;

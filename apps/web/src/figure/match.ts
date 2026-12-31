@@ -16,7 +16,7 @@ export interface Match {
   hair: boolean;
 }
 
-export interface SitterFit {
+interface SitterFit {
   /** Deterministic digest of the 170 identity coefficients (stable across reloads and scans). */
   faceId: string;
   /** Compact GNM Head v4 coefficients, optionally paired with a precomputed head surface. */
@@ -29,7 +29,7 @@ export interface Sitter extends FigurePerson {
   fit?: SitterFit;
 }
 
-export function canMatchColours(person: FigurePerson, colours: { skin?: unknown; hair?: unknown }) {
+function canMatchColours(person: FigurePerson, colours: { skin?: unknown; hair?: unknown }) {
   const locked = person.profileSubject?.overrides?.skin;
   return {
     skin:

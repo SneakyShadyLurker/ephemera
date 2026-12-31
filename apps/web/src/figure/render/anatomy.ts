@@ -329,8 +329,8 @@ function measureMalePelvis(model: BodyModel, skin: Float32Array, spec: FigureSpe
 
 export const SHAFT_RINGS = 144;
 export const SHAFT_SEGS = 96;
-export const SCROT_RINGS = 104;
-export const SCROT_SEGS = 96;
+const SCROT_RINGS = 104;
+const SCROT_SEGS = 96;
 const SHAFT_RING = ringTable(SHAFT_SEGS);
 const SCROT_RING = ringTable(SCROT_SEGS);
 

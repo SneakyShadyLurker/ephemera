@@ -42,12 +42,3 @@ export function bareFootMesh(
 ): { shown: THREE.Mesh; caster: THREE.Mesh } {
   return meshFromData(buildBareFootData(model, skin, [side]), material);
 }
-
-/** Builds both sculpted bare 5-toe forefeet and their matching coarse shadow-caster mesh. */
-export function bareFeetMeshes(
-  model: BodyModel,
-  skin: Float32Array,
-  material: THREE.Material,
-): { shown: THREE.Mesh; caster: THREE.Mesh } {
-  return meshFromData(buildBareFootData(model, skin, [1, -1]), material);
-}

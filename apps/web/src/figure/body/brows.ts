@@ -19,7 +19,7 @@ export interface Lashes {
 }
 export const BROW = 0;
 export const UPPER_LASH = 1;
-export const LOWER_LASH = 2;
+const LOWER_LASH = 2;
 
 export interface Lid {
   upper: number[];

@@ -82,7 +82,7 @@ const blend = (a: Rgb, b: Rgb, share: number): Rgb =>
   each(a, (v, k) => v + ((b[k] ?? 0) - v) * share);
 
 /** The studio in the page's colours: lit in the middle, falling back to the page towards the edge. */
-export function backdropOf(canvas: Rgb, ink: Rgb, dark: boolean): Backdrop {
+function backdropOf(canvas: Rgb, ink: Rgb, dark: boolean): Backdrop {
   const [page, text] = [each(canvas, linear), each(ink, linear)];
   const middle = dark ? blend(page, text, 0.13) : blend(page, [0.8, 0.8, 0.8], 0.25);
   const rim = dark ? blend(page, text, 0.012) : blend(page, text, 0.3);

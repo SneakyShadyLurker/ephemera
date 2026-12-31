@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { retractBareFeet } from "../body/feet.ts";
 import { FOLD_TRAVEL } from "../body/ground.ts";
 import { PALM } from "../body/hand.ts";
 import {
@@ -9,11 +10,9 @@ import {
   long,
 } from "../body/model.ts";
 import {
-  DRIVER,
   type EvaluatedPose,
   type Poser,
   quatRotate,
-  RIG_JOINTS,
   SKIN_LBS_BLEND,
   twistSkinningOf,
 } from "../body/pose.ts";
@@ -73,7 +72,6 @@ import { type FacialDrive, facialOffset } from "./facial.ts";
 import { foldDiscs, foldVisibility } from "./folds.ts";
 import { attachmentFrame, type SurfaceAnchor } from "./nipples.ts";
 import { type N, tsl, type Uniform, workgroupUniformLoad } from "./nodes.ts";
-import { retractBareFeet } from "./surface.ts";
 
 /*
  * Real-time WebGPU compute pipeline for dynamic bare-body articulation and
@@ -3469,7 +3467,7 @@ export class GpuDynamics {
     })().compute(skinCount, DYN_WG) as unknown as THREE.ComputeNode;
 
     // 9. Derive exact live 4×4 delta matrix + viscoelastic nipple-areola tissue physics (6 buffers <= 8 limit).
-    // Mirrors `sim/nipple.ts` 1:1: gravity/inertial cantilever bend, firmness-driven axial resistance,
+    // Driven by `sim/nipple.ts`: gravity/inertial cantilever bend, firmness-driven axial resistance,
     // subareolar cushion compliance, Poisson radial bulge, and Coulomb sliding friction against palms,
     // upper-arm/thigh capsules, opposing breast medial contact plane, and floor.
     const nippleFramePass = Fn(() => {
@@ -4204,5 +4202,3 @@ export class GpuDynamics {
     for (const attr of this.held) attr.dispose();
   }
 }
-
-export { DRIVER, RIG_JOINTS };

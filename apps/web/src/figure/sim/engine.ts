@@ -7,6 +7,7 @@ import {
   type Mound,
   sculptButtocks,
 } from "../body/anatomy.ts";
+import { type DensePortrait, prepareDense } from "../body/dense.ts";
 import { Faces, normal, random } from "../body/face.ts";
 import {
   type BodyOutline,
@@ -34,12 +35,7 @@ import {
   type Person,
   pelvisConfidence,
 } from "../body/person.ts";
-import {
-  fitPortrait,
-  type PortraitLandmarks,
-  type PreparedPortrait,
-  preparePortrait,
-} from "../body/portrait.ts";
+import { fitPortrait } from "../body/portrait.ts";
 import { Poser, type Quat } from "../body/pose.ts";
 import { referenceRows } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
@@ -185,7 +181,7 @@ export class Engine {
   private *stand(
     person: Person,
     c: Composition,
-    portrait: PreparedPortrait | undefined,
+    portrait: DensePortrait | undefined,
     outlines: readonly OutlineRow[],
     chestTarget: number | null,
     volumeTarget: number,
@@ -289,7 +285,7 @@ export class Engine {
     for (const P of [skin, core]) for (let i = 1; i < P.length; i += 3) P[i]! -= floor;
     const beforeHead = volume(skin, model.skinQuads);
     // A portrait takes its adjustments after registration, exactly once.
-    const face = this.faces.shape(person, portrait?.kind);
+    const face = this.faces.shape(person, portrait !== undefined);
     for (const v of model.facial.vertices) {
       const blend = headFade(model.template[3 * v + 1]!);
       for (let i = 3 * v; i < 3 * v + 3; i++) {
@@ -299,14 +295,11 @@ export class Engine {
       }
     }
     if (portrait !== undefined) {
-      const delta = yield* fitPortrait(
+      const delta = fitPortrait(
         model,
         skin,
         portrait,
-        LIDS,
-        portrait.kind === "gnm" && person.faceLocks
-          ? this.faces.edits(person.faceLocks)
-          : undefined,
+        person.faceLocks && this.faces.edits(person.faceLocks),
       );
       // Apply the same change to the wall and skin before building any rest data.
       for (let i = 0; i < model.facial.vertices.length; i++) {
@@ -560,15 +553,11 @@ export class Engine {
     }
   }
 
-  /** Validate and detach the caller's coordinates before the first work slice. */
-  build(
-    person: Person,
-    portrait?: PortraitLandmarks,
-    views: readonly BodyOutline[] = [],
-  ): Work<Shape> {
+  /** Validate and detach the caller's portrait before the first work slice. */
+  build(person: Person, portrait?: DensePortrait, views: readonly BodyOutline[] = []): Work<Shape> {
     return this.assemble(
       person,
-      portrait === undefined ? undefined : preparePortrait(this.model, portrait),
+      portrait && prepareDense(this.model, portrait),
       outlineRows(views),
     );
   }
@@ -580,7 +569,7 @@ export class Engine {
 
   private *assemble(
     person: Person,
-    portrait: PreparedPortrait | undefined,
+    portrait: DensePortrait | undefined,
     outlines: readonly OutlineRow[],
     corrected?: { chest: number | null; volume: number; firstChest?: number },
   ): Work<Shape> {

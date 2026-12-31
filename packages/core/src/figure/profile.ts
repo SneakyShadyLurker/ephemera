@@ -85,7 +85,7 @@ const hexSchema = z
 const toRgb = (c: Rgb): [number, number, number] => [c[0], c[1], c[2]];
 
 /** Converts an sRGB hex string ("#rrggbb") to linear RGB [0..1]. */
-export function hexToLinearRgb(hex: string): [number, number, number] | undefined {
+function hexToLinearRgb(hex: string): [number, number, number] | undefined {
   const clean = hex.trim().replace(/^#/, "");
   if (!/^[0-9a-fA-F]{6}$/.test(clean)) return undefined;
   const ch = (offset: number) => {
@@ -188,7 +188,7 @@ const physicalAnchors = (entries: PhysicalSheet) =>
  * sculpt can reuse the same extraction. A change inside the appearance block
  * matters even if a cast reread condensed both descriptions to the same words.
  */
-export function figureAppearanceInput(
+function figureAppearanceInput(
   entries: PhysicalSheet,
   tags: readonly string[],
   appearance = "",
@@ -221,7 +221,7 @@ export const figureAppearanceHash = (
 ): string => sha256Hex(figureAppearanceInput(entries, tags, appearance));
 
 /** Pre-block digests are only used to recognize and promote existing readings. */
-export const figureAppearanceHashV1 = (entries: PhysicalSheet, tags: readonly string[]): string =>
+const figureAppearanceHashV1 = (entries: PhysicalSheet, tags: readonly string[]): string =>
   sha256Hex(
     JSON.stringify([
       1,
@@ -271,16 +271,9 @@ export function figureSource(
   return { appearance, appearanceHash, matches: sameReading || legacyExtraction, legacyExtraction };
 }
 
-export const matchesFigureAppearanceHash = (
-  storedHash: string,
-  entries: PhysicalSheet,
-  tags: readonly string[],
-  appearance = "",
-): boolean => figureSource(entries, tags, appearance, storedHash).matches;
-
 /* ---------- Stored Figure Profile Schemas ---------- */
 
-export const figureProportionsSchema = z.strictObject({
+const figureProportionsSchema = z.strictObject({
   shoulders: finite(-2, 2),
   legRatio: finite(-2, 2),
   thighs: finite(-2, 2),
@@ -404,7 +397,7 @@ const facePointSchema = z.tuple([finite(-65, 65), finite(1495, 1650)]);
 // The card can also name an ear, outside the frontal portrait crop.
 const headPointSchema = z.tuple([finite(-85, 85), finite(1495, 1650)]);
 
-export const figureSpecDataSchema = z.strictObject({
+const figureSpecDataSchema = z.strictObject({
   male: finite(0, 1),
   age: finite(FIGURE_RANGE.age[0], FIGURE_RANGE.age[1]),
   height: finite(FIGURE_RANGE.height[0], FIGURE_RANGE.height[1]),
@@ -450,9 +443,9 @@ export const figureSpecDataSchema = z.strictObject({
   pubic: z.enum(["natural", "trimmed", "none"]),
   intimate: intimateSchema,
 });
-export type FigureSpecData = z.infer<typeof figureSpecDataSchema>;
+type FigureSpecData = z.infer<typeof figureSpecDataSchema>;
 
-export const figureFactSchema = z.strictObject({
+const figureFactSchema = z.strictObject({
   key: z.enum([
     "age",
     "height",
@@ -818,7 +811,7 @@ const extractedIntimateSchema = z.strictObject({
     .exactOptional(),
 });
 
-export const figureExtractSubjectSchema = z.strictObject({
+const figureExtractSubjectSchema = z.strictObject({
   name: z.string().trim().min(1).max(CAST_LIMITS.name),
   male: finite(0, 1).exactOptional(),
   age: finite(FIGURE_RANGE.age[0], FIGURE_RANGE.age[1]).exactOptional(),
@@ -857,7 +850,6 @@ export type FigureExtractSubject = z.infer<typeof figureExtractSubjectSchema>;
 export const figureExtractAnswerSchema = z.strictObject({
   subjects: z.array(figureExtractSubjectSchema).max(CAST_LIMITS.sheetEntries),
 });
-export type FigureExtractAnswer = z.infer<typeof figureExtractAnswerSchema>;
 
 /** A null result stops analysis. Check listed people before fitting any ages. */
 export function readFigureModelAnswer(
@@ -1278,7 +1270,7 @@ function clampFaceRecord(
 }
 
 /** Applies user overrides onto a resolved spec + facts, marking overridden facts as `"user"`. */
-export function applyUserOverrides(
+function applyUserOverrides(
   spec: FigureSpecData,
   facts: readonly FigureFact[],
   overrides: FigureUserOverrides | undefined,
@@ -2081,39 +2073,4 @@ export function remapJobExtractions(
   return remapped.every((item): item is FigureExtractSubject => item !== undefined)
     ? remapped
     : null;
-}
-
-/** Matches a cast entry to a prior persisted subject by UUID, normalized name, appearance key, or single-subject slot. */
-export function matchPriorSubject(
-  entry: CastSheetEntry,
-  index: number,
-  total: number,
-  prior: readonly FigureSubjectProfile[] | undefined,
-): FigureSubjectProfile | undefined {
-  if (prior === undefined || prior.length === 0) return undefined;
-  const byId = prior.find((s) => s.id === entry.id);
-  if (byId !== undefined) return byId;
-  const key = castKey(entry.anchor.name);
-  const byName = prior.find((s) => castKey(s.name) === key);
-  if (byName !== undefined) return byName;
-  const aKey = subjectAppearanceKey(entry);
-  const byAppearance = prior.find((s) => s.appearanceKey === aKey);
-  if (byAppearance !== undefined) return byAppearance;
-  if (total === 1 && prior.length === 1 && index === 0) return prior[0];
-  return undefined;
-}
-
-/** Matches an extracted LLM subject to a cast entry by normalized name or single-subject fallback. */
-export function matchExtractedSubject(
-  entry: CastSheetEntry,
-  index: number,
-  total: number,
-  extracted: readonly FigureExtractSubject[] | undefined,
-): FigureExtractSubject | undefined {
-  if (extracted === undefined || extracted.length === 0) return undefined;
-  const key = castKey(entry.anchor.name);
-  const byName = extracted.find((s) => castKey(s.name) === key);
-  if (byName !== undefined) return byName;
-  if (total === 1 && extracted.length === 1 && index === 0) return extracted[0];
-  return undefined;
 }

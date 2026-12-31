@@ -51,7 +51,7 @@ const TUBERCLES: readonly (readonly [
   [2.78, 0.87, 0.044, 0.78, 0.68, 0.12],
 ];
 
-export interface MontgomerySample {
+interface MontgomerySample {
   /** Physical 3D elevation in metres (soft organic sebaceous papule). */
   height: N;
   /** Exact dimensionless tangent-plane slope dH/du and dH/dv along areola plane axes. */

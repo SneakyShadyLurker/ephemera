@@ -17,7 +17,6 @@ import { Engine } from "./sim/engine.ts";
  * all that calculates and draws. It loads when a figure is opened, never before.
  */
 
-export type { PortraitLandmarks, PortraitPoint } from "./body/portrait.ts";
 export type { Studio } from "./render/studio.ts";
 export { NoGraphics } from "./render/studio.ts";
 

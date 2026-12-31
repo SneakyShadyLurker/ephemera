@@ -69,7 +69,7 @@ export function outlineRows(views: readonly BodyOutline[]) {
 export type OutlineRow = ReturnType<typeof outlineRows>[number];
 
 /** Pre-evaluated state carried between sequential `Fitter.fit` stages to skip redundant passes. */
-export interface FitSeed {
+interface FitSeed {
   readonly z: Float64Array;
   readonly P: Float32Array;
   /** Unscaled volume Jacobian `dV/dz` evaluated over all directions (only when valid within reuse drift). */
@@ -78,7 +78,7 @@ export interface FitSeed {
   readonly volGradDrift?: number | undefined;
 }
 
-export interface FitResult {
+interface FitResult {
   z: Float64Array;
   P: Float32Array;
   volGrad?: Float64Array | undefined;

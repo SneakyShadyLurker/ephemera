@@ -399,7 +399,7 @@ export interface Mound {
   direction: Float32Array;
 }
 
-export type BreastMorph = FigureIntimate["breasts"];
+type BreastMorph = FigureIntimate["breasts"];
 export type ButtMorph = FigureIntimate["butt"];
 
 export const FLAT_LANDMARK: Point = [0.1202, 1.2633];
