@@ -10,7 +10,7 @@ import type { HairCondition, HairStyle } from "./hair.ts";
  */
 
 /** Bump for a new fit. Retain the source reading, seed, portrait and edits when rebuilding. */
-export const FIGURE_PROFILE_VERSION = 12;
+export const FIGURE_PROFILE_VERSION = 13;
 
 /** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
 export const FIGURE_APPEARANCE_FIELDS = [
@@ -114,7 +114,30 @@ export interface FigureHair {
 }
 
 export type FigureBeard = "none" | "stubble" | "moustache" | "goatee" | "short" | "full";
-export type FigurePubic = "natural" | "trimmed" | "none";
+export const PUBIC_STYLES = [
+  "full",
+  "natural",
+  "trimmed",
+  "triangle",
+  "landingStrip",
+  "regrowth",
+  "shaved",
+  "waxed",
+  "none",
+] as const;
+export type FigurePubic = (typeof PUBIC_STYLES)[number];
+
+export const PUBIC_LABELS: Record<FigurePubic, string> = {
+  full: "Full / Bushy",
+  natural: "Natural",
+  trimmed: "Trimmed",
+  triangle: "Shaped triangle",
+  landingStrip: "Landing strip",
+  regrowth: "Light regrowth",
+  shaved: "Shaved",
+  waxed: "Waxed",
+  none: "Bare",
+};
 
 /** Physiological states the figure viewer can display live without altering card identity. */
 export const FIGURE_STATES = ["relaxed", "cold", "semi", "aroused"] as const;

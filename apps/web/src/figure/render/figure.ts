@@ -16,7 +16,7 @@ import type { EnsemblePart } from "../body/ensemble.ts";
 import { random } from "../body/face.ts";
 import { gluteLayout } from "../body/glutes.ts";
 import { type GroomedHair, prepareHair } from "../body/groom.ts";
-import { type BodyModel, clamp, FACIAL_STRIDE, inRegion } from "../body/model.ts";
+import { type BodyModel, clamp, FACIAL_STRIDE, inRegion, mix, smooth } from "../body/model.ts";
 import {
   BEND_SECONDS,
   faceAt,
@@ -29,7 +29,17 @@ import {
 } from "../body/motion.ts";
 import { type SkinSurfaceData, type Strands, skinSurfaceData } from "../body/plant.ts";
 import { type EvaluatedPose, Poser } from "../body/pose.ts";
-import { growPubic } from "../body/pubic.ts";
+import {
+  growMajoraPubic,
+  growPubic,
+  type MajoraStrands,
+  type PubicStrands,
+  pubicProfile,
+  resnapMajoraPubic,
+  resnapMonsPubic,
+  type SnappedPubic,
+  snapPubicToSurface,
+} from "../body/pubic.ts";
 import type { Work } from "../body/work.ts";
 import { invertRigidMat4 } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
@@ -77,7 +87,7 @@ import {
   type SkinSeen,
   skinMeshes,
 } from "./visible.ts";
-import { createFemalePelvis, vulvaBed } from "./vulva.ts";
+import { createFemalePelvis, joinVulvaPoint, VULVA_UV_SCALE, vulvaBed } from "./vulva.ts";
 
 const { storage, uniform, vertexIndex } = tsl;
 
@@ -115,7 +125,7 @@ export interface Build {
   beard: Strands | null;
   /** The skin hair was fitted to, where there is any on the head. */
   skull: Grid | undefined;
-  pubic: Strands | null;
+  pubic: PubicStrands | null;
 }
 
 /** Computes tight local-space bounding boxes across horizontal height slabs of a posed body skin. */
@@ -232,6 +242,7 @@ function* groomFigure(model: BodyModel, spec: FigureSpec, body: Work<Shape>): Wo
       },
       spec.seed,
       getSurface,
+      spec.hair.curl,
     ),
   };
 }
@@ -419,6 +430,11 @@ export class Figure {
   private pelvisSeen!: AttachedSeen;
   private readonly bareOnly: THREE.Mesh[] = [];
   private readonly toppedHide: THREE.Mesh[] = [];
+  private monsPubicBase: PubicStrands | null = null;
+  private monsPubicSnapped: SnappedPubic | null = null;
+  private monsPubicMesh: HairMeshes | null = null;
+  private majoraPubic: MajoraStrands | null = null;
+  private majoraPubicMesh: HairMeshes | null = null;
   private bodyBoxes: readonly BoundsBox[] = [];
   private liveBoxes: readonly BoundsBox[] = [];
   private pelvisBox!: BoundsBox;
@@ -520,6 +536,7 @@ export class Figure {
     const sd = skinDetails(spec);
     const freckleZoneCode = Math.max(0, FRECKLE_ZONES.indexOf(sd.freckleZones));
     const tanLineCode = Math.max(0, TAN_LINES.indexOf(sd.tanLines));
+    const pubProf = pubicProfile(spec.pubic, spec.intimate.anatomy);
     const look: Look = {
       atlas: shared.atlas,
       expression: this.drive.expression,
@@ -591,7 +608,9 @@ export class Figure {
       scalp: uniform(0),
       hairline: uniform(new THREE.Vector4()),
       stubble: uniform(spec.beard === "stubble" ? 1 : spec.beard === "none" ? 0.05 : 0.45),
-      pubicDensity: uniform(spec.pubic === "none" ? 0 : spec.pubic === "trimmed" ? 0.55 : 1),
+      pubicGeom: uniform(new THREE.Vector4(...pubProf.geom)),
+      pubicLook: uniform(new THREE.Vector4(...pubProf.look)),
+      pubicExtra: uniform(new THREE.Vector4(...pubProf.extra)),
       nippleTone: uniform(
         new THREE.Vector4(
           leftNip.pigmentShift,
@@ -803,8 +822,12 @@ export class Figure {
     const { spec, look, clothed, state } = this;
     const { renderer, model, weave, dynamics, pixel, counting } = this.shared;
     const root = look.hair;
-    // Natural body/pubic hair pigment matched to scalp melanin without crushing into flat pitch black.
-    const pubicTint = vector(spec.hair.root).multiplyScalar(0.95).clampScalar(0.014, 0.3);
+    // Biologically calibrated pubic melanin: light blond/red scalp hair reads ~1 shade deeper
+    // in pubic hair while preserving authentic blond, ginger, auburn, brown, black, and silver tones.
+    const scalpRoot = vector(spec.hair.root);
+    const scalpLuma = scalpRoot.x * 0.2126 + scalpRoot.y * 0.7152 + scalpRoot.z * 0.0722;
+    const pubicDarken = mix(0.92, 0.76, smooth(0.18, 0.58, scalpLuma));
+    const pubicTint = scalpRoot.multiplyScalar(pubicDarken).clampScalar(0.014, 0.62);
     for (const one of this.understudies) one.visible = false;
     this.body = shape;
     // Reserve a stride and the radius swept by the settled surface in a
@@ -1138,12 +1161,49 @@ export class Figure {
       0.5 * (this.pelvisBox.minZ + this.pelvisBox.maxZ),
     );
 
-    // Marschner strand-based pubic hair bound to `hips`.
+    // Marschner strand-based pubic hair: mons strands snap to the exact `joinVulva` body apron
+    // on `hipsMount`; outer-majora & anterior commissure strands ride `pelvisMount` locked to `PelvicFrame`.
     if (pubic !== null && !this.clay) {
-      const strands = hairMeshes(renderer, pubic, plain(pubicTint), pixel, counting);
-      addHair(strands, this.hipsMount);
-      this.bareHair.push(strands);
-      strands.setEnabled(!clothed);
+      const subpixelMinKeep =
+        spec.pubic === "regrowth" ? 0.14 : spec.pubic === "full" ? 0.32 : 0.24;
+      const bed = this.look.vulvaBed;
+      const mons = bed
+        ? snapPubicToSurface(pubic, (rx, ry, rz, px, py, pz, out) =>
+            joinVulvaPoint(bed, rx, ry, rz, px, py, pz, out),
+          )
+        : pubic;
+      if (mons !== null) {
+        const strands = hairMeshes(renderer, mons, plain(pubicTint), pixel, counting, {
+          subpixelMinKeep,
+        });
+        addHair(strands, this.hipsMount);
+        this.bareHair.push(strands);
+        strands.setEnabled(!clothed);
+        if (bed && "activeCount" in mons) {
+          this.monsPubicBase = pubic;
+          this.monsPubicSnapped = mons;
+          this.monsPubicMesh = strands;
+        }
+      }
+      if (this.pelvis.tissue !== undefined) {
+        const majora = growMajoraPubic(
+          this.pelvis.shown.geometry,
+          spec.pubic,
+          spec.seed,
+          VULVA_UV_SCALE,
+          spec.hair.curl,
+        );
+        if (majora !== null) {
+          const majoraStrands = hairMeshes(renderer, majora, plain(pubicTint), pixel, counting, {
+            subpixelMinKeep,
+          });
+          addHair(majoraStrands, this.pelvisMount);
+          this.bareHair.push(majoraStrands);
+          majoraStrands.setEnabled(!clothed);
+          this.majoraPubic = majora;
+          this.majoraPubicMesh = majoraStrands;
+        }
+      }
     }
     for (const mesh of this.bareOnly) mesh.visible = !clothed;
 
@@ -1490,7 +1550,7 @@ export class Figure {
     const mmPerPx = minDist * pixel;
     const canMedium = weave.medium !== null && counting !== null;
     // Hysteresis around 2.65 mm/px: single and pair full-body views render the full
-    // refined sculpted mesh (4.67M tris, L3 trunk/limbs + L4-L6 features), while far-out
+    // refined sculpted mesh (5.03M tris, L3 trunk/limbs + L4-L6 features), while far-out
     // multi-person ensemble views drop cleanly to conforming L2 (1.02M tris).
     const nextMedium = canMedium && (this.usingMedium ? mmPerPx >= 0.0025 : mmPerPx >= 0.0028);
     const tierChanged = nextMedium !== this.usingMedium;
@@ -1682,6 +1742,17 @@ export class Figure {
       this.leftNippleSeen.sync(renderer);
       this.rightNippleSeen.sync(renderer);
       this.pelvisSeen.sync(renderer);
+      const bed = this.look.vulvaBed;
+      if (bed && this.monsPubicBase && this.monsPubicSnapped && this.monsPubicMesh) {
+        resnapMonsPubic(this.monsPubicBase, this.monsPubicSnapped, (rx, ry, rz, px, py, pz, out) =>
+          joinVulvaPoint(bed, rx, ry, rz, px, py, pz, out),
+        );
+        this.monsPubicMesh.updatePositions?.();
+      }
+      if (this.majoraPubic && this.majoraPubicMesh) {
+        resnapMajoraPubic(this.majoraPubic, this.pelvis.shown.geometry);
+        this.majoraPubicMesh.updatePositions?.();
+      }
       const lBox = geometryBounds(this.leftNipple.shown.geometry);
       const rBox = geometryBounds(this.rightNipple.shown.geometry);
       this.nippleBox = {
@@ -1803,5 +1874,10 @@ export class Figure {
     this.liveAttached.length = 0;
     for (const strands of this.strands.splice(0)) strands.dispose();
     for (const strands of this.understudyStrands.splice(0)) strands.dispose();
+    this.monsPubicBase = null;
+    this.monsPubicSnapped = null;
+    this.monsPubicMesh = null;
+    this.majoraPubic = null;
+    this.majoraPubicMesh = null;
   }
 }

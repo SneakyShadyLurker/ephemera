@@ -20,6 +20,8 @@ import {
   isFaceShift,
   NIPPLE_SHAPES,
   type NippleShape,
+  PUBIC_LABELS,
+  PUBIC_STYLES,
   skinDetails,
   TAN_LINES,
   type TanLines,
@@ -131,13 +133,6 @@ const VULVA_LABELS: Record<VulvaShape, string> = {
   asymmetric: "Asymmetric",
   puffy: "Puffy",
   open: "Open",
-};
-
-const PUBIC_STYLES: readonly FigurePubic[] = ["natural", "trimmed", "none"];
-const PUBIC_LABELS: Record<FigurePubic, string> = {
-  natural: "Natural",
-  trimmed: "Trimmed",
-  none: "Bare",
 };
 
 const FRECKLE_ZONE_LABELS: Record<FreckleZones, string> = {
@@ -985,6 +980,7 @@ export function FigureEditor({
             </span>
             <Select
               value={draft.pubic}
+              items={PUBIC_LABELS}
               onValueChange={(value) => {
                 if (value !== null) edit("pubic", value);
               }}

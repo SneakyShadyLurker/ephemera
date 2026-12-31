@@ -14,13 +14,17 @@ const PART_WORDS: Readonly<Record<BodyPart, RegExp>> = {
     /\b(?:breasts?|boobs?|tits?|titties|bust|bosom|chest|nipples?|areola[es]?|cleavage|cups?)\b/i,
   ass: /\b(?:ass|arse|asshole|anus|butt|buttocks?|bum|bottom|rear|backside)\b/i,
   genitals:
-    /\b(?:pussy|vulva|vagina|labia|lips|clit|clitoris|slit|mound|cunt|bush|pubic|pubes|shaved|shaven|trimmed|waxed|cock|penis|dick|shaft|balls|testicles|scrotum|foreskin|glans|uncut|circumcised|genitals?)\b/i,
+    /\b(?:pussy|vulva|vagina|labia|lips|clit|clitoris|slit|mound|mons|groin|crotch|bikini[- ]?line|cunt|bush|pubic|pubes|landing\s+strip|bikini\s+trim|brazilian\s+(?:wax(?:ed|ing)?|bikini\s+wax|grooming)|cock|penis|dick|shaft|balls|testicles|scrotum|foreskin|glans|uncut|circumcised|genitals?)\b/i,
 };
+/** Grooming-only modifiers route to genitals only when the span names no explicit anatomical part
+ * and is not leading into a later anatomical part ("a hairless, round ass"). */
+const GENITAL_GROOMING_FALLBACK =
+  /\b(?:shaved|shaven|trimmed|waxed|regrowth|regrowing|hairless)\b/i;
 /** A cup size with its band, which names breasts without the word. */
 const CUP = /\b\d{2,3}\s?[A-K]{1,3}\b/;
 
-/** The part a piece speaks of: the one whose word comes first; null for a piece that names none. */
-function partOf(piece: string): BodyPart | null {
+/** Explicit anatomical part named by a span; null if none. */
+function explicitPartOf(piece: string): BodyPart | null {
   let found: { part: BodyPart; at: number } | null = null;
   for (const part of ["breasts", "genitals", "ass"] as const) {
     const at = Math.min(
@@ -40,9 +44,15 @@ const trimmed = (text: string): string => text.replace(/^[\s,;.]+|[\s,;]+$/g, ""
 const BETWEEN = /(\s*[,;.]+\s*|\s+(?:and|with|plus|&)\s+)/i;
 /** A span that opens a phrase the next one ends: "a small" before "round ass". */
 const OPENS = /^(?:an?|the|her|his)\s(?!(?:little|bit|touch)\b)/i;
+/** Nouns that complete a grooming phrase ("a short, trimmed strip") so lookahead stops there. */
+const GROOMING_NOUN = /\b(?:strip|runway|patch|triangle|regrowth|stubble)\b/i;
 /** What such a phrase is whole with: "a scar" waits for no other part. */
 const MARK =
   /\b(?:scars?|tattoos?|piercings?|moles?|birthmarks?|rings?|studs?|barbells?|freckles?)\b/i;
+
+/** Modifier-only bare "hairless" span (no trailing anatomical noun) eligible for comma lookahead. */
+const BARE_HAIRLESS_MOD =
+  /^(?:(?:very|completely|totally|entirely|naturally|smooth(?:ly)?|cleanly|silky|soft(?:ly)?|mostly|almost|fully|utterly|perfectly)\s+)*hairless(?:\s+(?:and\s+)?(?:smooth|silky|soft|clean|bare))?$/i;
 
 /**
  * One text about the body as a text per part. Each span between commas,
@@ -56,17 +66,55 @@ const MARK =
 function bodyParts(text: string): Partial<Record<BodyPart, string>> {
   // Spans and what stands between them, in turn.
   const cut = text.split(BETWEEN);
-  const spans = cut.flatMap((span, at) =>
-    at % 2 === 1 ? [] : [{ span, before: cut[at - 1] ?? "", part: partOf(span) }],
-  );
+  const spans = cut.flatMap((span, at) => {
+    if (at % 2 === 1) return [];
+    const explicit = explicitPartOf(span);
+    const hasGrooming = explicit === null && GENITAL_GROOMING_FALLBACK.test(span);
+    // Completed grooming noun phrases ("a trimmed copper strip", "trimmed strip", "short regrowth")
+    // resolve immediately as genitals so earlier modifiers ("a short") attach to them rather than
+    // jumping ahead to a later body part.
+    const part: BodyPart | null =
+      explicit ?? (hasGrooming && GROOMING_NOUN.test(span) ? "genitals" : null);
+    const fallback: BodyPart | null = part === null && hasGrooming ? "genitals" : null;
+    return [{ span, before: cut[at - 1] ?? "", part, fallback }];
+  });
   let part: BodyPart = spans.find((span) => span.part !== null)?.part ?? "genitals";
   let leads = false;
   let previous: BodyPart | null = null;
   const parts: Record<BodyPart, string> = { breasts: "", genitals: "", ass: "" };
-  for (const [at, { span, before, part: named }] of spans.entries()) {
+  for (const [at, { span, before, part: named, fallback }] of spans.entries()) {
+    if (/[.;]/.test(before)) leads = false;
     leads = named === null && (leads || (OPENS.test(span) && !MARK.test(span)));
-    const next = leads ? spans.slice(at).find((later) => later.part !== null)?.part : null;
-    part = named ?? next ?? part;
+    let next: BodyPart | null = null;
+    if (leads) {
+      let fallbackNext: BodyPart | null = null;
+      for (const later of spans.slice(at + 1)) {
+        if (/[.;]/.test(later.before)) break;
+        if (later.part !== null) {
+          next = later.part;
+          break;
+        }
+        if (fallbackNext === null && later.fallback !== null) fallbackNext = later.fallback;
+      }
+      next ??= fallbackNext;
+    } else if (named === null && fallback !== null && BARE_HAIRLESS_MOD.test(span.trim())) {
+      // Article-free "hairless" ("full breasts and hairless, round buttocks") looks ahead across
+      // comma-chained or unarticled "and" modifiers to an adjacent anatomical noun without leaking
+      // lookahead state when no noun follows ("full breasts, hairless, smooth and a round ass").
+      for (const later of spans.slice(at + 1)) {
+        if (
+          !/^\s*,\s*$/.test(later.before) &&
+          !(/^\s+and\s+$/i.test(later.before) && !OPENS.test(later.span))
+        ) {
+          break;
+        }
+        if (later.part !== null) {
+          next = later.part;
+          break;
+        }
+      }
+    }
+    part = named ?? next ?? fallback ?? part;
     // Within a part the text runs on as it was; one taken up later or again starts anew.
     const joint = parts[part] === "" ? "" : ", ";
     parts[part] += `${previous === part ? before : joint}${span}`;

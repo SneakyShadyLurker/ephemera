@@ -439,6 +439,11 @@ export function createFigureApi(deps: ModelRouteDeps) {
             extracted,
             appearance: nowAppearance.appearance,
             legacyExtraction: saved !== undefined && nowAppearance.legacyExtraction,
+            legacyPubicExtraction:
+              saved !== undefined &&
+              ((reconciledPrior[idx]?.version ?? 0) < 13 ||
+                (latest != null && latest.appearanceHash !== nowAppearance.appearanceHash) ||
+                nowAppearance.legacyExtraction),
             prior: reconciledPrior[idx],
             newSeed: () => figureSubjectSeed(characterId, entry.anchor.name),
           }),
@@ -603,7 +608,13 @@ export function createFigureApi(deps: ModelRouteDeps) {
               entry,
               extracted: sameHash && !request.force ? reconciled[idx]?.extracted : undefined,
               appearance: appearance.appearance,
-              legacyExtraction: appearance.legacyExtraction,
+              legacyExtraction: sameHash && !request.force && appearance.legacyExtraction,
+              legacyPubicExtraction:
+                sameHash &&
+                !request.force &&
+                ((reconciled[idx]?.version ?? 0) < 13 ||
+                  (stored != null && stored.appearanceHash !== appearanceHash) ||
+                  appearance.legacyExtraction),
               prior: reconciled[idx],
               newSeed: () => figureSubjectSeed(characterId, entry.anchor.name),
             }),
@@ -717,7 +728,11 @@ export function createFigureApi(deps: ModelRouteDeps) {
                   entry,
                   extracted: sameHash ? prior?.extracted : undefined,
                   appearance: appearance.appearance,
-                  legacyExtraction: appearance.legacyExtraction,
+                  legacyExtraction: sameHash && appearance.legacyExtraction,
+                  legacyPubicExtraction:
+                    sameHash &&
+                    prior !== undefined &&
+                    (prior.version < 13 || isLegacyHash || appearance.legacyExtraction),
                   prior,
                   overrides: nextOverrides,
                   ...(request.portraitFace === undefined
@@ -733,6 +748,8 @@ export function createFigureApi(deps: ModelRouteDeps) {
                     extracted: prior.extracted,
                     appearance: appearance.appearance,
                     legacyExtraction: appearance.legacyExtraction,
+                    legacyPubicExtraction:
+                      prior.version < 13 || isLegacyHash || appearance.legacyExtraction,
                     prior,
                     overrides: prior.overrides,
                     newSeed: () => prior.seed,

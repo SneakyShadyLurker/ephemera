@@ -51,8 +51,8 @@ const {
 
 /** What the skins are drawn for: their triangles' numbers, in one texture. */
 const COUNTED = "primitive-index";
-/** Textures one skin reads: nine scans, personal face paint, two shadows, the sky, its reflection table and the numbers. */
-const TEXTURES = 15;
+/** Textures one skin reads: eleven scans, personal face paint, two shadows, the sky, its reflection table and the numbers. */
+const TEXTURES = 16;
 /** Buffers it reads: the mesh, four paintings of the template and three of the person. */
 const BUFFERS = 8;
 

@@ -50,11 +50,11 @@ function prng(seed: number): () => number {
 }
 
 const PAREN_PART_CONTENT =
-  /\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?|nipples?|nips?|areolas?|areolae|(?:montgomery(?:['’]s)?|areolar)\s*(?:glands?|tubercles?|bumps?)|balls?|scrotum|testes|testicles|sac|foreskin|prepuce|head|glans|tip|hair|pubic|pubes|bush|patch|strip|penis|cock|dick|phallus|shaft|vulva|vagina|pussy|labia|majora|minora|clit(?:oris)?|hood|mound|mons|vestibule|fourchette)\b/i;
+  /\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?|nipples?|nips?|areolas?|areolae|(?:montgomery(?:['’]s)?|areolar)\s*(?:glands?|tubercles?|bumps?)|balls?|scrotum|testes|testicles|sac|foreskin|prepuce|head|glans|tip|hair|pubic|pubes|bush|patch|strip|runway|triangle|regrowth|regrowing|regrown|stubble|stubbly|grooming|penis|cock|dick|phallus|shaft|vulva|vagina|pussy|labia|majora|minora|clit(?:oris)?|hood|mound|mons|vestibule|fourchette)\b/i;
 const PAREN_CLAUSE_CONTENT = new RegExp(`\\d|${PAREN_PART_CONTENT.source}`, "i");
 
 const AND_BOUNDARY_NOUN =
-  /\d|\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?|nipples?|nips?|areolas?|areolae|(?:montgomery(?:['’]s)?|areolar)\s*(?:glands?|tubercles?|bumps?)|buds?|tips?|penis|cock|dick|phallus|shaft|member|scrotum|testes|testicles|balls?|sac|foreskin|prepuce|head|glans|vulva|vagina|pussy|labia|majora|minora|lips?|clit(?:oris)?|hood|mound|mons|vestibule|fourchette|hair|pubic|pubes|bush|patch|strip)\b/i;
+  /\d|\b(?:skin(?:ned)?|complexion|breasts?|bust|chest|boobs?|tits?|nipples?|nips?|areolas?|areolae|(?:montgomery(?:['’]s)?|areolar)\s*(?:glands?|tubercles?|bumps?)|buds?|tips?|penis|cock|dick|phallus|shaft|member|scrotum|testes|testicles|balls?|sac|foreskin|prepuce|head|glans|vulva|vagina|pussy|labia|majora|minora|lips?|clit(?:oris)?|hood|mound|mons|vestibule|fourchette|hair|pubic|pubes|bush|patch|strip|runway|triangle|regrowth|regrowing|regrown|stubble|stubbly|grooming)\b/i;
 
 const PRENOMINAL_MOD_WORD =
   "(?:not|never|very|too|really|quite|rather|slightly|somewhat|fairly|moderately|extremely|remarkably|strikingly|particularly|overly|deeply|lightly|softly|darkly|pale|light|dark|deep|soft|baby|dusty|bright|shell|small|tiny|petite|delicate|dainty|little|modest|medium|ample|large|big|huge|oversized|wide|broad|narrow|slim|slender|thin|thick|fat|stout|chunky|heavy|full|plump|puffy|puffed|poofy|mounded|raised|pillowy|fleshy|round(?:ed)?|circular|oval|flat|flush|low[- ]?profile|barely[- ]?raised|prominent|protruding|projecting|elongated|pronounced|visible|extra|noticeable|subtle|defined|distinct|crisp|sharp|feathered|blended|blurred|soft[- ]?edged|long|short|tall|perky|pert|firm|taut|tight|stiff|jutting|pebble[- ]?hard|pencil[- ]?eraser|resilient|tender|supple|yielding|squishy|sensitive|responsive|erectable|retractile|shy|bold|pointed|pointy|conical|cone[- ]?shaped|bullet[- ]?shaped|tapered|bulbous|mushroom|wide[- ]?based|button|pebble|inverted|recessed|inward|dimpled|innie|sunken|indented|swollen|domed|stubby|erect|hard|classic|normal|regular|typical|standard|pink|rosy|rose|mauve|berry|plum|peach(?:y)?|coral|blush|brown|tan|caramel|cinnamon|tawny|honey|chocolate|mocha|cocoa|espresso|ebony|black|red|blonde?|auburn|ginger|grey|gray|white|smooth|sleek|unblemished|textured|bumpy|pebbled|ridged|wrinkled|crinkled|freckled|mottled|ruffled|scalloped|frilly|winged|flared|draping|hanging|asymmetric(?:al)?|uneven|curly|wavy|straight|coarse|sparse|bushy|dense|neat|cropped|fluffy|wispy|silky|saucer|silver[- ]?dollar|dinner[- ]?plate|dime(?:[- ]?sized)?|generous|expansive)";
@@ -114,14 +114,15 @@ export function splitClauses(text: string, splitNumericParens = true): string[] 
   return out;
 }
 
-const HAIR_ONLY_NOUN = /\b(?:pubic\s+hair|hair|pubes|bush|patch|strip|grooming)\b/i;
+const HAIR_ONLY_NOUN =
+  /\b(?:pubic\s+hair|hair|pubes|bush|patch|strip|runway|triangle|regrowth|stubble|grooming)\b/i;
 const PELVIC_SKIN_HEAD_SRC =
   "(?:penis|cock|dick|phallus|shaft|scrotum|testes|testicles|balls|glans|head|foreskin|prepuce|vulva|vagina|pussy|labia|majora|minora|lips|clit(?:oris)?|hood|mound|mons|skin|flesh|edges?|margins?|rims?)";
 const PELVIC_SKIN_NOUN = new RegExp(`\\b${PELVIC_SKIN_HEAD_SRC}\\b`, "i");
 const SKIN_ADJ_BEFORE_NOUN =
   "(?:inner|outer|upper|lower|major|minor|soft|smooth|sleek|delicate|plump|puffy|pillowy|fleshy|full|thin|thick|bare|hairless|shaved|exposed|visible|flushed|rosy|pink|pale|light|dark|deep|brown|ruffled|scalloped|frilly|crinkled|crenulated|winged|flared|draping|hanging|prominent|protruding|long|short|small|petite|large|tucked|hidden|parted|open|closed|asymmetric(?:al)?|uneven|curved|straight|intact|uncut|circumcised|hooded|swollen|taut|tight|compact)";
 const HAIR_PRED_WORD =
-  "(?:(?:very|quite|fairly|naturally|neatly|closely|lightly|deeply)\\s+)?(?:pale|light|dark|deep|black|jet[- ]?black|brown|brunette|blonde?|golden|red|auburn|ginger|copper|grey|gray|silver|white|pink|dyed|trimmed|untrimmed|shaved|shaven|clean[- ]?shaven|unshaven|waxed|natural|bushy|thick|dense|full|sparse|thin|fine|curly|wavy|straight|coarse|soft|short|long|cropped|stubbly|fluffy|wispy|silky|untamed|groomed|manicured|bare|bald|hairless)(?:\\s+(?:brown|black|blonde?|red|pink|grey|gray))?";
+  "(?:(?:very|quite|fairly|naturally|neatly|closely|lightly|deeply|slowly|freshly)\\s+)?(?:pale|light|dark|deep|black|jet[- ]?black|brown|brunette|blonde?|golden|red|auburn|ginger|copper|grey|gray|silver|white|pink|dyed|trimmed|untrimmed|shaved|shaven|clean[- ]?shaven|unshaven|unshaved|waxed|brazilian|hollywood|lasered|depilated|natural|bushy|thick|dense|full|sparse|thin|fine|curly|wavy|straight|coarse|soft|short|long|cropped|stubbly|prickly|regrowing|regrown|fluffy|wispy|silky|untamed|overgrown|groomed|manicured|shaped|bare|bald|hairless)(?:\\s+(?:brown|black|blonde?|red|pink|grey|gray))?";
 const HAIR_POST_PRED_RE = new RegExp(
   `\\b(?:pubic\\s+hair|hair|pubes|bush|patch|strip)\\s+(?:is|are|looks?|appears?|grows?)\\s+${HAIR_PRED_WORD}(?:\\s+(?:and|or)\\s+(?!${HAIR_PRED_WORD}(?:\\s+${SKIN_ADJ_BEFORE_NOUN}){0,3}\\s+${PELVIC_SKIN_HEAD_SRC}\\b)${HAIR_PRED_WORD})*\\b`,
   "gi",
@@ -247,15 +248,15 @@ const BREAST_PRESETS: Readonly<Record<BreastShape, BreastPreset>> = {
     heightOffset: 0.22,
   },
   augmented: {
-    upperFullness: 1.41,
-    lowerFullness: 1.16,
-    spacing: -0.14,
-    splay: -0.04,
-    projection: 1.06,
-    conicality: 0.66,
+    upperFullness: 1.28,
+    lowerFullness: 1.24,
+    spacing: -0.1,
+    splay: -0.02,
+    projection: 1.08,
+    conicality: 0.72,
     ptosis: 0.08,
-    firmness: 0.98,
-    heightOffset: 0.14,
+    firmness: 0.94,
+    heightOffset: 0.11,
   },
   full: {
     upperFullness: 1.22,
@@ -2193,20 +2194,122 @@ function parsePenisMeasures(text: string): ParsedPenisMeasures {
 }
 
 const NON_SHAFT_PART =
-  /\b(?:balls?|scrotum|testes|testicles|sac|foreskin|prepuce|head|glans|tip|hair|pubic|pubes|bush|patch|strip)\b/i;
+  /\b(?:balls?|scrotum|testes|testicles|sac|foreskin|prepuce|head|glans|tip|hair|pubic|pubes|bush|patch|strip|runway|triangle|regrowth|regrowing|regrown|stubble|stubbly|grooming|groin|crotch|bikini[- ]?line|scars?|tattoos?|piercings?|moles?|birthmarks?|marks?)\b/i;
 const SHAFT_PART = /\b(?:penis|cock|dick|phallus|shaft|member|length|girth)\b/i;
 const NON_SHAFT_MOD_PHRASE =
-  /\b(?:(?!\b(?:penis|cock|dick|phallus|shaft|member|but|and|with|has|have)\b)[a-z0-9.-]+\s+){1,3}(?:balls?|scrotum|testes|testicles|sac|foreskin|prepuce|head|glans|tip|pubic\s+hair|hair|pubes|bush|patch|strip)\b/gi;
+  /\b(?:(?!\b(?:penis|cock|dick|phallus|shaft|member|but|and|with|has|have|erect|flaccid|soft|hard|cm|mm|inches?|in)\b)[a-z0-9.-]+\s+){1,3}(?:balls?|scrotum|testes|testicles|sac|foreskin|prepuce|head|glans|tip|pubic\s+hair|hair|pubes|bush|patch|strip|runway|triangle|regrowth|regrowing|regrown|stubble|stubbly|grooming|groin|crotch|bikini[- ]?line|scars?|tattoos?|piercings?|moles?|birthmarks?|marks?)\b/gi;
 
-/** Strips clauses and local phrases attached to non-shaft parts (hair, balls, foreskin, glans) so they never resize the shaft. */
+/** Single-word modifier test for linear-time prenominal grooming/non-shaft grouping (no overlapping regex repetition). */
+const SHAFT_MOD_WORD = new RegExp(`^(?:${PRENOMINAL_MOD_WORD})$`, "i");
+const GROOMING_MOD_WORD =
+  /^(?:very|slightly|fairly|quite|really|soft(?:ly)?|light(?:ly)?|dark(?:ly)?|pale|deep|fine|thin|narrow|slim|short|small|tiny|little|neat(?:ly)?|sparse|thick|dense|bushy|heavy|full|coarse|curly|wavy|straight|silky|fluffy|wispy|prickly|stubbly|trimmed|cropped|shaved|shaven|waxed|groomed|landing|bikini|vertical|inverted|black|brown|blonde?|red|auburn|ginger|copper|grey|gray|white)$/i;
+const LEADING_ARTICLE = /^(?:an?|the|his|her)\b/i;
+const MEASUREMENT_LANDMARK =
+  /\b(?:measured|measuring)\s+(?:from|at|to)\s+(?:the\s+)?(?:groin|crotch|pubic(?:\s+bone)?|pelvis|base)\b/gi;
+const CLAUSE_PREDICATE_VERB = /\b(?:is|are|was|were|has|have|had|looks?|feels?|hangs?|sits?)\b/i;
+const TRAILING_ARTICLE_MOD =
+  /\b(?:has|have|had|keeps?|wears?|with|sports?|shows?|features?)\s+((?:an?|the|his|her)\s+[a-z-]+(?:\s+[a-z-]+){0,3})$/i;
+
+/** Returns whether a clause consists solely of optional leading article + modifier words (no digits or nouns). */
+function isModifierOnlyClause(clause: string, groomingOnly: boolean): boolean {
+  if (/\d/.test(clause)) return false;
+  const words = clause.trim().split(/\s+/).filter(Boolean);
+  const first = words[0];
+  if (first === undefined) return false;
+  const start = LEADING_ARTICLE.test(first) ? 1 : 0;
+  if (start >= words.length) return false;
+  for (let i = start; i < words.length; i++) {
+    const w = words[i];
+    if (w === undefined) continue;
+    if (groomingOnly) {
+      if (!GROOMING_MOD_WORD.test(w)) return false;
+    } else if (!SHAFT_MOD_WORD.test(w) && !GROOMING_MOD_WORD.test(w)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Strips clauses and local phrases attached to non-shaft parts (hair, balls, foreskin, glans, groin scars) so they never resize the shaft. */
 function shaftDescriptorText(text: string): string {
+  // Isolate parentheticals containing measurements or body parts as semicolon boundaries so
+  // content inside parens ("19 cm erect (9 cm soft, light stubble)") never merges outward.
+  const parenExpanded = text.replace(/[([]([^()[\]]*)[)\]]/g, (_m, inner: string) =>
+    PAREN_CLAUSE_CONTENT.test(inner)
+      ? `; ${inner}; `
+      : ` ${inner.replace(/[,;/]+|\b(?:and|with|but)\b/gi, " ")} `,
+  );
+  // Split into O(N) clause tokens while preserving each inter-clause separator.
+  const pieces: { text: string; sep: string }[] = [];
+  const delim =
+    /([,;\n/]+|\s*\+\s*(?=[a-z0-9])|\s*&\s*|(?<!\d)\.(?!\d)|\b(?:with|but|and|plus)\b)/gi;
+  let last = 0;
+  let prevSep = "";
+  for (const m of parenExpanded.matchAll(delim)) {
+    const sep = m[0];
+    const seg = parenExpanded.slice(last, m.index).trim();
+    if (seg !== "") pieces.push({ text: seg, sep: prevSep });
+    prevSep = sep;
+    last = m.index + sep.length;
+  }
+  const tail = parenExpanded.slice(last).trim();
+  if (tail !== "") pieces.push({ text: tail, sep: prevSep });
+
+  const drop = new Array<boolean>(pieces.length).fill(false);
+  for (let i = 0; i < pieces.length; i++) {
+    const piece = pieces[i];
+    if (piece === undefined) continue;
+    // Strip measurement-origin landmarks ("measured from the groin") before non-shaft filtering
+    // so explicit shaft measurements ("9 cm soft measured from the groin") stay intact.
+    const effective = piece.text.replace(MEASUREMENT_LANDMARK, " ").trim();
+    piece.text = effective;
+    if (NON_SHAFT_PART.test(effective) && !SHAFT_PART.test(effective)) {
+      drop[i] = true;
+    }
+  }
+  // Propagate drop backward across comma / "and" / "&" into adjacent prenominal modifier-only
+  // clauses ("a short, dark regrowth", "a short & thick regrowth", "He has a short and thick regrowth")
+  // while stopping at independent subject+predicate clauses ("His penis is long and thick, scrotum is shaved"),
+  // left-coordinated shaft predicates, and explicit measurements ("9 cm soft, light stubble").
+  for (let i = pieces.length - 2; i >= 0; i--) {
+    if (drop[i] || !drop[i + 1]) continue;
+    const curPiece = pieces[i];
+    const next = pieces[i + 1];
+    if (curPiece === undefined || next === undefined) continue;
+    if (LEADING_ARTICLE.test(next.text) || CLAUSE_PREDICATE_VERB.test(next.text)) continue;
+    const sep = next.sep.trim().toLowerCase();
+    const isCoord = sep === "and" || sep === "&";
+    const isComma = sep === ",";
+    if (!isCoord && !isComma) continue;
+    const cur = curPiece.text;
+    if (SHAFT_PART.test(cur) || NON_SHAFT_PART.test(cur)) continue;
+    const hasArt = LEADING_ARTICLE.test(cur);
+    const curSep = curPiece.sep.trim().toLowerCase();
+    if (isComma && !hasArt && (curSep === "and" || curSep === "&")) continue;
+    if (isModifierOnlyClause(cur, isComma && !hasArt)) {
+      drop[i] = true;
+    } else {
+      const suffix = TRAILING_ARTICLE_MOD.exec(cur);
+      const trailing = suffix?.[1];
+      if (trailing !== undefined && isModifierOnlyClause(trailing, false)) {
+        curPiece.text = cur.slice(0, cur.length - trailing.length).trim();
+      }
+    }
+  }
+
   const kept: string[] = [];
-  for (const clause of splitClauses(text)) {
-    const hasOther = NON_SHAFT_PART.test(clause);
-    if (!hasOther) {
+  for (let i = 0; i < pieces.length; i++) {
+    if (drop[i]) continue;
+    const piece = pieces[i];
+    if (piece === undefined) continue;
+    const clause = piece.text;
+    if (!NON_SHAFT_PART.test(clause)) {
       kept.push(clause);
     } else if (SHAFT_PART.test(clause)) {
-      kept.push(clause.replace(NON_SHAFT_MOD_PHRASE, " "));
+      const stripped = clause
+        .replace(NON_SHAFT_MOD_PHRASE, " ")
+        .replace(new RegExp(NON_SHAFT_PART.source, "gi"), " ");
+      kept.push(stripped);
     }
   }
   return kept.join(", ");

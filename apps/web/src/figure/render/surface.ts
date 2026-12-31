@@ -497,13 +497,15 @@ export function* buildMeshTopology(
     const t3 = applyLevel3(three, t2);
     yield;
 
-    // L3 -> L4 (16x L2 = 256x L0): full breasts + sternum + IMF, full buttocks + folds,
-    // full groin/vulva, navel bowl, and facial features.
+    // L3 -> L4 (16x L2 = 256x L0): full breasts + upper chest/anterior shoulder + sternum + IMF,
+    // full buttocks + folds, full mons/groin/inguinal/vulva, navel bowl, and facial features.
     const mask4 = yield* maskQuads(three.quads, t3, t2, 0.00005, (x, y, z) => {
       const ax = Math.abs(x);
-      const chest = z > 0.015 && y > 1.065 && y < 1.35 && ax < 0.19;
+      // L4 covers the full sculpted upper chest/anterior shoulder/clavicle transition,
+      // dual-plane breast slopes, full buttocks, full mons/inguinal V-crease, and navel.
+      const chest = z > 0.01 && y > 1.065 && y < 1.4 && ax < 0.215;
       const butt = z < 0.0 && y > 0.67 && y < 0.99 && ax < 0.2;
-      const groin = y > 0.705 && y < 0.885 && ax < 0.11;
+      const groin = y > 0.705 && y < 0.92 && ax < 0.13 && z > -0.025;
       const navel = z > 0.08 && ax < 0.044 && Math.abs(y - 1.0165) < 0.044;
       return chest || butt || groin || navel || facialLevel(x, y, z) >= 4;
     });
@@ -511,12 +513,13 @@ export function* buildMeshTopology(
     const t4 = applyLevel3(four, t3);
     yield;
 
-    // L4 -> L5 (64x L2 = 1024x L0): sub-half-mm precision in intergluteal cleft, perianal, vulva/labia majora, breast areolae & sternum/IMF.
+    // L4 -> L5 (64x L2 = 1024x L0): sub-half-mm precision in intergluteal cleft, perianal,
+    // full mons/vulva/labia majora/inguinal zone, breast areolae & sternum/IMF.
     const mask5 = yield* maskQuads(four.quads, t4, t3, 0.000018, (x, y, z) => {
       const ax = Math.abs(x);
       const buttCleft = z < -0.015 && y > 0.715 && y < 0.96 && ax < 0.036;
-      const groinCore = y > 0.725 && y < 0.86 && ax < 0.072 && z > -0.015;
-      const sternumCore = z > 0.045 && y > 1.095 && y < 1.315 && ax < 0.032;
+      const groinCore = y > 0.725 && y < 0.872 && ax < 0.076 && z > -0.015;
+      const sternumCore = z > 0.045 && y > 1.095 && y < 1.335 && ax < 0.033;
       // Follow the curved lower attachments without refining the entire trunk a fifth time.
       const gluteFold =
         z < -0.035 && ax < 0.132 && Math.abs(y - 0.75 - 2.3 * (ax - 0.052) ** 2) < 0.024;
@@ -546,7 +549,7 @@ export function* buildMeshTopology(
       const x = Math.abs(t4[p]!),
         y = t4[p + 1]!,
         z = t4[p + 2]!;
-      const sternum = x < 0.019 && z > 0.06 && y > 1.14 && y < 1.3;
+      const sternum = x < 0.02 && z > 0.06 && y > 1.14 && y < 1.33;
       // Concentrate the finest samples on the rolled margin under the
       // pelvis. The broad cheeks use their existing L4 and L5 rings.
       const sacrum = x < 0.004 && z < -0.05 && y > 0.78 && y < 0.92;
@@ -713,11 +716,11 @@ export function* buildMeshTopology(
  * limbs and flanks, and sample quarter edges (L2) across narrow anatomical hollows. */
 function shadowLevel(x: number, y: number, z: number): number {
   const across = Math.abs(x);
-  if (z > 0.02 && y > 0.72 && y < 0.96 && across < 0.15) return 2;
+  if (z > 0.015 && y > 0.71 && y < 0.96 && across < 0.155) return 2;
   if (z > 0.08 && Math.abs(y - 1.0165) < 0.043 && across < 0.04) return 2;
-  // Follow each moving pole and its return to the torso. Quarter edges
-  // at the sternum and underneath keep shadows out of the open gap.
-  if (z > 0.045 && y > 1.115 && y < 1.325 && across < 0.176) return 2;
+  // Follow each moving pole, upper slope, anterior shoulder and sternal valley continuously
+  // up to the clavicles/neck so no L2->L1 shadow-caster seam crosses the upper sternum.
+  if (z > 0.03 && y > 1.11 && y < 1.4 && across < 0.215) return 2;
   if (y > 1.36 && y < 1.5 && across < 0.14) return 2;
   if (z < -0.02 && y > 0.67 && y < 0.99 && across < 0.18) return 2;
   if (facialLevel(x, y, z) >= 3) return 2;
@@ -836,27 +839,43 @@ export class Weave {
       mediumRing,
       bands,
     } = topology;
+    const { backend } = renderer as unknown as { backend?: { device?: GPUDevice } };
+    const maxBinding =
+      backend?.device?.limits.maxStorageBufferBindingSize ?? Number.POSITIVE_INFINITY;
+    const exceedFine =
+      levels.length > 2 &&
+      mediumIndex !== null &&
+      mediumRing !== null &&
+      levels.some((l) => l.pairs.byteLength > maxBinding || l.offset.byteLength > maxBinding);
+    const activeLevels = exceedFine ? levels.slice(0, 2) : levels;
+    const activeCount = exceedFine ? mediumCount : finalCount;
+    const activeFineIndex = exceedFine ? mediumIndex : fineIndex;
+    const activeRing = exceedFine ? mediumRing : ring;
+    const activeBands = exceedFine ? null : bands;
+    const activeMediumIndex = exceedFine ? null : mediumIndex;
+    const activeMediumRing = exceedFine ? null : mediumRing;
+    const activeCombinedTris = exceedFine ? mediumIndex : combinedTris;
+
     this.baseCount = baseCount;
-    this.count = finalCount;
+    this.count = activeCount;
     this.mediumCount = mediumCount;
-    this.bands = bands;
+    this.bands = activeBands;
     // Both draws fetch live positions by vertex ID. The template already
     // spans every ID, so neither geometry needs a placeholder buffer.
-    this.rest = blank(renderer, finalCount);
-    this.fine = mesh(this.rest, fineIndex);
-    this.medium = mediumIndex !== null ? mesh(this.rest, mediumIndex) : null;
+    this.rest = blank(renderer, activeCount);
+    this.fine = mesh(this.rest, activeFineIndex);
+    this.medium = activeMediumIndex !== null ? mesh(this.rest, activeMediumIndex) : null;
     this.caster = mesh(this.rest, coarseIndex);
-    this.levels = levels.map(wrapMatrix);
-    this.mediumTrisOffset = fineIndex.length;
-    this.tris = new THREE.StorageBufferAttribute(combinedTris, 1);
+    this.levels = activeLevels.map(wrapMatrix);
+    this.mediumTrisOffset = activeFineIndex.length;
+    this.tris = new THREE.StorageBufferAttribute(activeCombinedTris, 1);
 
-    const { backend } = renderer as unknown as { backend?: { device?: GPUDevice } };
     const hasFirstInstance = backend?.device?.features.has("indirect-first-instance") ?? false;
-    this.canBandCull = hasFirstInstance && bands !== null;
-    if (this.canBandCull && bands !== null) {
-      const indirect = new Uint32Array(bands.length * 5);
-      for (let b = 0; b < bands.length; b++) {
-        const { start, count: c } = bands[b]!;
+    this.canBandCull = hasFirstInstance && activeBands !== null;
+    if (this.canBandCull && activeBands !== null) {
+      const indirect = new Uint32Array(activeBands.length * 5);
+      for (let b = 0; b < activeBands.length; b++) {
+        const { start, count: c } = activeBands[b]!;
         const o = b * 5;
         indirect[o] = c * 3;
         indirect[o + 1] = 1;
@@ -869,15 +888,15 @@ export class Weave {
       this.bandDraws = null;
     }
 
-    const ringOffAttr = new THREE.StorageBufferAttribute(ring.offset, 1);
-    const ringVertAttr = new THREE.StorageBufferAttribute(ring.vert, 1);
+    const ringOffAttr = new THREE.StorageBufferAttribute(activeRing.offset, 1);
+    const ringVertAttr = new THREE.StorageBufferAttribute(activeRing.vert, 1);
     this.ringOffset = storage(ringOffAttr, "uint").toReadOnly();
     this.ringVert = storage(ringVertAttr, "uint").toReadOnly();
 
     const extraOwned: THREE.StorageBufferAttribute[] = [];
-    if (mediumRing !== null) {
-      const mOffAttr = new THREE.StorageBufferAttribute(mediumRing.offset, 1);
-      const mVertAttr = new THREE.StorageBufferAttribute(mediumRing.vert, 1);
+    if (activeMediumRing !== null) {
+      const mOffAttr = new THREE.StorageBufferAttribute(activeMediumRing.offset, 1);
+      const mVertAttr = new THREE.StorageBufferAttribute(activeMediumRing.vert, 1);
       this.mediumRingOffset = storage(mOffAttr, "uint").toReadOnly();
       this.mediumRingVert = storage(mVertAttr, "uint").toReadOnly();
       extraOwned.push(mOffAttr, mVertAttr);
@@ -904,10 +923,10 @@ export class Weave {
       maxOdd > 0
         ? [blank(renderer, maxOdd), blank(renderer, maxOdd), blank(renderer, maxOdd)]
         : null;
-    this.smooth = blank(renderer, finalCount);
-    this.restNormal = blank(renderer, finalCount);
-    this.paint = blank(renderer, finalCount);
-    this.finger = blank(renderer, finalCount);
+    this.smooth = blank(renderer, activeCount);
+    this.restNormal = blank(renderer, activeCount);
+    this.paint = blank(renderer, activeCount);
+    this.finger = blank(renderer, activeCount);
     this.ownedBuffers = [
       this.rest,
       this.tris,
@@ -942,6 +961,7 @@ export class Weave {
   refined(from: THREE.StorageBufferAttribute, to: THREE.StorageBufferAttribute, bandMask?: N): N[] {
     const passes: N[] = [];
     let src = from;
+    const effectiveMask = this.bands !== null ? bandMask : undefined;
     for (let i = 0; i < this.levels.length; i++) {
       const isLast = i === this.levels.length - 1;
       const dst = isLast ? to : i % 2 === 0 ? this.scratchEven[0] : this.scratchOdd![0];
@@ -950,8 +970,8 @@ export class Weave {
           this.levels[i]!,
           src,
           dst,
-          isLast ? bandMask : undefined,
-          isLast ? this.mediumCount : 0,
+          isLast ? effectiveMask : undefined,
+          isLast && this.bands !== null ? this.mediumCount : 0,
         ),
       );
       src = dst;
@@ -1015,6 +1035,7 @@ export class Weave {
       passes.push(refine3(this.levels[i]!, src[0], src[1], src[2], dst[0], dst[1], dst[2]));
       src = dst;
     }
+    const effectiveMask = this.bands !== null ? bandMask : undefined;
     passes.push(
       refine3AndPackStrain(
         this.levels[this.levels.length - 1]!,
@@ -1024,8 +1045,8 @@ export class Weave {
         toSkin,
         this.restNormal,
         traits,
-        bandMask,
-        this.mediumCount,
+        effectiveMask,
+        this.bands !== null ? this.mediumCount : 0,
       ),
     );
     return passes;
@@ -1813,9 +1834,9 @@ export class Surface {
           const side = r.x.sign();
           const gap = dot(plane.xyz, displaced).add(plane.w).mul(side).sub(CONTACT_EPSILON);
           const depth = max(0, p.w.sub(CONTACT_EPSILON));
-          const free = smoothstep(STERNAL_HALF, 2 * STERNAL_HALF, abs(r.x)).mul(
-            smoothstep(0, 0.005, traits.z),
-          );
+          const free = smoothstep(STERNAL_HALF, 2 * STERNAL_HALF, abs(r.x))
+            .mul(smoothstep(0, 0.005, traits.z))
+            .mul(smoothstep(0, CONTACT_EPSILON, p.w));
           const travel = min(depth, gap).mul(side).mul(free).div(dot(plane.xyz, plane.xyz));
           displaced.subAssign(plane.xyz.mul(travel));
         });

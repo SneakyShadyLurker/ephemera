@@ -174,15 +174,18 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: 0.165,
   },
   augmented: {
-    upper: [1, 0.994, 0.976, 0.946, 0.892, 0.806, 0.685, 0.511, 0.263, 0, 0],
-    lower: [1, 0.994, 0.977, 0.947, 0.894, 0.81, 0.69, 0.52, 0.264, 0, 0],
-    medial: [1, 0.991, 0.961, 0.912, 0.833, 0.728, 0.577, 0.397, 0.177, 0, 0],
-    lateral: [1, 0.994, 0.974, 0.941, 0.879, 0.788, 0.655, 0.46, 0.217, 0, 0],
-    width: 0.985,
-    length: 1.005,
-    taper: 0,
-    offset: 0.015,
-    pitch: 0.035,
+    // Dual-plane cohesive augmentation: plush, full mid-upper contour tapering
+    // smoothly and tangentially into the infraclavicular chest wall (no shelf),
+    // paired with a rounded, cohesive lower pole and gentle superior taper.
+    upper: [1, 0.989, 0.954, 0.892, 0.798, 0.668, 0.504, 0.324, 0.142, 0, 0],
+    lower: [1, 0.993, 0.971, 0.931, 0.864, 0.766, 0.634, 0.456, 0.228, 0, 0],
+    medial: [1, 0.985, 0.946, 0.88, 0.785, 0.654, 0.495, 0.312, 0.132, 0, 0],
+    lateral: [1, 0.991, 0.962, 0.912, 0.836, 0.722, 0.57, 0.386, 0.178, 0, 0],
+    width: 1.03,
+    length: 1.06,
+    taper: 0.08,
+    offset: -0.01,
+    pitch: 0.075,
   },
   full: {
     upper: [1, 0.988, 0.95, 0.886, 0.793, 0.664, 0.495, 0.313, 0.123, 0, 0],

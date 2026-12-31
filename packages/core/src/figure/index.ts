@@ -99,6 +99,8 @@ export {
   NIPPLE_SHAPES,
   type NippleProfile,
   type NippleShape,
+  PUBIC_LABELS,
+  PUBIC_STYLES,
   type Rgb,
   sideOf,
   skinDetails,

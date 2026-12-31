@@ -1277,6 +1277,223 @@ def vulva():
     return red, green, blue
 
 
+def pubic():
+    """Modular 4-layer (4096 x 4096 = 2x2 x 2048) linear pelvic, mons & pubic grooming atlas.
+
+    Unpacked on upload into a 4-layer WebGPU DataArrayTexture (native repeat wrap, zero bleed,
+    82 mm physical tile -> 40 um/texel so individual 100 um hair shafts and follicle pits stay sharp):
+      Layer 0 (top-left):     Pelvic/mons skin Langer's grain + hair-follicle ostia relief (R=dU, G=dV, B=cavity)
+      Layer 1 (top-right):    Co-registered shaved follicular root pips & soft hair-bed shadow (R),
+                              curved tapered 1.2-2.8 mm emerging regrowth micro-hairs (G),
+                              organic macro growth-clump & density breakup (B)
+      Layer 2 (bottom-left):  Subtle perifollicular post-shave micro-erythema & tiny papules (R),
+                              organic pelvic/inguinal melanin mottling & bikini-line variation (G),
+                              dermal lipid-sheen vs matte satin roughness breakup (B)
+      Layer 3 (bottom-right): Ultra-fine transitional vellus peach-fuzz along bikini perimeter (R),
+                              delicate pelvic dermal reticular micro-vascularity (G),
+                              supple diagonal inguinal/mons micro-tension lines (B)
+    """
+    size = LAYER_SIZE
+    width = 82.0  # mm -> 40.04 um/texel, broad enough to show zero tiling across the mons
+    step = width / size
+    rng = np.random.default_rng(74209)
+
+    # 1. Shared anatomical pubic follicle point cloud (~56 follicles/cm^2 -> ~3760 follicles per tile).
+    # Blue-noise-like jittered Poisson-ish grid so follicles never clump artificially or look grid-aligned.
+    grid_n = 61  # 61x61 = 3721 follicles over 82x82 mm = 55.3 / cm^2
+    cell = size / grid_n
+    gy, gx = np.meshgrid(np.arange(grid_n, dtype=np.float32), np.arange(grid_n, dtype=np.float32), indexing="ij")
+    fy = (gy.ravel() + 0.14 + 0.72 * rng.random(grid_n * grid_n, dtype=np.float32)) * cell
+    fx = (gx.ravel() + 0.14 + 0.72 * rng.random(grid_n * grid_n, dtype=np.float32)) * cell
+    # Natural organic follicle density modulation (macro clusters + small sparse clearings).
+    clump_macro = np.clip(
+        0.78
+        + 0.24 * noise(rng, size, 10)
+        + 0.16 * noise(rng, size, 28)
+        + 0.08 * noise(rng, size, 72),
+        0.24,
+        1.22,
+    )
+    f_iy = np.floor(fy).astype(int) % size
+    f_ix = np.floor(fx).astype(int) % size
+    keep_prob = np.clip(0.84 * clump_macro[f_iy, f_ix], 0.18, 0.98)
+    keep = rng.random(grid_n * grid_n) < keep_prob
+    fy = fy[keep]
+    fx = fx[keep]
+    f_iy = f_iy[keep]
+    f_ix = f_ix[keep]
+    f_count = len(fy)
+    f_strength = rng.uniform(0.52, 1.18, f_count).astype(np.float32)
+
+    # 2. Layer 0: Supple pelvic/mons skin Langer's plateaus + angled terminal hair-follicle ostia.
+    # Pelvic mons skin has softer, slightly wider horizontal-chevron plateaus than limbs.
+    h_skin = grain(rng, size, width, aspect=0.64, density=1.78, furrow_gain=0.82)
+    h_skin += 0.0042 * noise(rng, size, 140) + 0.0020 * noise(rng, size, 360)
+    # Fine secondary vellus pores between terminal follicles.
+    h_skin += 0.55 * follicles(rng, size, width, 1.35, 0.056, 0.018, 1.08)
+
+    # Co-registered terminal pubic follicle pits + subtle raised perifollicular epidermal collar/mound.
+    # Slightly offset the collar ~0.12 mm upward relative to the downward-angled pore funnel.
+    pit_imp = np.zeros((size, size), dtype=np.float32)
+    np.add.at(pit_imp, (f_iy, f_ix), f_strength)
+    rim_imp = np.zeros((size, size), dtype=np.float32)
+    rim_iy = (f_iy - round(0.11 / step)) % size
+    np.add.at(rim_imp, (rim_iy, f_ix), f_strength)
+
+    s_pit = 0.095 / step   # ~2.4 px sigma -> crisp ~0.22 mm follicle ostium pit
+    s_rim = 0.255 / step   # ~6.4 px sigma -> gentle ~0.55 mm perifollicular mound/goose-skin collar
+    s_wide = 0.48 / step
+    pit_field = soften(pit_imp, (s_pit * 1.18, s_pit)) * (2.0 * np.pi * 1.18 * s_pit**2)
+    rim_field = soften(rim_imp, (s_rim * 1.06, s_rim)) * (2.0 * np.pi * 1.06 * s_rim**2)
+    wide_field = soften(pit_imp, (s_wide, s_wide)) * (2.0 * np.pi * s_wide**2)
+    # Net follicle height: recessed funnel pit surrounded by a subtle low collar mound.
+    h_follicle = 0.032 * (rim_field - 0.62 * wide_field) - 0.068 * pit_field
+
+    # Add rare tiny post-shave/folliculitis micro-papules (~5% of follicles) into height & Layer 2 R.
+    pap_mask = rng.random(f_count) < 0.055
+    pap_imp = np.zeros((size, size), dtype=np.float32)
+    if np.any(pap_mask):
+        np.add.at(
+            pap_imp,
+            (f_iy[pap_mask], f_ix[pap_mask]),
+            rng.uniform(0.55, 1.15, int(np.sum(pap_mask))).astype(np.float32),
+        )
+    s_pap = 0.34 / step
+    pap_dome = soften(pap_imp, (s_pap, s_pap)) * (2.0 * np.pi * s_pap**2)
+    h_total = h_skin + h_follicle + 0.020 * pap_dome
+    layer0 = relief(h_total, width, spread=0.36, contrast=10.5)
+
+    # 3. Layer 1:
+    # R: Crisp shaved hair-bulb dots centered inside every follicle ostium + oblique sub-epidermal
+    # shaft shadow extending upward beneath translucent epidermis so shaved follicles survive mipping.
+    s_dot = 0.115 / step   # ~2.9 px -> crisp ~0.24 mm razor-cut terminal hair bulb & pore mouth
+    s_sub = 0.28 / step    # ~7.0 px -> oblique sub-dermal dark root shadow extending slightly upward
+    sub_iy = (f_iy - round(0.22 / step)) % size
+    sub_imp = np.zeros((size, size), dtype=np.float32)
+    np.add.at(sub_imp, (sub_iy, f_ix), f_strength)
+    shave_dots = np.clip(soften(pit_imp, (s_dot * 1.18, s_dot)) * (2.0 * np.pi * 1.18 * s_dot**2) * 0.98, 0.0, 1.0)
+    sub_shadow = np.clip(soften(sub_imp, (s_sub * 1.28, s_sub * 0.92)) * (2.0 * np.pi * 1.28 * 0.92 * s_sub**2) * 0.52, 0.0, 1.0)
+    l1_root = np.clip(shave_dots * 0.88 + sub_shadow * 0.42, 0.0, 1.0)
+
+    # G: High-resolution curved tapered emerging regrowth micro-hairs (1.1-3.1 mm) emerging from
+    # the EXACT same follicle centers, angling naturally downward with gentle organic wave.
+    flow_ang = noise(rng, size, 10)[f_iy, f_ix] * 0.42 + rng.normal(0.0, 0.34, f_count).astype(np.float32)
+    # 0 rad in (dy, dx) = pointing downward (+y in texture space).
+    # Keep 78% of follicles emerging in staggered regrowth lengths (so regrowth feels genuinely uneven!).
+    emerge = (rng.random(f_count) < 0.82).astype(np.float32)
+    r_len_mm = rng.uniform(0.95, 3.05, f_count).astype(np.float32) * (0.45 + 0.55 * rng.random(f_count).astype(np.float32))
+    r_len_px = (r_len_mm / step)[:, None]
+    r_bend = rng.normal(0.0, 0.68, (f_count, 1)).astype(np.float32)
+    r_wt = (f_strength * emerge * rng.uniform(0.55, 1.0, f_count).astype(np.float32))[:, None]
+    t_steps = np.linspace(0.0, 1.0, 48, dtype=np.float32)[None, :]
+    ang_t = flow_ang[:, None] + r_bend * (t_steps**1.35)
+    # Integrate curved trajectory cleanly.
+    dt = 1.0 / 47.0
+    dy_step = np.cos(ang_t) * r_len_px * dt
+    dx_step = np.sin(ang_t) * r_len_px * dt
+    py_pts = fy[:, None] + np.cumsum(dy_step, axis=1) - dy_step[:, :1]
+    px_pts = fx[:, None] + np.cumsum(dx_step, axis=1) - dx_step[:, :1]
+    regrowth_raw = np.zeros((size, size), dtype=np.float32)
+    by = np.floor(py_pts).astype(int)
+    bx = np.floor(px_pts).astype(int)
+    wy = py_pts - by
+    wx = px_pts - bx
+    # Tapered hair profile: crisp dark root tapering softly to a fine tip.
+    ink = r_wt * (1.0 - t_steps**1.75) * (r_len_px / 34.0)
+    for iy_o, fwy in enumerate((1.0 - wy, wy)):
+        for ix_o, fwx in enumerate((1.0 - wx, wx)):
+            np.add.at(regrowth_raw, ((by + iy_o) % size, (bx + ix_o) % size), ink * fwy * fwx)
+    # Slight anti-aliased smoothing (~0.85 px) so curved tapered shafts stay crisp and shimmer-free.
+    l1_regrowth = np.clip(soften(regrowth_raw, 0.68) * 1.85 + shave_dots * 0.26, 0.0, 1.0)
+
+    # B: Gentle organic growth-density breakup (avoids patchy spotted clouds).
+    l1_clump = np.clip(
+        0.74
+        + 0.11 * noise(rng, size, 12)
+        + 0.08 * noise(rng, size, 32)
+        + 0.05 * noise(rng, size, 84),
+        0.48,
+        0.98,
+    )
+    layer1 = (l1_root, l1_regrowth, l1_clump)
+
+    # 4. Layer 2: Modular natural pelvic/bikini-line skin imperfections & surface sheen breakup.
+    # R: Subtle perifollicular micro-erythema around ~22% of follicles + the ~5.5% tiny papule halos.
+    ir_mask = rng.random(f_count) < 0.22
+    ir_imp = np.zeros((size, size), dtype=np.float32)
+    if np.any(ir_mask):
+        np.add.at(
+            ir_imp,
+            (f_iy[ir_mask], f_ix[ir_mask]),
+            rng.uniform(0.35, 0.92, int(np.sum(ir_mask))).astype(np.float32),
+        )
+    s_ir = 0.32 / step
+    s_ir_halo = 0.64 / step
+    ir_field = (
+        soften(ir_imp, (s_ir, s_ir)) * (2.0 * np.pi * s_ir**2) * 0.62
+        + soften(ir_imp, (s_ir_halo, s_ir_halo)) * (2.0 * np.pi * s_ir_halo**2) * 0.20
+        + pap_dome * 0.78
+    )
+    l2_irrit = np.clip(ir_field, 0.0, 1.0)
+
+    # G: Subtle, natural pelvic/mons/inguinal melanin mottling (delicate living skin, never noisy).
+    l2_mottle = np.clip(
+        0.5
+        + 0.075 * noise(rng, size, 14)
+        + 0.060 * noise(rng, size, 42)
+        + 0.042 * noise(rng, size, 118)
+        + 0.024 * noise(rng, size, 290),
+        0.18,
+        0.82,
+    )
+
+    # B: Satin lipid-sheen vs dry matte dermal roughness breakup (makes waxed/bare mons look alive).
+    l2_sheen = np.clip(
+        0.5
+        + 0.16 * noise(rng, size, 18)
+        + 0.14 * noise(rng, size, 58)
+        + 0.09 * noise(rng, size, 160),
+        0.08,
+        0.94,
+    )
+    layer2 = (l2_irrit, l2_mottle, l2_sheen)
+
+    # 5. Layer 3: Transitional silky vellus hairs, subtle pelvic micro-vascularity, fine tension lines.
+    # R: Whisper-fine directional vellus peach-fuzz along bikini perimeter & upper inner thigh.
+    l3_vellus = fine_hair(rng, size)
+
+    # G: Delicate pelvic dermal reticular micro-vascularity & capillary warmth.
+    cap_a = noise(rng, size, 52) + 0.18 * noise(rng, size, 148)
+    cap_b = noise(rng, size, 96) + 0.18 * noise(rng, size, 260)
+    l3_vasc = np.clip(
+        0.48
+        + 0.10 * noise(rng, size, 16)
+        + 0.18 * bell(cap_a, 0.12) * smooth(-0.1, 1.0, noise(rng, size, 12))
+        + 0.12 * bell(cap_b, 0.11) * smooth(0.0, 1.1, noise(rng, size, 20)),
+        0.06,
+        0.94,
+    )
+
+    # B: Fine diagonal inguinal/mons micro-tension lines (blends into outer majora & groin crease).
+    axis = (np.arange(size, dtype=np.float32) + 0.5) / size
+    u_g = axis[None, :]
+    v_g = axis[:, None]
+    w_t = 0.024 * noise(rng, size, 12) + 0.008 * noise(rng, size, 36)
+    p_a = ((v_g * 14.0 + u_g * 5.0) + w_t * 9.0) * (2.0 * np.pi)
+    p_b = ((v_g * 14.0 - u_g * 5.0) - w_t * 9.0) * (2.0 * np.pi)
+    t_break = np.clip(0.65 + 0.45 * noise(rng, size, 28), 0.15, 1.25)
+    l3_tension = np.clip(
+        0.5
+        - 0.22 * (bell(np.sin(p_a * 0.5), 0.22) + 0.72 * bell(np.sin(p_b * 0.5), 0.24)) * t_break
+        + 0.08 * noise(rng, size, 110),
+        0.06,
+        0.94,
+    )
+    layer3 = (l3_vellus, l3_vasc, l3_tension)
+
+    return pack_grid([[layer0, layer1], [layer2, layer3]])
+
+
 def main(directory, only=None):
     directory.mkdir(parents=True, exist_ok=True)
     want = set(only) if only else None
@@ -1302,6 +1519,8 @@ def main(directory, only=None):
         bake(directory, "areola", areola(), 58)
     if want is None or "vulva" in want:
         bake(directory, "vulva", vulva(), 58)
+    if want is None or "pubic" in want:
+        bake(directory, "pubic", pubic(), 58)
 
 
 if __name__ == "__main__":

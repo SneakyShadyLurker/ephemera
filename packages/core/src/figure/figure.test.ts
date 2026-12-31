@@ -668,13 +668,104 @@ describe("the looks", () => {
 
 describe("the anatomy", () => {
   it.each([
-    ["shaved, smooth", "none"],
+    ["shaved, smooth", "shaved"],
+    ["freshly razor-shaved", "shaved"],
+    ["brazilian wax, silky smooth", "waxed"],
+    ["brazilian", "waxed"],
+    ["waxed with no stubble", "waxed"],
+    ["waxed, no visible stubble", "waxed"],
+    ["shaved, no stubble or regrowth", "shaved"],
+    ["no landing strip, completely waxed", "waxed"],
+    ["no neat landing strip, completely waxed", "waxed"],
+    ["not bushy, neatly trimmed", "trimmed"],
+    ["not a full bush, neatly trimmed", "trimmed"],
+    ["no full bush, neatly trimmed", "trimmed"],
+    ["not clean-shaven, neatly trimmed", "trimmed"],
+    ["not thick pubic hair, neatly trimmed", "trimmed"],
+    ["no bush", "none"],
+    ["waxed, slowly growing back", "regrowth"],
+    ["shaved a few days ago, light stubble", "regrowth"],
+    ["shaved smooth, except for a thin landing strip", "landingStrip"],
+    ["shaved with a strip of dark hair", "landingStrip"],
+    ["pubic hair shaved into a triangle", "triangle"],
+    ["shaved with a triangle", "triangle"],
+    ["shaved with a triangle of dark hair", "triangle"],
+    ["trimmed into a triangle", "triangle"],
+    ["shaved except for a triangle", "triangle"],
+    ["waxed bikini line, neat triangle", "triangle"],
+    ["thick untamed bush", "full"],
     ["naturally hairless", "none"],
+    ["bald mons", "none"],
+    ["bare pubic mound", "none"],
+    ["Her mons pubis is kept bald.", "none"],
+    ["Her pubic hair isn't shaved into a triangle but is neatly trimmed.", "trimmed"],
     ["not shaved, neatly trimmed", "trimmed"],
     ["neither shaved nor trimmed", "natural"],
   ])("grooms %j", (genitals, pubic) => {
     expect(drawn({ genitals }).pubic).toBe(pubic);
     expect(fact(drawn({ genitals }), "grooming")?.from).toBe("card");
+  });
+
+  it("reads pubic grooming from pubic-scoped appearance prose without misreading head, nationality, or beard hair", () => {
+    expect(fromText("She has a shaved head and trimmed eyebrows.").pubic).toBe("natural");
+    for (const unrelated of [
+      "She is a Brazilian woman.",
+      "She wears a Brazilian bikini.",
+      "He has a thick penis.",
+      "He has a short penis.",
+      "Her mons pubis is full.",
+      "She has a full pubic mound.",
+      "Her pubic hair is not thick or dense.",
+      "Her pubic hair isn't thick or dense.",
+      "Her pubic hair isn’t thick or dense.",
+      "Her pubic hair is not short.",
+      "Her pubic hair isn't short.",
+      "Her pubic hair is not shaved, waxed, trimmed, cropped, lasered or stubbly.",
+      "She has a short bikini-line scar.",
+    ]) {
+      const res = fromText(unrelated);
+      expect(res.pubic, unrelated).toBe("natural");
+      expect(fact(res, "grooming")?.from, unrelated).toBe("estimate");
+    }
+    expect(drawn({ genitals: "a short bikini-line scar" }).pubic).toBe("natural");
+    expect(fact(drawn({ genitals: "a short bikini-line scar" }), "grooming")?.from).toBe(
+      "estimate",
+    );
+    expect(
+      fromText("Her pubic hair isn't shaved into a triangle but is neatly trimmed.").pubic,
+    ).toBe("trimmed");
+    expect(fromText("Her mons pubis is kept bald.").pubic).toBe("none");
+    for (const nationality of ["Brazilian by birth", "Brazilian, born and raised in Rio"]) {
+      const res = drawn({ genitals: nationality });
+      expect(res.pubic, nationality).toBe("natural");
+      expect(fact(res, "grooming")?.from, nationality).toBe("estimate");
+    }
+    const waxed = fromText(
+      "She keeps her bikini line waxed with a narrow landing strip of dark pubic hair.",
+    );
+    expect(waxed.pubic).toBe("landingStrip");
+    expect(fact(waxed, "grooming")?.from).toBe("card");
+    const withStrip = fromText("She has shaved pubic hair with a strip.");
+    expect(withStrip.pubic).toBe("landingStrip");
+    expect(fact(withStrip, "grooming")?.from).toBe("card");
+    const withColoredTriangle = fromText("She has shaved pubic hair with a triangle of dark hair.");
+    expect(withColoredTriangle.pubic).toBe("triangle");
+    expect(fact(withColoredTriangle, "grooming")?.from).toBe("card");
+    for (const regrowthText of [
+      "She has shaved pubic hair with light stubble.",
+      "Her pubic hair is shaved and growing back.",
+      "Her pubic hair is shaved with a few days of growth.",
+    ]) {
+      const reg = fromText(regrowthText);
+      expect(reg.pubic, regrowthText).toBe("regrowth");
+      expect(fact(reg, "grooming")?.from, regrowthText).toBe("card");
+    }
+    const beardBreak = fromText("He has shaved pubic hair and a beard with light stubble.");
+    expect(beardBreak.pubic).toBe("shaved");
+    expect(fact(beardBreak, "grooming")?.from).toBe("card");
+    const neckBreak = fromText("He has trimmed pubic hair and stubble on his neck.");
+    expect(neckBreak.pubic).toBe("trimmed");
+    expect(fact(neckBreak, "grooming")?.from).toBe("card");
   });
 
   it.each([
@@ -691,6 +782,14 @@ describe("the anatomy", () => {
     ["7.5 inches, uncut", { erectLength: 19.05 }],
     ["8 inches long (girth: 5 inches)", { erectLength: 20.32, erectGirth: 12.7 }],
     ["19 cm erect (soft: 9 cm)", { erectLength: 19, flaccidLength: 9 }],
+    ["19 cm erect (9 cm soft + light stubble)", { erectLength: 19, flaccidLength: 9 }],
+    ["19 cm erect (9 cm soft, light stubble)", { erectLength: 19, flaccidLength: 9 }],
+    [
+      "19 cm erect (9 cm soft measured from the groin, light stubble)",
+      { erectLength: 19, flaccidLength: 9 },
+    ],
+    ["19 cm erect + short regrowth", { erectLength: 19 }],
+    ["19 cm erect (short regrowth)", { erectLength: 19 }],
     [
       "length 19 cm erect girth 12 cm flaccid girth 10 cm",
       { erectLength: 19, erectGirth: 12, flaccidGirth: 10 },
@@ -707,14 +806,40 @@ describe("the anatomy", () => {
       "short foreskin",
       "huge balls",
       "6 cm long pubic hair",
+      "soft 6 cm long pubic hair",
+      "short regrowth",
+      "thick regrowth",
+      "short and thick regrowth",
+      "thick and short regrowth",
+      "a short, dark regrowth",
+      "a short, trimmed strip",
+      "a short and thick regrowth",
+      "a short & thick regrowth",
+      "He has a short and thick regrowth",
+      "a short groin scar",
+      "a 7 cm groin scar",
+      "small triangle",
       "not large, not thick",
     ]) {
-      const { erectLength, erectGirth } = drawn({ genitals }, "male").intimate.penis;
-      expect({ erectLength, erectGirth }, genitals).toEqual({
+      const { erectLength, erectGirth, flaccidLength } = drawn({ genitals }, "male").intimate.penis;
+      expect({ erectLength, erectGirth, flaccidLength }, genitals).toEqual({
         erectLength: base.erectLength,
         erectGirth: base.erectGirth,
+        flaccidLength: base.flaccidLength,
       });
     }
+    expect(
+      drawn({ genitals: "His penis is long and thick, scrotum is shaved" }, "male").intimate.penis
+        .erectGirth,
+    ).toBeCloseTo(
+      drawn({ genitals: "His penis is long and thick" }, "male").intimate.penis.erectGirth,
+      4,
+    );
+    const erectOnly = drawn({ genitals: "19 cm erect" }, "male").intimate.penis;
+    const withSoftHairParen = drawn({ genitals: "19 cm erect (6 cm soft pubic hair)" }, "male")
+      .intimate.penis;
+    expect(withSoftHairParen.erectLength).toBeCloseTo(19, 1);
+    expect(withSoftHairParen.flaccidLength).toBeCloseTo(erectOnly.flaccidLength, 4);
     expect(drawn({ genitals: "not uncut" }, "male").intimate.penis.foreskin).toBe("circumcised");
   });
 
