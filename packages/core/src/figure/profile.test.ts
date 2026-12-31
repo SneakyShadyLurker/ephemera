@@ -144,6 +144,12 @@ describe("one person's figure", () => {
       },
     });
 
+    const corrected = resolveFigureSubject({
+      entry: { ...entry, anchor: { ...entry.anchor, build: "waist 48 cm, hips 94 cm" } },
+      overrides: { waistCm: 78 },
+    });
+    expect(corrected.spec.girths).toEqual({ waist: 78, hips: 94, exact: true });
+
     const overrides = mergeUserOverrides(undefined, {
       height: 175,
       hairstyle: "High ponytail",
@@ -171,7 +177,62 @@ describe("one person's figure", () => {
     });
     expect(again.facts.find(({ key }) => key === "height")?.from).toBe("user");
 
-    const partly = mergeUserOverrides(overrides, { hairstyle: null, face: { noseWidth: null } });
+    const styled = mergeUserOverrides(overrides, {
+      hair: { length: 0.45, curl: 0.3 },
+      proportions: { underbustGirth: 77 },
+    });
+    const shaved = mergeUserOverrides(styled, { hairstyle: "Shaved" });
+    expect(resolveFigureSubject({ entry, overrides: shaved }).spec.hair.length).toBe(0);
+    const restyled = mergeUserOverrides(styled, { hairstyle: "Bob", hair: { curl: 0.52 } });
+    expect(restyled.hair).toEqual({ curl: 0.52 });
+    const cropped = resolveFigureSubject({
+      entry,
+      overrides: mergeUserOverrides(restyled, { hair: { length: 0.13 } }),
+    });
+    expect(cropped.spec.hair).toMatchObject({ length: 0.13, sides: 0.13 });
+    expect(cropped.overrides?.hair?.sides).toBeUndefined();
+    const longer = resolveFigureSubject({
+      entry,
+      prior: cropped,
+      overrides: mergeUserOverrides(cropped.overrides, { hair: { length: 0.4 } }),
+    });
+    expect(profileToFigureSpec(longer).hair).toMatchObject({ length: 0.4, sides: 0.25 });
+    const twists = resolveFigureSubject({
+      entry: { ...entry, anchor: { ...entry.anchor, hair: "short microlocs" } },
+      extracted: { name: entry.anchor.name, hair: { locks: true } },
+    });
+    expect(profileToFigureSpec(twists).hair).toMatchObject({ length: 0.14, locks: true });
+    const rows = resolveFigureSubject({
+      entry: { ...entry, anchor: { ...entry.anchor, hair: "short black cornrows" } },
+      extracted: { name: entry.anchor.name, hair: { lengthM: 0.05 } },
+    });
+    expect(profileToFigureSpec(rows).hair).toMatchObject({
+      length: 0.24,
+      style: "Cornrows",
+      locks: true,
+    });
+    for (const hairstyle of ["Cornrows", "Locs", "Box braids", "Top knot"] as const) {
+      const short = resolveFigureSubject({
+        entry,
+        overrides: { hairstyle, hair: { length: 0.01 } },
+      });
+      const loose = profileToFigureSpec(short, entry.anchor.hair).hair;
+      expect(loose.style).toBeUndefined();
+      expect(loose).toMatchObject({ length: 0.01, sides: 0.01, locks: false, tie: "loose" });
+      expect(short.facts.find((fact) => fact.key === "hair")?.value).not.toContain(hairstyle);
+      expect(
+        resolveFigureSubject({
+          entry,
+          prior: short,
+          overrides: mergeUserOverrides(short.overrides, { hair: { length: 0.3 } }),
+        }).spec.hair.style,
+      ).toBe(hairstyle);
+    }
+    const partly = mergeUserOverrides(styled, {
+      hairstyle: null,
+      face: { noseWidth: null },
+      proportions: { underbustGirth: null },
+    });
     expect(partly).toEqual({ height: 175, face: { browArch: 0 }, proportions: { shoulders: 0.8 } });
     const reset = resolveFigureSubject({
       entry: renamed,
@@ -232,6 +293,27 @@ describe("one person's figure", () => {
       },
     });
     expect(prior.spec.intimate.nipples.left?.puffiness).toBeGreaterThan(0.8);
+    const adjusted = figureSubjectProfileSchema.parse(
+      resolveFigureSubject({
+        ...input,
+        prior,
+        overrides: {
+          intimate: { breastFirmness: 0.21, nippleAsymmetry: -0.07, nippleTexture: 0.87 },
+        },
+      }),
+    );
+    expect(adjusted.spec.intimate).toMatchObject({
+      breasts: {
+        measuredLeftShare: prior.spec.intimate.breasts.measuredLeftShare,
+        left: { shape: "round", firmness: 0.21 },
+        right: { shape: "conical", firmness: 0.21 },
+      },
+      nipples: {
+        asymmetry: -0.07,
+        left: { shape: "puffy", texture: 0.87 },
+        right: { shape: "inverted", texture: 0.87 },
+      },
+    });
     const edited = resolveFigureSubject({
       ...input,
       prior,
@@ -243,12 +325,23 @@ describe("one person's figure", () => {
     expect(edited.spec.breast).toBe(460);
     expect(breastVolumeFor(edited.spec.breast, edited.spec.intimate.breasts, 1)).toBeCloseTo(540);
     expect(breastVolumeFor(edited.spec.breast, edited.spec.intimate.breasts, -1)).toBeCloseTo(380);
+    const balanced = resolveFigureSubject({
+      ...input,
+      prior,
+      overrides: { intimate: { breastLeftShare: 0.55 } },
+    });
+    expect(balanced.facts.find((fact) => fact.key === "bust")).toMatchObject({
+      value: "Left 506 mL · right 414 mL",
+      from: "user",
+    });
   });
 
   it("changes a shape without losing the sizes that were read", () => {
     const extracted = {
       name: "Elin Varga",
-      intimate: { nipples: { shape: "inverted" as const, inversion: 0.9, areolaScale: 1.5 } },
+      intimate: {
+        nipples: { shape: "inverted" as const, inversion: 0.9, areolaScale: 1.5, puffiness: 0.1 },
+      },
     };
     const mixed = resolveFigureSubject({
       entry,
@@ -262,9 +355,20 @@ describe("one person's figure", () => {
     const { nipples } = resolveFigureSubject({
       entry,
       extracted,
-      overrides: { intimate: { nippleShape: "classic" } },
+      overrides: mergeUserOverrides(
+        { intimate: { nippleInversion: 0.72 } },
+        { intimate: { nippleShape: "classic" } },
+      ),
     }).spec.intimate;
     expect(nipples).toMatchObject({ shape: "classic", inversion: 0, areolaScale: 1.5 });
+    const puffy = { intimate: { nippleShape: "puffy" as const } };
+    expect(
+      resolveFigureSubject({ entry, extracted, overrides: puffy }).spec.intimate.nipples.puffiness,
+    ).toBeGreaterThan(0.8);
+    const manual = mergeUserOverrides({ intimate: { nipplePuffiness: 0.12 } }, puffy);
+    expect(
+      resolveFigureSubject({ entry, extracted, overrides: manual }).spec.intimate.nipples,
+    ).toMatchObject({ shape: "puffy", puffiness: 0.12, areolaScale: 1.5 });
   });
 
   it("lets the card's own words for a part win over the model, and the user over the card", () => {

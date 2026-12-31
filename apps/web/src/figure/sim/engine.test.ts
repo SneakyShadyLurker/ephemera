@@ -78,6 +78,17 @@ describe("a body", () => {
     expect(Math.abs(chest - 99.9)).toBeLessThan(2);
   });
 
+  it("bounds an incompatible chest tape without distorting a lean frame", () => {
+    const shape = body({ ...MAN, proportions: { ...MAN.proportions, bustGirth: 175 } });
+    const radius = 1.25 * 100 * new Fitter(engine.model).proportionSd.chest;
+    const usual = body(MAN);
+    expect(shape.chest).toBeGreaterThan(usual.chest);
+    expect(shape.chest).toBeLessThan(shape.composition.chest + radius + 1.5);
+    // The ribs themselves should broaden with the requested chest.
+    expect(shape.underbust - usual.underbust).toBeGreaterThan((shape.chest - usual.chest) / 4);
+    expect(Math.abs(shape.height - MAN.height)).toBeLessThan(0.8);
+  });
+
   it("follows the card's proportions without losing its height", () => {
     const fitter = new Fitter(engine.model);
     const shaped = (sign: number) => {

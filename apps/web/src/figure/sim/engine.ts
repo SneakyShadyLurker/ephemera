@@ -28,6 +28,8 @@ import {
   frameTargets,
   type Person,
   pelvisConfidence,
+  pregnancyStage,
+  waistGrowth,
 } from "../body/person.ts";
 import { fitPortrait } from "../body/portrait.ts";
 import { Poser, type Quat } from "../body/pose.ts";
@@ -68,13 +70,6 @@ function clothed(x: number, y: number, z: number, topped: boolean): boolean {
 
 /** The skeletal direction, after the bones, along which women's and men's bodies differ most. */
 const SEXED = 1;
-
-const pregnancyStage = (weeks: number) => clamp((weeks - 8) / 32, 0, 1);
-// Approximate extra centimetres at the waist tape of the resting model.
-// This inverts the local contour for the initial fit. A direct measurement
-// on the shaped skin below corrects for frame and individual variation.
-const waistGrowth = (weeks: number, height: number) =>
-  23 * pregnancyStage(weeks) ** 1.8 * Math.sqrt(height / 168);
 
 /** Tolerance of a stated chest measurement in metres. */
 const CHEST_SIGMA = 0.004;
@@ -206,6 +201,11 @@ export class Engine {
     }
     mean[bones + SEXED] = mix(1.3, -1.2, male);
     const free = new Float64Array(model.k).fill(1);
+    // On a flat chest, direct growth to the ribcage. Gradually reduce
+    // the scan's bust contribution as the requested girth increases.
+    if (chestTarget !== null && !fitChestWall(person)) {
+      free[bones + SEXED] = 1 - smooth(0, 100 * fitter.proportionSd.chest, chestTarget - c.chest);
+    }
     // Girths the card shaped hold tighter than the typical ones; an individual stated girth holds tight independently.
     const girth = (cm: number, stated: number | undefined, own: number, loose: number) =>
       [cm / 100, stated !== undefined ? 0.002 : own === 0 ? loose : 0.005] as const;
@@ -616,10 +616,10 @@ export class Engine {
     const female = male < 0.75;
     const c = compose(person);
     const stated = person.proportions?.bustGirth ?? null;
-    // Keep incompatible measurements within 2.5 GNM standard deviations of the weight prior.
+    // The full scan range includes breast volume. A ribcage alone has a
+    // narrower range, like the underbust fit in stand().
     const bound = (cm: number) => {
-      if (!fitChestWall(person)) return cm;
-      const radius = 2.5 * 100 * this.fitter.proportionSd.chest;
+      const radius = (fitChestWall(person) ? 2.5 : 1.25) * 100 * this.fitter.proportionSd.chest;
       return clamp(cm, c.chest - radius, c.chest + radius);
     };
     const target = corrected?.chest ?? (stated === null ? null : bound(stated));

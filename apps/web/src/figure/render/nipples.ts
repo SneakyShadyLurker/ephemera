@@ -945,10 +945,10 @@ interface NippleStateMetrics {
   areolaDomeLift: number;
   /** Central inversion dimple depth in metres (positive = inward dimple on recessed inverted nipples). */
   invertDip: number;
-  /** 0..1 eversion progress across Grade I (everts by semi), Grade II (everts in cold/aroused), Grade III (partial persistent dimple). */
-  evertFrac: number;
-  /** True while the papilla remains retracted inside its inversion dimple for the current state & grade. */
-  isInvertedRest: boolean;
+  /** Progress from resting to extended, accounting for resistance to eversion. */
+  projection: number;
+  /** 0 projecting to 1 fully recessed, shared by geometry and motion. */
+  retraction: number;
   /** Contraction factor on areola radius (0.84 cold -> 1.0 relaxed -> 0.94 aroused). */
   areolaContract: number;
 }
@@ -965,31 +965,32 @@ export function nippleStateMetrics(
   const erect = state === "cold" ? 0.92 : state === "aroused" ? 1 : state === "semi" ? 0.48 : 0;
 
   const profile = PAPILLA[shape];
-  const effPuff = shape === "puffy" ? Math.max(puffiness, 0.88) : puffiness;
-  const puffRelax = (1 - 0.78 * erect) * clamp(effPuff, 0, 1);
+  const puffRelax = (1 - 0.78 * erect) * puffiness;
   const maleDome =
     mix(0.00042, 0.00145, bust) * (1 - 0.25 * cold) +
-    mix(0.0009, 0.0034, bust) * (shape === "puffy" ? 1 - 0.78 * erect : effPuff * 0.35);
+    mix(0.0009, 0.0034, bust) * (shape === "puffy" ? puffRelax : puffiness * 0.35);
   const baseDome =
     shape === "puffy"
-      ? 1.25 + (profile.dome - 1.25) * (1 - 0.78 * erect) * (0.85 + 0.25 * effPuff)
-      : shape === "flat"
-        ? profile.dome
-        : profile.dome + Math.max(0, effPuff - 0.32) * 2.4 * (1 - 0.65 * erect);
+      ? 1.25 + (profile.dome - 1.25) * 1.15 * puffRelax
+      : profile.dome + 1.65 * puffiness ** 1.65 * (1 - 0.65 * erect);
   const areolaDomeLift = mix(0.001 * baseDome * (1 - 0.2 * cold), maleDome, spec.male);
 
-  // Preserve parsed inversion grades (Grade I ~0.38..0.52, Grade II ~0.60..0.82, Grade III ~0.85..1.0);
-  // only apply legacy default 0.72 when a pre-v5 inverted profile has inversion === 0.
-  const effInv = shape === "inverted" ? (inversion > 0.05 ? inversion : 0.72) : inversion;
-  const startE = mix(0.02, 0.36, effInv);
-  const endE = mix(0.36, 1.04, effInv);
-  const maxEvert = 1 - 0.48 * smooth(0.82, 1.0, effInv);
-  const evertFrac = effInv > 0.05 ? smooth(startE, endE, erect) * maxEvert : 1;
-  const isInvertedRest = effInv > 0.25 && evertFrac < 0.25;
+  // Gradually draw the tip in up to the first full inversion grade.
+  // Deeper grades increase the depression and resist eversion.
+  const grade = smooth(0, 0.38, inversion);
+  const startE = mix(0.02, 0.36, inversion);
+  const endE = mix(0.36, 1.04, inversion);
+  const maxEvert = 1 - 0.48 * smooth(0.82, 1.0, inversion);
+  const evertFrac = smooth(startE, endE, erect) * maxEvert;
+  const retraction = grade * (1 - smooth(0, 0.55, evertFrac));
   const invertDip =
-    effInv > 0.05
-      ? mix(0.002 + 0.0018 * effInv, mix(0.0014, 0.0026, bust), spec.male) * (1 - evertFrac)
-      : 0;
+    mix(
+      0.002 + 0.0018 * inversion,
+      mix(0.0014, 0.0026, bust) * (0.7 + 0.5 * inversion),
+      spec.male,
+    ) *
+    grade *
+    (1 - evertFrac);
 
   // Cold and arousal contract areolar smooth muscle, shrinking areola diameter noticeably.
   const areolaContract =
@@ -1006,8 +1007,8 @@ export function nippleStateMetrics(
     arousal,
     areolaDomeLift,
     invertDip,
-    evertFrac,
-    isInvertedRest,
+    projection: mix(erect, evertFrac, grade),
+    retraction,
     areolaContract: clamp(areolaContract, 0.75, 1.08),
   };
 }
@@ -1040,14 +1041,10 @@ export function nippleSideDimensions(
     papillaScale,
     papillaWidth,
     areolaScale,
-    inversion: nipInversion,
   } = sideOf(spec.intimate.nipples, side);
   const nipAsym = spec.intimate.nipples.asymmetry;
-  const { erect, cold, arousal, areolaContract, evertFrac, isInvertedRest } = metrics;
+  const { erect, cold, arousal, areolaContract, projection: projectT, retraction } = metrics;
   const profile = PAPILLA[nipShape];
-  const effInv =
-    nipShape === "inverted" ? (nipInversion > 0.05 ? nipInversion : 0.72) : nipInversion;
-  const projectT = effInv > 0.25 ? evertFrac : erect;
 
   const normalized =
     nipShape === "prominent" ? 1.38 : nipShape === "flat" ? 0.76 : nipShape === "petite" ? 0.76 : 1;
@@ -1077,7 +1074,7 @@ export function nippleSideDimensions(
                 : 1),
         projectT,
       );
-  const baseHeight = isInvertedRest ? 0.0003 : mix(femaleH, maleH, spec.male);
+  const baseHeight = mix(mix(femaleH, maleH, spec.male), 0.0003, retraction);
 
   const maleR =
     mix(0.0034, 0.0058, bust) *
@@ -1262,7 +1259,7 @@ export function createNipples(
         collarRadius,
         collarLift,
       } = dims;
-      const { erect, cold, arousal, areolaDomeLift, invertDip, isInvertedRest } = metrics;
+      const { erect, cold, arousal, areolaDomeLift, invertDip, retraction } = metrics;
       const collarPinch = Math.max(0, -profile.collar) * 0.11;
       const collarFlare = Math.max(0, profile.collar) * 0.12 * (1 - 0.45 * erect);
       const neckPinch = 0.105 * erect + 0.045 * cold + collarPinch;
@@ -1357,7 +1354,7 @@ export function createNipples(
         return { dz: cobble + duct, crev };
       };
 
-      const skirtDepth = isInvertedRest ? 0.00055 : Math.min(0.00074, 0.00027 + 0.08 * hScale);
+      const skirtDepth = mix(Math.min(0.00074, 0.00027 + 0.08 * hScale), 0.00055, retraction);
 
       // Precompute ring radii and a strictly decreasing UV radius sequence so the skirt join
       // matches skin.ts areola-chart UVs 1:1 while neck-pinch/shoulder-flare never reverse UV winding.
@@ -1390,9 +1387,11 @@ export function createNipples(
         const uvR = uvRingR[r]!;
         // For inverted rest: flush soft lip following the skin into the recessed central pit
         // with zero sharp boolean intersection ring and tip flush with the dimple floor (0.08 mm).
-        const shoulderZ = isInvertedRest
-          ? 0.00014 * smooth(0.08, 0.32, s) - 0.00004 * smooth(0.38, 0.94, s)
-          : hScale * section(profile.axial, s);
+        const shoulderZ = mix(
+          hScale * section(profile.axial, s),
+          0.00014 * smooth(0.08, 0.32, s) - 0.00004 * smooth(0.38, 0.94, s),
+          retraction,
+        );
         // The buried skirt reaches the skin nearly tangent, before the
         // rising meridian turns into the shaft. Never expose a cut rim.
         const zLocal = shoulderZ - skirtDepth * Math.max(0, 1 - s / 0.145) ** 3;
@@ -1401,9 +1400,12 @@ export function createNipples(
         // dipping smoothly inside the basal sulcus only where collar geometry overhangs.
         const collarDip =
           profile.collar > 0.2 ? 0.04 : clamp(0.14 + Math.max(0, -profile.collar) * 0.2, 0.04, 0.3);
-        const open = isInvertedRest
-          ? mix(0.98, 0.34, smooth(0.28, 0.96, s))
-          : 1 - collarDip * Math.exp(-(((s - 0.3) / 0.15) ** 2)) * smooth(0.06, 0.22, s);
+        const open = mix(
+          1 - collarDip * Math.exp(-(((s - 0.3) / 0.15) ** 2)) * smooth(0.06, 0.22, s),
+          mix(0.98, 0.34, smooth(0.28, 0.96, s)),
+          retraction,
+        );
+        const follow = 1 - (1 - retraction) * smooth(0.24, 0.84, s);
         // Fade shaft radial lobules smoothly to 0 well before the crown so no polar spokes form.
         const lobuleEnv =
           smooth(0.16, 0.48, s) *
@@ -1439,18 +1441,19 @@ export function createNipples(
           const ny = (localR / Math.max(1e-4, radScale)) * sp;
           let tipZMod = 0;
           let crevMask = 0;
-          if (isInvertedRest) {
+          if (retraction > 0) {
             // Subtle organic transverse umbilical cleft inside the recessed pit,
             // bounded strictly above the analytic dimple surface (zero surface re-crossing).
             const rx = nx * cosR - ny * sinR;
             const ry = nx * sinR + ny * cosR;
             const cleft = Math.exp(-((ry / 0.22) ** 2)) * Math.exp(-(rx * rx) / 0.42);
-            tipZMod = -0.00008 * cleft * smooth(0.42, 0.94, s);
-            crevMask = cleft * smooth(0.42, 0.94, s);
-          } else if (crownEnv > 0) {
+            crevMask = retraction * cleft * smooth(0.42, 0.94, s);
+            tipZMod = -0.00008 * crevMask;
+          }
+          if (retraction < 1 && crownEnv > 0) {
             const cr = crownRelief(nx, ny);
-            tipZMod = cr.dz * crownEnv;
-            crevMask = cr.crev * crownEnv;
+            tipZMod += cr.dz * crownEnv * (1 - retraction);
+            crevMask += cr.crev * crownEnv * (1 - retraction);
           }
 
           const offU = localR * cp + tiltOffU;
@@ -1471,7 +1474,6 @@ export function createNipples(
               : 0;
           const bend = 0.5 * (kuu * offU ** 2 + 2 * kuv * offU * offV + kvv * offV ** 2);
           const baseDrop = clamp(bend, -0.4 * localR, 0.85 * localR);
-          const follow = isInvertedRest ? 1 : 1 - smooth(0.24, 0.84, s);
           const offN = zLocal + tipZMod + follow * (dome + collar + lip - dimple - baseDrop);
 
           backDepth = Math.max(backDepth, 0.0013 - offN);
@@ -1521,12 +1523,9 @@ export function createNipples(
       // Distal central apex cap evaluated on the exact same C2 Cartesian crown surface
       // (and same cleft + skin lip offset for recessed inverted profiles, zero discontinuity).
       const tipCap = backCap + 1;
-      const tipCenter = isInvertedRest ? { dz: -0.00008, crev: 1 } : crownRelief(0, 0);
-      const lip0 =
-        isInvertedRest && invertDip > 0.0001
-          ? 0.22 * invertDip * Math.exp(-((-0.0064 / 0.003) ** 2))
-          : 0;
-      const tipZ = isInvertedRest ? 0.0001 + tipCenter.dz + lip0 : hScale + tipCenter.dz;
+      const tipCenter = crownRelief(0, 0);
+      const lip0 = invertDip > 0.0001 ? 0.22 * invertDip * Math.exp(-((-0.0064 / 0.003) ** 2)) : 0;
+      const tipZ = mix(hScale + tipCenter.dz, 0.0001 - 0.00008 + lip0, retraction);
       const tipU = tiltU * Math.max(0, tipZ);
       const tipV = tiltV * Math.max(0, tipZ);
       writeVert(
@@ -1537,7 +1536,7 @@ export function createNipples(
         0.5,
         0.5,
         1,
-        isInvertedRest ? 0.2 : 0.96 * (1 - 0.14 * tipCenter.crev),
+        mix(0.96 * (1 - 0.14 * tipCenter.crev), 0.2, retraction),
         arousal,
         clamp(cold + 0.45 * erect, 0, 1),
       );

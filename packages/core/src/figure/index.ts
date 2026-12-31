@@ -28,7 +28,14 @@ export {
   MEASURED_FACE_TRAITS,
   type MeasuredFaceTrait,
 } from "./features.ts";
-export { HAIR_CONDITIONS, HAIR_STYLES, type HairCondition, type HairStyle } from "./hair.ts";
+export {
+  FALL_LENGTH,
+  HAIR_CONDITIONS,
+  HAIR_STYLES,
+  type HairCondition,
+  type HairStyle,
+  hairAtLength,
+} from "./hair.ts";
 export { DEFAULT_BUTT } from "./intimate.ts";
 export {
   duplicateExtractedNames,
@@ -65,11 +72,13 @@ export {
 export {
   canShowCastFigure,
   cardHasFigures,
+  estimatedBand,
   figureAgeConflict,
   figureSubjectSeed,
   readAge as readFigureAge,
   readFigure,
 } from "./read.ts";
+export { SCULPT, SCULPT_KEYS, type SculptKey } from "./sculpt.ts";
 export {
   BREAST_SHAPES,
   type BreastProfile,

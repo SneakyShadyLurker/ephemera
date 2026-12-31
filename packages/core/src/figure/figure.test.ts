@@ -641,6 +641,7 @@ describe("the looks", () => {
       "wet high ponytail with loose curls",
       { style: "High ponytail", tie: "ponytail", condition: "Wet", curl: 0.46 },
     ],
+    ["short black cornrows", { style: "Cornrows", length: 0.24, locks: true }],
     ["dreadlocks in a high ponytail", { locks: true, tie: "ponytail" }],
     ["side-parted long hair", { length: 0.55, parting: "side" }],
   ])("reads the hair of %j", (hair, expected) => {
@@ -994,6 +995,15 @@ describe("current physical changes", () => {
     const now = (change: Parameters<typeof developFigure>[1], edits = {}) =>
       developFigure(fitted, change, edits, start)?.spec;
     expect(now(start)).toEqual({ ...fitted, pregnancyWeeks: 26, measuredPregnancyWeeks: 26 });
+    const fixed = { waistCm: 95 };
+    expect(now(start, fixed)).toEqual(now(start));
+    expect(now({ pregnancy: { weeks: 35, estimated: false }, waist: 104 }, fixed)).toMatchObject({
+      pregnancyWeeks: 35,
+      measuredPregnancyWeeks: 35,
+      girths: { waist: 95 },
+    });
+    expect(now({ pregnancy: null }, fixed)?.girths?.waist).toBe(95);
+    expect(now(start, { ...fixed, proportions: { belly: 1 } })?.pregnancyWeeks).toBeUndefined();
     expect(now({ pregnancy: { weeks: 35, estimated: false } })).toMatchObject({
       pregnancyWeeks: 35,
       measuredPregnancyWeeks: 26,
@@ -1027,6 +1037,14 @@ describe("current physical changes", () => {
       intimate: { breasts: { shape: "augmented" } },
     });
     expect(base).toEqual(before);
+    const locked = developFigure(base, change, {
+      intimate: { breastFirmness: 0.37, breastUpperFullness: 0.89 },
+    });
+    expect(locked?.spec.intimate.breasts).toMatchObject({
+      shape: "augmented",
+      firmness: 0.37,
+      upperFullness: 0.89,
+    });
     expect(developFigure({ ...base, statedAdult: false }, change)).toBeUndefined();
   });
 

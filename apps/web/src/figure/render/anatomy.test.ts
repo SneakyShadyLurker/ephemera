@@ -13,7 +13,13 @@ import { atOnce } from "../body/work.ts";
 import { Engine, type Shape } from "../sim/engine.ts";
 import { anchorOnSurface, CURVY, MAN, shippedModel, specOf, wardrobe } from "../testing.ts";
 import { createMalePelvis, SHAFT_RINGS, SHAFT_SEGS } from "./anatomy.ts";
-import { attachmentFrame, createNipples, NIPPLE_RINGS, NIPPLE_SEGS } from "./nipples.ts";
+import {
+  attachmentFrame,
+  createNipples,
+  NIPPLE_RINGS,
+  NIPPLE_SEGS,
+  nippleSideDimensions,
+} from "./nipples.ts";
 import { buildMeshTopology, type MeshTopology, OFFSET_MASK } from "./surface.ts";
 import { createFemalePelvis, joinVulvaPoint, VULVA_UV_SCALE, vulvaBed } from "./vulva.ts";
 
@@ -269,10 +275,9 @@ describe("the attached anatomy", () => {
     "shapes sound %s nipples in every state",
     (shape) => {
       const { skin, bust, areolaRadius, nipple } = body(CURVY);
-      const spec: FigureSpec = {
-        ...CURVY,
-        intimate: { ...CURVY.intimate, nipples: { ...CURVY.intimate.nipples, shape } },
-      };
+      const { nipples } = specOf({ breasts: `${shape} nipples` }).intimate;
+      expect(nipples.shape).toBe(shape);
+      const spec = { ...CURVY, intimate: { ...CURVY.intimate, nipples } };
       const anchors = [
         anchorOnSurface(model, skin, nipple[0], nipple[1]),
         anchorOnSurface(model, skin, -nipple[0], nipple[1]),
@@ -293,6 +298,25 @@ describe("the attached anatomy", () => {
       if (shape === "inverted") expect(heights[0]).toBeLessThan(0);
     },
   );
+
+  it("responds across the puffiness and inversion sliders without a jump at 25%", () => {
+    for (const shape of ["classic", "puffy", "flat", "inverted"] as const) {
+      const at = (value: number) => {
+        const nipples = { ...CURVY.intimate.nipples, shape, inversion: value, puffiness: value };
+        const spec = { ...CURVY, intimate: { ...CURVY.intimate, nipples } };
+        const { height, metrics } = nippleSideDimensions(spec, 0.6, 0.025, "relaxed", 1);
+        return { relief: height - metrics.invertDip, dome: metrics.areolaDomeLift };
+      };
+      let prev = at(0);
+      for (const value of [0.05, 0.25, 0.26, 0.8, 1]) {
+        const next = at(value);
+        expect(next.dome).toBeGreaterThan(prev.dome);
+        expect(next.relief).toBeLessThan(prev.relief);
+        if (value === 0.26) expect(prev.relief - next.relief).toBeLessThan(0.001);
+        prev = next;
+      }
+    }
+  });
 
   it("shapes a sound male pelvis that grows with its state", () => {
     const spec = { ...MAN, intimate: specOf({ genitals: "uncut, 7.5 inches" }, "male").intimate };

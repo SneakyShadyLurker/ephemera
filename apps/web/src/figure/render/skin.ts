@@ -2318,7 +2318,10 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             .mul(smoothstep(0.0545, 0.047, side))
             .mul(smoothstep(0.09, 0.1, r.z)),
         );
-        shaved.assign(beardArea(r).mul(lips.oneMinus()).mul(look.female.oneMinus()));
+        // Only the faint clean-shaven tint follows the frame. An explicit
+        // beard or stubble grows on the same facial area on every build.
+        const growth = look.stubble.greaterThan(0.1).select(float(1), look.female.oneMinus());
+        shaved.assign(beardArea(r).mul(lips.oneMinus()).mul(growth));
       });
 
       // Two-layer exact 2x2x2 Worley follicles (16 cells total vs 54 in 2x 3x3x3 MaterialX Worley).

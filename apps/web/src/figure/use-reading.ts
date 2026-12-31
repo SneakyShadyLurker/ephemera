@@ -1,12 +1,17 @@
 import {
   cardHasFigures,
+  type FigureUserOverrides,
   figureAgeConflict,
   figureAppearanceHash,
   figureCardAppearance,
   figureModelOf,
+  mergeUserOverrides,
+  profileToFigureSpec,
+  resolveFigureSubject,
+  sha256Hex,
 } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import { castSheetQuery } from "../cast/queries.ts";
 import { characterQuery } from "../characters/queries.ts";
 import { currentRegister } from "../chat/cast-slice.ts";
@@ -14,8 +19,15 @@ import { useChat } from "../chat/session.ts";
 import { useSetting } from "../settings/settings.ts";
 import { SHEET_QUERY_OPTIONS } from "../sheet/SheetFrame.tsx";
 import { applyPortraitFace, type Sitter } from "./match.ts";
-import { chatFigureStatus, currentFigures, figurePeople } from "./people.ts";
+import { chatFigureStatus, currentFigures, type FigurePerson, figurePeople } from "./people.ts";
 import { figureProfileQuery } from "./queries.ts";
+
+export interface FigurePreview {
+  person: FigurePerson;
+  patch: FigureUserOverrides;
+}
+
+export type RefitFigure = (person: FigurePerson, patch: FigureUserOverrides) => FigurePerson;
 
 /**
  * What is saved of a card's figures, and who they are now: the card, its cast
@@ -25,7 +37,13 @@ import { figureProfileQuery } from "./queries.ts";
  * `refetchOnMount` is for a screen whose route does not renew what another
  * screen changed.
  */
-export function useFigureReading(id: string | null, { refetchOnMount = false } = {}) {
+export function useFigureReading(
+  id: string | null,
+  {
+    refetchOnMount = false,
+    preview,
+  }: { refetchOnMount?: boolean; preview?: FigurePreview | null } = {},
+) {
   const options = { ...SHEET_QUERY_OPTIONS, refetchOnMount };
   const saved = { ...options, enabled: id !== null };
   const character = useQuery({ ...characterQuery(id ?? ""), ...saved });
@@ -66,19 +84,43 @@ export function useFigureReading(id: string | null, { refetchOnMount = false } =
   const corrections = useChat((state) => (bound ? state.cast.corrections : null));
   const memory =
     profile.data?.appearanceHash === clientAppearanceHash ? profile.data?.memory : undefined;
-  const projected = useMemo(
-    () =>
-      sheet
-        ? currentFigures(
-            people,
-            sheet,
-            appearance,
-            memory,
-            bound && register && corrections ? { sheet: bound, register, corrections } : undefined,
-          )
-        : undefined,
-    [people, sheet, appearance, memory, bound, register, corrections],
+  // Pending presets in the editor and the 3D preview must resolve from
+  // the same card reading, before any portrait or story changes.
+  const refit = useCallback<RefitFigure>(
+    (person, patch) => {
+      const entry = entries?.find((item) => item.id === person.id);
+      if (!entry) return person;
+      const prior = person.profileSubject;
+      const subject = resolveFigureSubject({
+        entry,
+        prior,
+        appearance,
+        extracted: prior?.extracted,
+        newSeed: () => person.spec.seed,
+        overrides: mergeUserOverrides(prior?.overrides, patch),
+      });
+      const spec = {
+        ...profileToFigureSpec(subject, entry.anchor.hair),
+        statedAdult: person.spec.statedAdult === true,
+      };
+      return { ...person, spec, profileSubject: subject, specKey: sha256Hex(JSON.stringify(spec)) };
+    },
+    [entries, appearance],
   );
+
+  const projected = useMemo(() => {
+    if (!sheet) return;
+    const staged =
+      preview && people.includes(preview.person) ? refit(preview.person, preview.patch) : undefined;
+    const views = currentFigures(
+      staged ? people.map((person) => (person.id === staged?.id ? staged : person)) : people,
+      sheet,
+      memory,
+      bound && register && corrections ? { sheet: bound, register, corrections } : undefined,
+    );
+    if (staged && !views.has(staged.id)) views.set(staged.id, staged);
+    return views;
+  }, [people, preview, refit, sheet, memory, bound, register, corrections]);
   return {
     character,
     cast,
@@ -89,6 +131,7 @@ export function useFigureReading(id: string | null, { refetchOnMount = false } =
     hasFigures,
     clientAppearanceHash,
     people,
+    refit,
     projected,
   };
 }

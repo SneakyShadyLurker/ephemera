@@ -1269,15 +1269,13 @@ function resolvedTapes(
   extracted: Measurements | undefined,
 ) {
   const local = readGirths(`${anchor.build} ${anchor.breasts}. ${anchor.ass}`);
-  const girths = heldGirths(
-    card.waist ?? extracted?.waistCm ?? local.waist,
-    card.hips ?? extracted?.hipsCm ?? local.hips,
-  );
+  const waistCm = card.waist ?? extracted?.waistCm ?? local.waist;
+  const hipsCm = card.hips ?? extracted?.hipsCm ?? local.hips;
   const bust = card.bustGirth ?? extracted?.bustCm ?? local.bustGirth;
   const under = card.underbust ?? extracted?.underbustCm ?? local.underbust;
   const bustGirth = bust === null ? null : clamp(bust, FIGURE_RANGE.bustGirth);
   const underbust = under === undefined ? undefined : clamp(under, FIGURE_RANGE.underbustGirth);
-  return { girths, bustGirth, underbust };
+  return { waistCm, hipsCm, bustGirth, underbust };
 }
 
 /** A goal or past weight does not establish a current body mass index. */
@@ -2994,7 +2992,19 @@ export function readFigure(
   explicitSeed?: number,
   extracted?: Measurements,
   appearance = "",
-  edits?: Pick<FigureUserOverrides, "height" | "weight" | "male" | "age" | "activity" | "intimate">,
+  edits?: Pick<
+    FigureUserOverrides,
+    | "height"
+    | "weight"
+    | "male"
+    | "age"
+    | "activity"
+    | "intimate"
+    | "waist"
+    | "hips"
+    | "waistCm"
+    | "hipsCm"
+  >,
   retained: readonly { key: FaceTrait; value: number | undefined }[] = [],
 ): FigureSpec {
   const { anchor, cues, stated: card } = readAppearance(sheet, appearance);
@@ -3100,7 +3110,7 @@ export function readFigure(
   if (heightWords !== undefined) build.height = heightWords;
   const statedWeight = card.weight ?? extracted?.weightKg ?? readWeight(anchor.weight);
   const tapes = resolvedTapes(anchor, card, extracted);
-  const { girths, bustGirth, underbust } = tapes;
+  const { waistCm, hipsCm, bustGirth, underbust } = tapes;
   const {
     height,
     weight,
@@ -3113,10 +3123,10 @@ export function readFigure(
     referenceHeight: reference?.stature,
     // A waist measured during pregnancy is still a shape constraint,
     // but it is poor evidence of underlying body mass.
-    girths:
-      girths?.waist !== undefined && readPregnancy(anchor.build, anchor.gender)
-        ? heldGirths(undefined, girths.hips)
-        : girths,
+    girths: heldGirths(
+      waistCm !== undefined && readPregnancy(anchor.build, anchor.gender) ? undefined : waistCm,
+      hipsCm,
+    ),
     waist,
     hips,
     height: edits?.height ?? statedHeight,
@@ -3245,7 +3255,12 @@ export function readFigure(
     activity,
     waist,
     hips,
-    girths,
+    // A shape edit releases only its own tape. Check accuracy after replacing
+    // measurements so an old out-of-range value cannot mark a new pair as estimated.
+    girths: heldGirths(
+      edits?.waistCm ?? (edits?.waist === undefined ? waistCm : undefined),
+      edits?.hipsCm ?? (edits?.hips === undefined ? hipsCm : undefined),
+    ),
     breast,
     proportions,
     // A missing description supplies no evidence for a particular head prior.

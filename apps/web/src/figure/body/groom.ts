@@ -1,4 +1,4 @@
-import type { FigureHair } from "@ephemera/core";
+import { FALL_LENGTH, type FigureHair, hairAtLength } from "@ephemera/core";
 import { Collider, type Grid } from "./collider.ts";
 import { drop, type Styling, stylingOf } from "./cuts.ts";
 import { random } from "./face.ts";
@@ -204,13 +204,14 @@ const overEar = ([x, , z]: Vec): number =>
 
 /** Unroll the scalp with an equal-area azimuthal projection. Each square
  * feeds a single loc or box braid with its anchor near the middle. */
-function squares(roots: readonly Root[], size: number) {
+function squares(roots: readonly Root[], size: number, sections: readonly number[]) {
   const centres: Root[] = [];
   const cells = new Map<number, number>();
   const best: number[] = [];
   const counts: number[] = [];
   const owner = new Uint16Array(roots.length);
   for (const [i, r] of roots.entries()) {
+    if (sections[i] === CLIPPED) continue;
     const [x, y, z] = sub(r.t, SKULL);
     const k = Math.sqrt(2 / (1 + y / long(x, y, z))) / size;
     const [u, v] = [x * k, z * k];
@@ -392,13 +393,13 @@ class Groomer {
     if (kind === FRINGE) {
       // To the brows, or parted and out to the cheekbones.
       const away = styling.curtain ? smooth(0.004, 0.045, Math.abs(t[0] - this.middle(t[2]))) : 0;
-      hem = head.toBody([0, mix(1.627, 1.575, away) + 0.5 * jag, 0])[1];
+      hem = Math.max(this.top - fall, head.toBody([0, mix(1.627, 1.575, away) + 0.5 * jag, 0])[1]);
     } else if (kind === TENDRIL) hem = head.toBody([0, 1.545 - 0.05 * next(), 0])[1];
     return {
       kind,
       // Long hair is heavy enough to lie down past the whorl.
       turn:
-        (hair.length < 0.14 ? 1.5 : 0.35) *
+        (hair.length < FALL_LENGTH ? 1.5 : 0.35) *
         smooth(0.05, 0.004, Math.hypot(t[0] - WHORL[0], t[2] - WHORL[2])),
       side: this.sideOf(t),
       depth: next(),
@@ -498,7 +499,12 @@ class Groomer {
     const brow = smooth(0.045, 0.1, t[2]) * smooth(1.645, 1.668, t[1]);
     // The length on top runs out towards the back of the head.
     const behind = mix(1, styling.behind, smooth(0.045, -0.035, t[2]));
-    const flank = kind === SIDEBURN ? Math.min(0.019, hair.sides) : hair.sides * flanks;
+    // A cut can add fullness to short sides, but even after styling a
+    // cropped guide must fit the length used for its strand budget.
+    const flank = Math.min(
+      hair.length,
+      kind === SIDEBURN ? Math.min(0.019, hair.sides) : hair.sides * flanks,
+    );
     const mine =
       mix(flank, Math.max(flank, hair.length * behind), up) *
       (1 - (0.05 + 0.22 * hair.mess) * next());
@@ -559,7 +565,7 @@ class Groomer {
     const edge = 0.5 + 0.5 * smooth(0, 0.036, margin(t, 0));
     const size =
       long(...sub(p, middle)) +
-      0.4 * hair.length * this.local(t) * edge * (0.97 + 0.07 * this.wander(t, 60, 4));
+      coilReach(hair.length * this.local(t)) * edge * (0.97 + 0.07 * this.wander(t, 60, 4));
     const goal = add(middle, unit([1.03 * out[0], out[1] + 0.16 * edge, out[2]]), size);
     const reach = 1 - 0.36 * next() ** 1.5;
     const bow: Vec = [0.012 * (next() - 0.5), 0.012 * (next() - 0.5), 0.012 * (next() - 0.5)];
@@ -822,6 +828,7 @@ class Groomer {
     style: Curl,
     locks: Float32Array,
     start: number,
+    undercut: boolean,
   ): number {
     const { next, hair } = this;
     const { path, length, pin, braid } = guide;
@@ -848,6 +855,11 @@ class Groomer {
       const a = Math.min(LAST - 1, Math.floor(f));
       const q =
         guide.coil && f > PIN ? guide.coil((f - PIN) / (LAST - PIN)) : spline(path, a, f - a);
+      if (undercut) {
+        // Zero spread leaves these fibres outside the twist or plait.
+        locks.set([...q, 0], start + 4 * i);
+        continue;
+      }
       const tangent = unit(sub(path[a + 1]!, path[a]!));
       if (braid !== undefined && f >= braid) frame = [1, 0, 0];
       const normal = across(frame, tangent);
@@ -896,6 +908,7 @@ class Groomer {
       locks.set([...lock, spread], start + 4 * i);
     }
     // How far its hair reaches from its centre.
+    if (undercut) return 0;
     if (braid !== undefined) return rows ? 0.006 : hair.tie === "braids" ? 0.012 : 0.016;
     return 1.1 * (matted ? 0.0016 : hair.curl > 0.2 ? size : 0) + 0.8 * width;
   }
@@ -905,7 +918,8 @@ class Groomer {
     const [x, y, z] = t;
     const wide = Math.abs(x);
     // Locs are drawn up from the temple with the rest.
-    const swept = hair.tie !== "loose" || (hair.length < 0.14 && this.styling.flow === "back");
+    const swept =
+      hair.tie !== "loose" || (hair.length < FALL_LENGTH && this.styling.flow === "back");
     if (swept && !hair.locks && z > 0.046 && y < 1.605 + 0.004 * this.wander(t, 190, 10))
       return SIDEBURN;
     if (hair.style === "Cornrows")
@@ -914,7 +928,7 @@ class Groomer {
       return FRINGE;
     if (hair.tie === "loose") {
       // Sides cut short under long hair are cropped, as they are under a tail.
-      const under = hair.length >= 0.14 && hair.sides < Math.min(0.14, hair.length);
+      const under = hair.length >= FALL_LENGTH && hair.sides < FALL_LENGTH;
       return under && y < 1.65 ? CLIPPED : PLAIN;
     }
     if (
@@ -944,8 +958,9 @@ class Groomer {
       return this.tied(root, side);
     }
     if (kind === CLIPPED || kind === SIDEBURN) return this.crop(root, kind);
-    if (hair.style === "Afro") return this.burst(root);
-    return hair.length < 0.14 && kind === PLAIN ? this.crop(root, kind) : this.fall(root, kind);
+    if (hair.style === "Afro" && hair.length >= 0.02) return this.burst(root);
+    // A short fringe keeps its comb direction but cannot grow to the brow.
+    return hair.length < FALL_LENGTH ? this.crop(root, kind) : this.fall(root, kind);
   }
 
   /** An even scatter of the roots that guides grow from. */
@@ -966,11 +981,19 @@ class Groomer {
     const { hair, next, scalp, styling } = this;
     const { points } = style;
     const count = roots.length;
-    const short = hair.length < 0.14;
+    const short = hair.length < FALL_LENGTH;
     const edges = roots.map(({ t }) => margin(t, scalp[1]));
     const sections = roots.map(({ t }, i) => this.section(t, edges[i]!));
     const matted = hair.locks && hair.style !== "Cornrows";
-    const bundles = matted ? squares(roots, hair.style === "Box braids" ? 0.021 : 0.024) : null;
+    const bundles = matted
+      ? squares(roots, hair.style === "Box braids" ? 0.021 : 0.024, sections)
+      : null;
+    // The short undercut follows its own fine guides, outside the braid grid.
+    if (bundles && sections.includes(CLIPPED)) {
+      const cropped = roots.filter((_, i) => sections[i] === CLIPPED);
+      const picks = yield* this.scatter(cropped, 600);
+      for (const i of picks) bundles.guides.push(cropped[i]!);
+    }
     const picked = bundles
       ? null
       : yield* this.scatter(
@@ -991,7 +1014,14 @@ class Groomer {
       lines.push(guide);
       // A sideburn is too short to swing, and must not wake the solver for a pinned bun.
       const strength = kinds[i] === SIDEBURN ? 0 : smooth(0.01, 0.2, guide.length);
-      const reach = this.trace(guide, root, style, locks, i * points * 4);
+      const reach = this.trace(
+        guide,
+        root,
+        style,
+        locks,
+        i * points * 4,
+        matted && kinds[i] === CLIPPED,
+      );
       const layer = 0.002 + 0.3 * styling.body * next();
       for (let j = 0; j < GUIDE_POINTS; j++) {
         const node = guide.path[j]!;
@@ -1033,9 +1063,10 @@ class Groomer {
     );
     /** The guides a strand follows, where it leaves the scalp. */
     const follow = (i: number) => {
-      if (bundles) return [bundles.owner[i]!, bundles.owner[i]!, bundles.owner[i]!] as const;
-      const { t } = roots[i]!;
       const kind = sections[i]!;
+      if (bundles && kind !== CLIPPED)
+        return [bundles.owner[i]!, bundles.owner[i]!, bundles.owner[i]!] as const;
+      const { t } = roots[i]!;
       const side = this.sideOf(t);
       const parts = this.parted && (this.twins || t[2] > WHORL[2]);
       const fits = (g: number) =>
@@ -1156,11 +1187,12 @@ class Groomer {
       own.set(
         [
           next(),
-          grown,
+          // Keep the clipped fibres at their own roots instead of gathering them into a lock.
+          matted && kind === CLIPPED ? 0 : grown,
           wispTone,
           // The skin's own shading stands for hair that is shaved to less than this.
           width *
-            smooth(0.0012, 0.004, line) *
+            smooth(0.0012, 0.004, kind === CLIPPED ? Math.min(line, hair.sides) : line) *
             (fine
               ? 0.34
               : mix(kind === SIDEBURN ? 1 : 0.62, 1, smooth(0, 0.009, edge)) *
@@ -1192,6 +1224,12 @@ class Groomer {
       plait: hair.style === "Box braids" ? (TAU * hair.length) / style.period : 0,
     };
   }
+}
+
+// Longer coils pack together. Beyond a short Afro, grow the volume in
+// proportion to strand length, joining the initial radius and slope smoothly.
+export function coilReach(length: number) {
+  return length <= 0.25 ? 0.4 * length : 0.1 * Math.cbrt(1 + 12 * (length - 0.25));
 }
 
 interface Curl {
@@ -1237,7 +1275,13 @@ function curlOf(hair: FigureHair): Curl {
           : curl > 0.2
             ? 0.023 * curl
             : 0.0006 + 0.004 * curl;
-  const samples = Math.ceil((length / period) * (braid ? 16 : 10.5));
+  // Sample the length of the coiled guides, allowing for their bow and
+  // uneven tips. The uncoiled measurement can be several times longer.
+  const span =
+    style === "Afro" && tie === "loose" && !locks
+      ? Math.min(length, Math.max(0.19, 1.2 * coilReach(length) + 0.04))
+      : length;
+  const samples = Math.ceil((span / period) * (braid ? 16 : 10.5));
   const points =
     length < 0.02
       ? 5
@@ -1245,15 +1289,16 @@ function curlOf(hair: FigureHair): Curl {
         ? 64
         : Math.max(18, Math.ceil(length * 74) + 16, samples + (tie === "loose" ? 1 : 12));
   // Tied fibres overlap along the same narrow path, especially at a band.
-  const wanted = isGathered(hair)
-    ? 39_000
-    : length < 0.02
-      ? 110_000
-      : length < 0.14
-        ? 96_000
-        : locks
-          ? 48_000
-          : 58_000;
+  const wanted =
+    isGathered(hair) || style === "Cornrows"
+      ? 39_000
+      : locks
+        ? 48_000
+        : length < 0.02
+          ? 110_000
+          : length < FALL_LENGTH
+            ? 96_000
+            : 58_000;
   const count = Math.floor(
     Math.min(wanted, 4_200_000 / points) * (style === "Thinning" ? 0.58 : 1),
   );
@@ -1264,12 +1309,14 @@ function curlOf(hair: FigureHair): Curl {
 export function* prepareHair(
   model: BodyModel,
   skin: Float32Array,
-  hair: FigureHair,
+  source: FigureHair,
   seed: number,
   surface?: SkinSurfaceSource,
   hairline = 0,
 ): Work<GroomedHair | null> {
-  if (hair.length <= 0) return null;
+  if (source.length <= 0) return null;
+  // A direct card reading can reach the renderer without a saved profile.
+  const hair = hairAtLength(source);
   const next = random(seed ^ 0x9e3779b9);
   const head = new Head(model, skin);
   const top = head.toBody([0, CROWN, 0])[1];

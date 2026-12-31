@@ -12,6 +12,7 @@ import {
   HAIR_CONDITIONS,
   HAIR_STYLES,
   type HairShape,
+  hairAtLength,
   hairShape,
   isHairAttribute,
   isMultiBraid,
@@ -20,6 +21,7 @@ import {
 import {
   breastShapeAsymmetry,
   breastShapePreset,
+  breastSplit,
   DEFAULT_BUTT,
   DEFAULT_NIPPLE_EXTRAS,
   nippleShapePreset,
@@ -51,9 +53,11 @@ import {
   readFigure,
   restoreClippedMeasurements,
 } from "./read.ts";
+import { SCULPT, SCULPT_KEYS, type SculptKey, sculptValues } from "./sculpt.ts";
 import {
   BREAST_SHAPES,
   BUTT_SHAPES,
+  breastVolumeLabel,
   DEFAULT_PROPORTIONS,
   FACE_TRAITS,
   type FaceTrait,
@@ -329,44 +333,49 @@ const hairSchema = z.strictObject({
   tip: rgbSchema,
 });
 
+const limit = (key: SculptKey) => finite(SCULPT[key].min, SCULPT[key].max);
+const sculptFields = Object.fromEntries(
+  SCULPT_KEYS.map((key) => [key, limit(key).exactOptional()]),
+) as Record<SculptKey, z.ZodExactOptional<z.ZodNumber>>;
+
 const buttIntimateSchema = z.strictObject({
   shape: z.enum(BUTT_SHAPES),
-  upperFullness: finite(0.45, 1.48),
-  lowerFullness: finite(0.55, 1.5),
-  projection: finite(0.55, 1.55),
-  width: finite(0.72, 1.38),
-  hipDip: finite(0, 1),
-  cleftDepth: finite(0.55, 1.5),
-  lift: finite(-0.45, 0.45),
-  dimples: finite(0.1, 1),
+  upperFullness: limit("buttUpperFullness"),
+  lowerFullness: limit("buttLowerFullness"),
+  projection: limit("buttProjection"),
+  width: limit("buttWidth"),
+  hipDip: limit("buttHipDip"),
+  cleftDepth: limit("buttCleftDepth"),
+  lift: limit("buttLift"),
+  dimples: limit("buttDimples"),
 });
 
 const breastFields = {
   shape: z.enum(BREAST_SHAPES),
-  upperFullness: finite(0.45, 1.42),
-  lowerFullness: finite(0.72, 1.48),
-  spacing: finite(-0.38, 0.55),
-  splay: finite(-0.2, 0.85),
-  projection: finite(0.72, 1.42),
-  conicality: finite(0.65, 1.45),
-  ptosis: finite(0.08, 1.0),
-  firmness: finite(0.1, 1.0).default(0.55),
-  heightOffset: finite(-0.35, 0.35),
+  upperFullness: limit("breastUpperFullness"),
+  lowerFullness: limit("breastLowerFullness"),
+  spacing: limit("breastSpacing"),
+  splay: limit("breastSplay"),
+  projection: limit("breastProjection"),
+  conicality: limit("breastConicality"),
+  ptosis: limit("breastPtosis"),
+  firmness: limit("breastFirmness").default(0.55),
+  heightOffset: limit("breastHeightOffset"),
 };
 
 const nippleFields = {
-  areolaScale: finite(0.55, 1.75),
-  papillaScale: finite(0.55, 1.75),
-  papillaWidth: finite(0.65, 1.55),
+  areolaScale: limit("nippleAreolaScale"),
+  papillaScale: limit("nipplePapillaScale"),
+  papillaWidth: limit("nipplePapillaWidth"),
   shape: z.enum(NIPPLE_SHAPES),
-  pigmentShift: finite(-1, 1),
-  roseShift: finite(-0.5, 1),
-  montgomery: finite(0.1, 1),
-  puffiness: finite(0, 1).default(DEFAULT_NIPPLE_EXTRAS.puffiness),
-  borderSoftness: finite(0.1, 1).default(DEFAULT_NIPPLE_EXTRAS.borderSoftness),
-  firmness: finite(0.1, 1).default(DEFAULT_NIPPLE_EXTRAS.firmness),
-  texture: finite(0.15, 1).default(DEFAULT_NIPPLE_EXTRAS.texture),
-  inversion: finite(0, 1).default(DEFAULT_NIPPLE_EXTRAS.inversion),
+  pigmentShift: limit("nipplePigmentShift"),
+  roseShift: limit("nippleRoseShift"),
+  montgomery: limit("nippleMontgomery"),
+  puffiness: limit("nipplePuffiness").default(DEFAULT_NIPPLE_EXTRAS.puffiness),
+  borderSoftness: limit("nippleBorderSoftness").default(DEFAULT_NIPPLE_EXTRAS.borderSoftness),
+  firmness: limit("nippleFirmness").default(DEFAULT_NIPPLE_EXTRAS.firmness),
+  texture: limit("nippleTexture").default(DEFAULT_NIPPLE_EXTRAS.texture),
+  inversion: limit("nippleInversion").default(DEFAULT_NIPPLE_EXTRAS.inversion),
 };
 
 const intimateSchema = z.strictObject({
@@ -381,42 +390,42 @@ const intimateSchema = z.strictObject({
   butt: buttIntimateSchema.default(() => ({ ...DEFAULT_BUTT })),
   nipples: z.strictObject({
     ...nippleFields,
-    asymmetry: finite(-0.35, 0.35).default(DEFAULT_NIPPLE_EXTRAS.asymmetry),
+    asymmetry: limit("nippleAsymmetry").default(DEFAULT_NIPPLE_EXTRAS.asymmetry),
     left: z.strictObject(nippleFields).exactOptional(),
     right: z.strictObject(nippleFields).exactOptional(),
   }),
   penis: z.strictObject({
-    flaccidLength: finite(6, 13.5),
-    erectLength: finite(11, 24),
-    flaccidGirth: finite(7, 12),
-    erectGirth: finite(10, 16.5),
+    flaccidLength: limit("penisFlaccidLength"),
+    erectLength: limit("penisErectLength"),
+    flaccidGirth: limit("penisFlaccidGirth"),
+    erectGirth: limit("penisErectGirth"),
     foreskin: z.enum(["intact", "partial", "circumcised"]),
-    prepuceDetail: finite(0.15, 1),
-    erectAngle: finite(-10, 38),
-    curveUp: finite(-0.6, 1),
-    curveSide: finite(-0.7, 0.7),
-    glansFlare: finite(0.65, 1.35),
-    scrotumHang: finite(0.65, 1.45),
+    prepuceDetail: limit("penisPrepuceDetail"),
+    erectAngle: limit("penisErectAngle"),
+    curveUp: limit("penisCurveUp"),
+    curveSide: limit("penisCurveSide"),
+    glansFlare: limit("penisGlansFlare"),
+    scrotumHang: limit("penisScrotumHang"),
     leftLower: z.union([z.literal(1), z.literal(-1)]),
-    pigmentShift: finite(-0.6, 0.8),
+    pigmentShift: limit("penisPigmentShift"),
   }),
   vulva: z.strictObject({
     shape: z.enum(VULVA_SHAPES),
-    majoraFullness: finite(0.62, 1.5),
-    majoraSpread: finite(0.55, 1.45),
-    monsFullness: finite(0.65, 1.5),
-    cleftLength: finite(0.82, 1.18),
+    majoraFullness: limit("vulvaMajoraFullness"),
+    majoraSpread: limit("vulvaMajoraSpread"),
+    monsFullness: limit("vulvaMonsFullness"),
+    cleftLength: limit("vulvaCleftLength"),
     minora: z.enum(["tucked", "flush", "prominent"]),
-    minoraScale: finite(0.45, 1.75),
-    minoraThickness: finite(0.65, 1.45),
-    minoraRuffle: finite(0.1, 1),
-    minoraPeak: finite(0.24, 0.72),
-    minoraFlare: finite(0.05, 1),
-    asymmetry: finite(-0.55, 0.55),
-    clitorisScale: finite(0.7, 1.45),
-    hoodCoverage: finite(0.25, 1),
-    pigmentShift: finite(-0.6, 0.9),
-    marginDarkening: finite(0.15, 1),
+    minoraScale: limit("vulvaMinoraScale"),
+    minoraThickness: limit("vulvaMinoraThickness"),
+    minoraRuffle: limit("vulvaMinoraRuffle"),
+    minoraPeak: limit("vulvaMinoraPeak"),
+    minoraFlare: limit("vulvaMinoraFlare"),
+    asymmetry: limit("vulvaAsymmetry"),
+    clitorisScale: limit("vulvaClitorisScale"),
+    hoodCoverage: limit("vulvaHoodCoverage"),
+    pigmentShift: limit("vulvaPigmentShift"),
+    marginDarkening: limit("vulvaMarginDarkening"),
   }),
 });
 
@@ -506,12 +515,25 @@ export const figureUserOverridesSchema = z.strictObject({
   /** A null value in a patch unlocks just this feature. */
   face: z.partialRecord(z.enum(FACE_TRAITS), finite(-2.5, 2.5).nullable()).exactOptional(),
   hairstyle: z.enum(HAIR_STYLES).nullable().exactOptional(),
+  hair: z
+    .strictObject({
+      length: hairSchema.shape.length.exactOptional(),
+      sides: hairSchema.shape.sides.exactOptional(),
+      volume: hairSchema.shape.volume.exactOptional(),
+      curl: hairSchema.shape.curl.exactOptional(),
+      mess: hairSchema.shape.mess.exactOptional(),
+      parting: hairSchema.shape.parting.exactOptional(),
+      fringe: hairSchema.shape.fringe.exactOptional(),
+    })
+    .exactOptional(),
   hairCondition: z.enum(HAIR_CONDITIONS).nullable().exactOptional(),
   male: finite(0, 1).exactOptional(),
   age: finite(FIGURE_RANGE.age[0], FIGURE_RANGE.age[1]).exactOptional(),
   height: finite(FIGURE_RANGE.height[0], FIGURE_RANGE.height[1]).exactOptional(),
   weight: finite(25, 240).exactOptional(),
   activity: finite(0, 4).exactOptional(),
+  waistCm: finite(...FIGURE_RANGE.waist).exactOptional(),
+  hipsCm: finite(...FIGURE_RANGE.hips).exactOptional(),
   waist: finite(-14, 24).exactOptional(),
   hips: finite(-12, 18).exactOptional(),
   breast: finite(0, FIGURE_RANGE.breast[1]).exactOptional(),
@@ -524,6 +546,9 @@ export const figureUserOverridesSchema = z.strictObject({
       glutes: finite(-2, 2).exactOptional(),
       hipBreadth: finite(-2, 2).exactOptional(),
       belly: finite(-2, 2).exactOptional(),
+      underbustGirth: finite(...FIGURE_RANGE.underbustGirth)
+        .nullable()
+        .exactOptional(),
       bustGirth: finite(FIGURE_RANGE.bustGirth[0], FIGURE_RANGE.bustGirth[1])
         .nullable()
         .exactOptional(),
@@ -554,12 +579,12 @@ export const figureUserOverridesSchema = z.strictObject({
     .strictObject({
       anatomy: z.enum(["male", "female"]).exactOptional(),
       breastShape: z.enum(BREAST_SHAPES).exactOptional(),
-      breastPtosis: finite(0.08, 1.0).exactOptional(),
+      ...sculptFields,
+      breastLeftShare: finite(0, 1).exactOptional(),
       buttShape: z.enum(BUTT_SHAPES).exactOptional(),
       nippleShape: z.enum(NIPPLE_SHAPES).exactOptional(),
       vulvaShape: z.enum(VULVA_SHAPES).exactOptional(),
-      penisErectLength: finite(11, 24).exactOptional(),
-      penisErectGirth: finite(10, 16.5).exactOptional(),
+      penisLeftLower: intimateSchema.shape.penis.shape.leftLower.exactOptional(),
       penisForeskin: z.enum(["intact", "partial", "circumcised"]).exactOptional(),
     })
     .exactOptional(),
@@ -705,13 +730,21 @@ export function profileToFigureSpec(subject: FigureSubjectProfile, cardHair = ""
   // Recover named cuts from older cards, keeping measurements, colour and user edits.
   const { hair, male } = subject.spec;
   const shape =
-    cardHair !== "" && !hair.style ? hairShape(cardHair, male, hair.curl, hair.parting) : undefined;
+    cardHair !== "" && !hair.style && !subject.overrides?.hairstyle
+      ? hairShape(cardHair, male, hair.curl, hair.parting)
+      : undefined;
   const resolved = shape?.style
     ? isHairAttribute(shape.style)
       ? { style: shape.style }
       : measuredHair(shape, subject.extracted?.hair)
     : {};
   const condition = hair.condition ?? shape?.condition;
+  // Profiles before version 5 recorded the inverted shape without its
+  // depth. In current profiles zero is an explicit, valid slider value.
+  const { intimate } = subject.spec;
+  const { nipples } = intimate;
+  const legacyInversion =
+    subject.version < 5 && nipples.shape === "inverted" && nipples.inversion === 0;
   const shifts: FaceValues = {};
   for (const key of MEASURED_FACE_TRAITS) {
     const value = subject.overrides?.face?.[key];
@@ -719,6 +752,9 @@ export function profileToFigureSpec(subject: FigureSubjectProfile, cardHair = ""
   }
   return {
     ...subject.spec,
+    intimate: legacyInversion
+      ? { ...intimate, nipples: { ...nipples, inversion: nippleShapePreset("inverted").inversion } }
+      : intimate,
     ...(Object.keys(shifts).length ? { faceLocks: shifts } : {}),
     // Older saved profiles can still carry the original girth alongside a volume edit.
     proportions: volumeAdjustedProportions(
@@ -727,7 +763,12 @@ export function profileToFigureSpec(subject: FigureSubjectProfile, cardHair = ""
       subject.overrides,
     ),
     seed: subject.seed,
-    hair: { ...hair, ...resolved, ...(condition ? { condition } : {}) },
+    hair: hairAtLength({
+      ...hair,
+      ...resolved,
+      ...(condition ? { condition } : {}),
+      ...subject.overrides?.hair,
+    }),
     facts: subject.facts,
   };
 }
@@ -1197,15 +1238,31 @@ export function mergeUserOverrides(
   };
   const face = cleanSub(base?.face, patch.face);
   const proportions = cleanSub(base?.proportions, patch.proportions);
+  // A new cut replaces the previous custom styling. Only the adjustments
+  // made to this cut in the same submission go on top of it.
+  const hair = cleanSub(patch.hairstyle === undefined ? base?.hair : undefined, patch.hair);
   const skin = cleanSub(base?.skin, patch.skin);
   const intimate = cleanSub(base?.intimate, patch.intimate);
+  if (
+    intimate &&
+    patch.intimate?.nippleShape !== undefined &&
+    patch.intimate.nippleInversion === undefined
+  ) {
+    delete intimate.nippleInversion;
+  }
   const out: FigureUserOverrides = {
     ...base,
     ...patch,
     ...(proportions === undefined ? {} : { proportions }),
+    ...(hair === undefined ? {} : { hair }),
     ...(skin === undefined ? {} : { skin }),
     ...(intimate === undefined ? {} : { intimate }),
   };
+  if (!hair) delete out.hair;
+  if (proportions?.underbustGirth === null) {
+    delete proportions.underbustGirth;
+    if (!Object.keys(proportions).length) delete out.proportions;
+  }
   if (face) {
     for (const key of FACE_TRAITS) if (face[key] === null) delete face[key];
     out.face = face;
@@ -1375,24 +1432,10 @@ function applyUserOverrides(
   const activity = overrides.activity ?? spec.activity;
   const waist = overrides.waist ?? spec.waist;
   const hips = overrides.hips ?? spec.hips;
-  // Clearing only the girth axis the user explicitly overrides so an untouched stated girth stays exact.
-  let nextGirths = spec.girths;
-  if (nextGirths !== null && (overrides.waist !== undefined || overrides.hips !== undefined)) {
-    const keptWaist = overrides.waist !== undefined ? undefined : nextGirths.waist;
-    const keptHips = overrides.hips !== undefined ? undefined : nextGirths.hips;
-    nextGirths =
-      keptWaist === undefined && keptHips === undefined
-        ? null
-        : {
-            ...(keptWaist === undefined ? {} : { waist: keptWaist }),
-            ...(keptHips === undefined ? {} : { hips: keptHips }),
-            exact: nextGirths.exact,
-          };
-  }
-  // Match FigureEditor & Figure top-wear eligibility (< 0.75) so unspecified-gender bust edits take effect.
   const breast = male >= 0.75 ? 0 : (overrides.breast ?? spec.breast);
+  const { underbustGirth, ...regional } = overrides.proportions ?? {};
   const proportions = volumeAdjustedProportions(
-    { ...spec.proportions, ...overrides.proportions },
+    { ...spec.proportions, ...regional, ...(underbustGirth == null ? {} : { underbustGirth }) },
     male,
     overrides,
   );
@@ -1415,19 +1458,18 @@ function applyUserOverrides(
           shape: nextBreastShape,
         }
       : spec.intimate.breasts;
-  // An editor shape selection applies to the pair. Editing only the
-  // amount of drop leaves each side's other features intact.
-  const breasts = { ...breastBase };
+  const edits = overrides.intimate;
+  const breastEdits = sculptValues("breasts", edits);
+  const breasts = { ...breastBase, ...breastEdits };
   if (nextBreastShape !== undefined) {
     delete breasts.left;
     delete breasts.right;
+  } else {
+    if (breasts.left) breasts.left = { ...breasts.left, ...breastEdits };
+    if (breasts.right) breasts.right = { ...breasts.right, ...breastEdits };
   }
-  const ptosis = overrides.intimate?.breastPtosis;
-  if (ptosis !== undefined) {
-    breasts.ptosis = ptosis;
-    if (breasts.left) breasts.left = { ...breasts.left, ptosis };
-    if (breasts.right) breasts.right = { ...breasts.right, ptosis };
-  }
+  const share = edits?.breastLeftShare;
+  if (share !== undefined) Object.assign(breasts, breastSplit(share, 1 - share));
   const nextVulvaShape = overrides.intimate?.vulvaShape;
   const vulvaBase =
     nextVulvaShape !== undefined && nextVulvaShape !== spec.intimate.vulva.shape
@@ -1468,43 +1510,40 @@ function applyUserOverrides(
       shape: nextNippleShape,
     };
   })();
-  const nipples = { ...nippleBase };
+  const { asymmetry, ...nippleEdits } = sculptValues("nipples", edits);
+  // A different preset replaces the old shape's fullness. Explicit slider
+  // values still win, and a change of shape never alters measured sizes.
+  const nipples = {
+    ...nippleBase,
+    ...(nextNippleShape !== undefined &&
+    nextNippleShape !== extractedNipples?.shape &&
+    extractedNipples?.puffiness !== undefined
+      ? { puffiness: nippleShapePreset(nextNippleShape).puffiness }
+      : {}),
+    ...nippleEdits,
+    asymmetry: asymmetry ?? nippleBase.asymmetry,
+  };
   if (nextNippleShape !== undefined) {
     delete nipples.left;
     delete nipples.right;
+  } else {
+    if (nipples.left) nipples.left = { ...nipples.left, ...nippleEdits };
+    if (nipples.right) nipples.right = { ...nipples.right, ...nippleEdits };
   }
+  const penis = { ...spec.intimate.penis, ...sculptValues("penis", edits) };
+  penis.flaccidLength = Math.min(penis.flaccidLength, penis.erectLength);
+  penis.flaccidGirth = Math.min(penis.flaccidGirth, penis.erectGirth);
   const intimate: FigureIntimate = {
-    ...spec.intimate,
-    ...(overrides.intimate?.anatomy === undefined ? {} : { anatomy: overrides.intimate.anatomy }),
+    anatomy: edits?.anatomy ?? spec.intimate.anatomy,
     breasts,
     nipples,
+    butt: { ...spec.intimate.butt, ...sculptValues("butt", edits) },
     penis: {
-      ...spec.intimate.penis,
-      ...(overrides.intimate?.penisErectLength === undefined
-        ? {}
-        : {
-            erectLength: overrides.intimate.penisErectLength,
-            flaccidLength: clamp(
-              Math.min(spec.intimate.penis.flaccidLength, overrides.intimate.penisErectLength),
-              6,
-              13.5,
-            ),
-          }),
-      ...(overrides.intimate?.penisErectGirth === undefined
-        ? {}
-        : {
-            erectGirth: overrides.intimate.penisErectGirth,
-            flaccidGirth: clamp(
-              Math.min(spec.intimate.penis.flaccidGirth, overrides.intimate.penisErectGirth),
-              7,
-              12,
-            ),
-          }),
-      ...(overrides.intimate?.penisForeskin === undefined
-        ? {}
-        : { foreskin: overrides.intimate.penisForeskin }),
+      ...penis,
+      foreskin: edits?.penisForeskin ?? penis.foreskin,
+      leftLower: edits?.penisLeftLower ?? penis.leftLower,
     },
-    vulva: vulvaBase,
+    vulva: { ...vulvaBase, ...sculptValues("vulva", edits) },
   };
   const face = { ...spec.face };
   for (const key of FACE_TRAITS) {
@@ -1521,19 +1560,24 @@ function applyUserOverrides(
   } else if (weightWasClamped) {
     upsertFact(nextFacts, "weight", `${weight} kg`, "estimate");
   }
-  if (overrides.breast !== undefined && male < 0.75) {
-    upsertFact(nextFacts, "bust", breast <= 0 ? "Flat" : `${breast} mL per side`, "user");
+  if ((overrides.breast !== undefined || share !== undefined) && male < 0.75) {
+    upsertFact(
+      nextFacts,
+      "bust",
+      breast <= 0 ? "Flat" : breastVolumeLabel(breast, breasts, 3),
+      "user",
+    );
   }
   if (overrides.skin !== undefined) {
     upsertFact(nextFacts, "skin", describeSkin(skin), "user");
   }
-  const hair = { ...spec.hair };
-  if (overrides.hairstyle != null) {
-    hair.style = overrides.hairstyle;
-    Object.assign(hair, cutFor(hair.style));
-  }
-  if (overrides.hairCondition != null) hair.condition = overrides.hairCondition;
-  if (overrides.hairstyle != null || overrides.hairCondition != null) {
+  const hair = hairAtLength({
+    ...spec.hair,
+    ...(overrides.hairstyle ? { style: overrides.hairstyle, ...cutFor(overrides.hairstyle) } : {}),
+    ...(overrides.hairCondition ? { condition: overrides.hairCondition } : {}),
+    ...overrides.hair,
+  });
+  if (overrides.hairstyle != null || overrides.hairCondition != null || overrides.hair) {
     const cut =
       hair.length === 0
         ? "Shaved"
@@ -1558,7 +1602,6 @@ function applyUserOverrides(
       activity,
       waist,
       hips,
-      girths: nextGirths,
       face,
       breast,
       proportions,
@@ -1575,18 +1618,19 @@ function applyUserOverrides(
 function measuredHair(base: HairShape, values: FigureExtractSubject["hair"]): HairShape {
   // A row of individual plaits must not be gathered into a single braid.
   const hairTie = isMultiBraid(base.style) ? "loose" : (values?.tie ?? base.tie);
-  const hairLen = wornLength(values?.lengthM ?? base.length, hairTie);
+  const locks = isMultiBraid(base.style) || (values?.locks ?? base.locks);
+  const hairLen = wornLength(values?.lengthM ?? base.length, hairTie, base.style, locks);
   return {
     ...base,
     length: hairLen,
-    sides: values?.sidesM ?? Math.min(base.sides, hairLen),
+    sides: Math.min(values?.sidesM ?? base.sides, hairLen),
     curl: values?.curl ?? base.curl,
     volume: values?.volume ?? base.volume,
     mess: values?.mess ?? base.mess,
     tie: hairLen <= 0 ? ("loose" as const) : hairTie,
     parting: values?.parting ?? base.parting,
     fringe: values?.fringe ?? base.fringe,
-    locks: isMultiBraid(base.style) || (values?.locks ?? base.locks),
+    locks,
   };
 }
 

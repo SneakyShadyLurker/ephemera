@@ -157,7 +157,7 @@ export function applyPortraitFace(
     };
   if (hair) spec.hair = { ...spec.hair, root: hair.root, tip: hair.tip };
   const faceId = portraitFaceKey(saved.coefficients);
-  const skinKey = skin ? `${skin.tone},${skin.undertone}` : "";
+  const skinKey = skin ? `${spec.skin.tone},${spec.skin.undertone}` : "";
   const hairKey = hair ? `${hair.root.join(",")},${hair.tip.join(",")}` : "";
   return {
     ...person,
@@ -172,6 +172,6 @@ export function applyPortraitFace(
       skin: !!skin,
       hair: !!hair,
     },
-    specKey: `${person.specKey}:${faceId}:${skinKey}:${hairKey}:${JSON.stringify([faceLocks, details, locked?.freckles])}`,
+    specKey: `${person.specKey}:${faceId}:${skinKey}:${hairKey}:${JSON.stringify([faceLocks, details, locked?.freckles, spec.beard])}`,
   };
 }

@@ -71,7 +71,7 @@ export function nipplePhysicsParams(
   const nip = sideOf(spec.intimate.nipples, side);
   const profile = PAPILLA[nip.shape];
   const dims = nippleSideDimensions(spec, bust, areolaRadius, state, side);
-  const { erect, cold, arousal, isInvertedRest, puffRelax } = dims.metrics;
+  const { erect, cold, arousal, retraction, puffRelax } = dims.metrics;
   const height = dims.height;
   const radius = Math.max(0.0022, dims.radius);
 
@@ -96,10 +96,12 @@ export function nipplePhysicsParams(
   const radialRate = 26 * (0.02 / span) * Math.sqrt(eRel / (1 + puffRelax));
   const omegaCushion = Math.min(110, Math.hypot(CUSHION.minRate, radialRate));
   const zeta = clamp(0.56 + 0.18 * nip.firmness + 0.16 * erect - 0.08 * puffRelax, 0.5, 0.9);
-  const inertiaGain = isInvertedRest ? 0 : clamp(height / 0.0085, 0.1, 1.65) * 0.55;
-  const cushionGain = isInvertedRest
-    ? 0
-    : mix(0.05 * (1 - erect), 1, puffRelax) * (1 - 0.48 * nip.firmness) * (1 - spec.male * 0.65);
+  const inertiaGain = (1 - retraction) * clamp(height / 0.0085, 0.1, 1.65) * 0.55;
+  const cushionGain =
+    (1 - retraction) *
+    mix(0.05 * (1 - erect), 1, puffRelax) *
+    (1 - 0.48 * nip.firmness) *
+    (1 - spec.male * 0.65);
   return {
     height,
     radius,

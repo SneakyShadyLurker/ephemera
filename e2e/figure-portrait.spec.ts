@@ -56,6 +56,9 @@ test("the first figure waits for its measurements, moves, and stays in sight whi
   const chest = factsOf(page, SHEET_WOMAN).getByText(/\d+ cm around/);
   const measured = await chest.innerText();
   await editorOf(page).locator("summary").click();
+  await editorOf(page)
+    .getByRole("button", { name: /^Breasts/ })
+    .click();
   const volume = page.getByLabel(`${SHEET_WOMAN} volume per breast in mL`, { exact: true });
   await volume.fill("4250");
   await volume.press("Tab");
