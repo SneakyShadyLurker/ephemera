@@ -94,8 +94,7 @@ it("fits a large portrait in its frame, covers the medium's box and never enlarg
 });
 
 it("shows a model a small JPEG, even of the noise that compresses worst", async () => {
-  const portrait = await toPortrait(pngWithNoise(1024, 1024, 1024, true));
-  const vision = await toVisionImage(portrait.png);
+  const vision = await toVisionImage(pngWithNoise(1024, 1024, 1024, true));
   expect(await formatOf(vision)).toBe("jpeg");
   expect(vision.byteLength).toBeLessThan(IMAGE_LIMITS.vision.worstCaseBytes);
 });
