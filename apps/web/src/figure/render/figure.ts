@@ -1,4 +1,12 @@
-import { type FigureSpec, type FigureState, faceValues, sideOf } from "@ephemera/core";
+import {
+  type FigureSpec,
+  type FigureState,
+  FRECKLE_ZONES,
+  faceValues,
+  sideOf,
+  skinDetails,
+  TAN_LINES,
+} from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { growBeard } from "../body/beard.ts";
 import { fitBlink, type Lashes } from "../body/brows.ts";
@@ -509,11 +517,19 @@ export class Figure {
     const rightNip = sideOf(nipSpec, -1);
     const earMark = earSite(spec.faceMark, traits.beautyMark);
     const earScar = earSite(spec.faceScar, traits.scar);
+    const sd = skinDetails(spec);
+    const freckleZoneCode = Math.max(0, FRECKLE_ZONES.indexOf(sd.freckleZones));
+    const tanLineCode = Math.max(0, TAN_LINES.indexOf(sd.tanLines));
     const look: Look = {
       atlas: shared.atlas,
       expression: this.drive.expression,
       finish: uniform(
-        new THREE.Vector4(traits.skinGrain, traits.sheen, traits.lines, traits.lipColour),
+        new THREE.Vector4(
+          clamp(traits.skinGrain + sd.grain * 0.45, -2.5, 2.5),
+          clamp(traits.sheen + sd.sheen * 0.6, -2.5, 2.5),
+          traits.lines,
+          traits.lipColour,
+        ),
       ),
       lipContrast: uniform(traits.lipContrast),
       facePaint: facePaint(spec, traits),
@@ -559,6 +575,12 @@ export class Figure {
           vulvSpec.cleftLength,
         ),
       ),
+      skinDetailA: uniform(new THREE.Vector4(sd.moles, sd.sunExposure, sd.sheen, sd.grain)),
+      skinDetailB: uniform(
+        new THREE.Vector4(sd.vascularity, sd.stretchMarks, sd.blemishes, sd.bodyHair),
+      ),
+      skinDetailC: uniform(new THREE.Vector4(sd.cellulite, sd.scars, freckleZoneCode, tanLineCode)),
+      pregnancy: uniform(clamp((spec.pregnancyWeeks ?? 0) / 36, 0, 1)),
       tone: uniform(spec.skin.tone),
       undertone: uniform(spec.skin.undertone),
       freckles: uniform(spec.skin.freckles),
@@ -1467,9 +1489,10 @@ export class Figure {
     const minDist = Number.isFinite(minDistSq) ? Math.sqrt(minDistSq) : 0;
     const mmPerPx = minDist * pixel;
     const canMedium = weave.medium !== null && counting !== null;
-    // Hysteresis around 0.85 mm/px: full-body views (>= ~1.2 mm/px) use conforming L2 (~1.02M tris),
-    // while any zoom-in or Face view uses full L6 (3.39M tris) with 15-band frustum culling.
-    const nextMedium = canMedium && (this.usingMedium ? mmPerPx >= 0.00082 : mmPerPx >= 0.0009);
+    // Hysteresis around 2.65 mm/px: single and pair full-body views render the full
+    // refined sculpted mesh (4.67M tris, L3 trunk/limbs + L4-L6 features), while far-out
+    // multi-person ensemble views drop cleanly to conforming L2 (1.02M tris).
+    const nextMedium = canMedium && (this.usingMedium ? mmPerPx >= 0.0025 : mmPerPx >= 0.0028);
     const tierChanged = nextMedium !== this.usingMedium;
     this.usingMedium = nextMedium;
 

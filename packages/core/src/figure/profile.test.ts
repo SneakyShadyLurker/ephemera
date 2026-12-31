@@ -367,6 +367,13 @@ describe("a saved figure", () => {
       const other = { ...entry, anchor: { ...entry.anchor, weight: "70kg" } };
       expect(figureSource([other], tags, "", stored).matches).toBe(false);
     }
+    // Pinned v6 pre-body-skin prompt digest stays current without triggering legacyExtraction.
+    const v6Digest = "84b4d79ba0b839aa85909d1ccbaf0aa1ee88d1034497cfcff1868aed3b163da2";
+    expect(figureSource([entry], tags, "", v6Digest)).toMatchObject({
+      matches: true,
+      legacyExtraction: false,
+    });
+    expect(figureSource([entry], tags, "changed appearance", v6Digest).matches).toBe(false);
   });
 
   it("gets back the measurements an earlier reading had clipped, under the user's edits", () => {
@@ -452,6 +459,98 @@ describe("a saved figure", () => {
     });
     expect(profileToFigureSpec(edited).faceLocks).toEqual({ noseLength: 0 });
     expect(edited.spec.face.mouthWidth).toBe(0.3);
+  });
+
+  it("clamps extracted body skin details, honors denials, merges overrides, and reads legacy v11 rows", () => {
+    const entry = entryOf(1, "Sera", {
+      face: "no facial scars",
+      skin: "warm tan skin, no stretch marks and cellulite, flawless unblemished body, no bikini or one-piece tan lines",
+    });
+    const clamped = clampFigureExtractAnswer({
+      subjects: [
+        {
+          name: "Sera",
+          skin: {
+            tone: 0.45,
+            tanLines: "bikini",
+            freckleZones: "body",
+            moles: 1.8,
+            stretchMarks: 0.9,
+            cellulite: 0.8,
+            blemishes: 0.7,
+            sheen: 2.5,
+            scars: 0.4,
+          },
+        },
+      ],
+    }) as { subjects: Array<{ skin?: Record<string, unknown> }> };
+    expect(clamped.subjects[0]?.skin).toEqual({
+      tone: 0.45,
+      tanLines: "bikini",
+      freckleZones: "body",
+      moles: 1,
+      stretchMarks: 0.9,
+      cellulite: 0.8,
+      blemishes: 0.7,
+      sheen: 1,
+      scars: 0.4,
+    });
+    const parsed = figureExtractAnswerSchema.parse(clamped);
+    const resolved = resolveFigureSubject({
+      entry,
+      appearance: "Her facial skin has no acne and no scars.",
+      extracted: parsed.subjects[0],
+    });
+    // Explicit "no bikini or one-piece tan lines" and coordinated "and" body denials resist
+    // conflicting model values; "Her facial skin has no acne and no scars" does not suppress
+    // extracted body scars.
+    expect(resolved.spec.skin.tanLines).toBe("none");
+    expect(resolved.spec.skin.stretchMarks).toBe(0);
+    expect(resolved.spec.skin.cellulite).toBe(0);
+    expect(resolved.spec.skin.blemishes).toBe(0);
+    expect(resolved.spec.skin.scars).toBe(0.4);
+    const shortsEntry = entryOf(2, "Mara", {
+      skin: "No bikini tan lines but shorts tan lines on her thighs.",
+    });
+    expect(
+      resolveFigureSubject({
+        entry: shortsEntry,
+        extracted: { name: "Mara", skin: { tanLines: "shorts" } },
+      }).spec.skin.tanLines,
+    ).toBe("shorts");
+    expect(
+      resolveFigureSubject({
+        entry: shortsEntry,
+        extracted: { name: "Mara", skin: { tanLines: "bikini" } },
+      }).spec.skin.tanLines,
+    ).toBe("shorts");
+    // Overrides merge and apply cleanly; legacy v11 rows without new skin fields parse unchanged.
+    const edited = resolveFigureSubject({
+      entry,
+      prior: resolved,
+      extracted: parsed.subjects[0],
+      overrides: mergeUserOverrides(resolved.overrides, {
+        skin: { tanLines: "farmer", bodyHair: 0.75, sheen: -0.5 },
+      }),
+    });
+    expect(edited.spec.skin.tanLines).toBe("farmer");
+    expect(edited.spec.skin.bodyHair).toBe(0.75);
+    expect(edited.spec.skin.sheen).toBe(-0.5);
+    const legacyV11 = structuredClone(resolved) as Record<string, unknown>;
+    legacyV11.version = 11;
+    const legacySkin = (legacyV11.spec as Record<string, unknown>).skin as Record<string, unknown>;
+    for (const k of [
+      "tanLines",
+      "freckleZones",
+      "moles",
+      "stretchMarks",
+      "blemishes",
+      "sheen",
+      "scars",
+    ]) {
+      delete legacySkin[k];
+    }
+    expect(() => figureSubjectProfileSchema.parse(legacyV11)).not.toThrow();
   });
 });
 

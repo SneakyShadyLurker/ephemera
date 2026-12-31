@@ -48,7 +48,16 @@ function colouring(model: BodyModel): Float32Array<ArrayBuffer> {
   const hands = inRegion(model, "left_hand", "right_hand");
   const forearm = inRegion(model, "left_forearm", "right_forearm");
   const inner = inRegion(model, "mouth_sock", "eye_sockets");
+  const chin = inRegion(model, "chin_region");
+  const neckJoint = movedBy(model, /\bneck\b/);
   const above = movedBy(model, /head|neck/);
+  const jointOf = (name: string): Vec => {
+    const i = 3 * model.jointNames.indexOf(name);
+    return [model.joints[i]!, model.joints[i + 1]!, model.joints[i + 2]!];
+  };
+  const lElbow = jointOf("left_elbow");
+  const lKnee = jointOf("left_knee");
+  const lFoot = jointOf("left_foot");
   const bell = (d: number, width: number) => Math.exp(-((d / width) ** 2));
   for (let v = 0; v < skinCount; v++) {
     const x = Math.abs(T[3 * v]!);
@@ -56,14 +65,22 @@ function colouring(model: BodyModel): Float32Array<ArrayBuffer> {
     const z = T[3 * v + 2]!;
     const down = -N[3 * v + 1]!;
     const face = y > 1.44 && above(v);
-    const elbow = bell(Math.hypot(x - 0.356, y - 1.187), 0.032) * (z < -0.02 ? 1 : 0.2);
-    const knee = bell(y - 0.475, 0.03) * smooth(0, 0.05, z) * (x > 0.08 ? 1 : 0);
+    const elbow =
+      bell(Math.hypot(x - Math.abs(lElbow[0]), y - lElbow[1]), 0.032) *
+      (z < lElbow[2] + 0.008 ? 1 : 0.2);
+    const knee = bell(y - (lKnee[1] + 0.009), 0.03) * smooth(0, 0.05, z) * (x > 0.08 ? 1 : 0);
     const cheek = bell(x - 0.046, 0.031) * bell(y - 1.567, 0.023) * smooth(0.075, 0.115, z);
+    const clavicle =
+      bell(y - 1.365, 0.042) * smooth(0.19, 0.02, x) * smooth(0.015, 0.075, z) * 0.26;
+    const ankle = bell(y - (lFoot[1] + 0.005), 0.032) * smooth(0.07, 0.14, x) * 0.32;
     const flush = Math.max(
       nose(v) ? 0.55 * smooth(0.13, 0.17, z) : 0,
       (cheeks(v) ? 0.16 : 0) + 0.47 * cheek,
-      ears(v) ? 0.75 : 0,
+      chin(v) ? 0.16 * smooth(0.09, 0.13, z) : 0,
+      ears(v) ? 0.78 : 0,
       hands(v) ? 0.35 + 0.4 * smooth(0.6, 0.66, x) : 0,
+      clavicle,
+      ankle,
       0.55 * knee,
       0.5 * elbow,
       0.45 * (1 - smooth(0.02, 0.07, y)),
@@ -79,9 +96,27 @@ function colouring(model: BodyModel): Float32Array<ArrayBuffer> {
     // of pose or lighting must never move pigment across the skin.
     const sky = smooth(0.75, -0.65, down);
     const facial = face ? (0.44 + 0.41 * sky + 0.15 * cheek) * smooth(1.44, 1.51, y) : 0;
-    const arm = forearm(v) || hands(v) ? (0.32 + 0.68 * sky) * smooth(0.33, 0.435, x) : 0;
-    const shoulder = smooth(1.3, 1.41, y) * (0.18 + 0.46 * sky);
-    out[4 * v + 3] = inner(v) || lips(v) ? 0 : Math.max(facial, arm, shoulder);
+    const neck =
+      neckJoint(v) && y > 1.37 && y <= 1.5
+        ? (0.22 + 0.42 * sky) * smooth(-0.08, 0.02, -z) * 0.72
+        : 0;
+    const arm =
+      forearm(v) || hands(v)
+        ? (0.32 + 0.68 * sky) * smooth(0.33, 0.435, x)
+        : y > 1.15 && x > 0.17 && x <= 0.44
+          ? (0.18 + 0.56 * sky) * smooth(0.17, 0.25, x)
+          : 0;
+    const shoulder = smooth(1.26, 1.4, y) * (0.22 + 0.52 * sky);
+    const upperBack =
+      y > 1.16 && y < 1.42 && z < -0.02 && x < 0.22
+        ? (0.18 + 0.44 * sky) * smooth(1.16, 1.3, y)
+        : 0;
+    const leg =
+      y > 0.12 && y < 0.78
+        ? (0.12 + 0.36 * sky) * smooth(-0.02, 0.05, z) * smooth(0.06, 0.14, x)
+        : 0;
+    out[4 * v + 3] =
+      inner(v) || lips(v) ? 0 : Math.max(facial, neck, arm, shoulder, upperBack, leg);
   }
   return out;
 }

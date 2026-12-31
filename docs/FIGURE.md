@@ -117,7 +117,9 @@ a local fit to gain an extraction. **Refresh anatomy** re-runs extraction
 while keeping each subject's seed, portrait and edits. **Adjust anatomy**
 includes measurements, regional proportions, facial features, bust volume
 and shape, nipple shape, butt shape, vulva shape where applicable, skin tone,
-undertone, freckles and grooming. **Hip width** adjusts the span from
+undertone, freckles, regional **Skin details** (freckle zones, tan lines,
+sheen, texture, sun exposure, moles, stretch marks, vascularity, imperfections,
+body hair, cellulite and body scars) and grooming. **Hip width** adjusts the span from
 side to side. **Glutes** changes rear projection. Both keep any stated
 hip circumference, so moving either control can change the other dimension.
 **Apply** sends only your changes to
@@ -317,7 +319,12 @@ abdominal adjustment that prevents growth.
   the outline. Brow hair, brow ridge, lid folds and eye opening have
   separate controls. Iris colours come from the eye description.
 - `skin` parses tone, warm/cool undertone (`-1..+1`), freckles (respecting
-  negations), and non-human colours when stated.
+  negations), non-human colours when stated, and regional body skin traits
+  (`freckleZones`, `moles`, `sunExposure`, `tanLines`, `sheen`, `grain`,
+  `vascularity`, `stretchMarks`, `blemishes`, `bodyHair`, `cellulite` and
+  `scars`, keeping face-only scars and moles separate from body marks).
+  Deterministic `skinDetails` (`packages/core/src/figure/spec.ts`) fills
+  unstated fields from age, sex, tone, BMI and seed.
 - `hair` reads [named cuts and conditions](#hair), crown and side length,
   curl, volume, parting, fringe, ties and root and tip colours.
 - `genitals` parses pubic grooming (`natural`, `trimmed`, `none`), shown in
@@ -1213,27 +1220,31 @@ differently, which breaks the bands up into glints.
 ## The picture
 
 `Studio` (`render/studio.ts`) renders with three.js on WebGPU. Compute passes
-subdivide each skin mesh twice globally and up to five levels around the
-eyes, nose, lips, breast and gluteal folds, midline and groin. A sixth
-level doubles sampling along the sternum, gluteal cleft and anal margin
-and around each papilla attachment. The renderer combines levels three
-through six into a single sparse operator from level two and alternates
-between two position buffers across displayed poses.
-At full-body distances where regional triangles are sub-pixel, visibility-buffer
-rendering uses the conforming level-two mesh (about 508k vertices and 1.02M
-triangles). Close-ups use about 1.91M vertices and 3.82M triangles
-partitioned into 15 anatomical frustum bands. Each breast has a level-five
+subdivide each skin mesh twice globally, to level three across the full trunk,
+neck, legs above the ankles, arms above the wrists and facial landmarks, to
+level four across the breasts, sternum, buttocks, groin, navel bowl and fine
+facial contours, and to level five around the eyes, nose, lips, breast and
+gluteal folds, midline and groin. A sixth level doubles sampling along the
+sternum, gluteal cleft and anal margin and around each papilla attachment. The
+renderer combines levels three through six into a single sparse operator from
+level two and alternates between two position buffers across displayed poses.
+Visibility-buffer rendering uses the full 2.34M-vertex, 4.67M-triangle mesh
+partitioned into 15 anatomical frustum bands across full-body solo and pair
+views as well as close-ups, falling back to the conforming level-two mesh
+(about 508k vertices and 1.02M triangles) only at wide multi-person distances
+where regional triangles are sub-pixel. Each breast has a level-five
 patch across the pole, inner curve and lower fold. The two surfaces form the
-cleft without a carved groove. Local refinement also covers the ear and
-jaw. Between levels the renderer checks how far the
+cleft without a carved groove. Local refinement also covers the ear,
+jaw, clavicles and navel. Between levels the renderer checks how far the
 control points moved along the surface normal. It refines sharply curved
 areas and uses both faces of each shared edge at a resolution boundary.
 The shared mesh refines the full range of seeded forehead
 grooves, including the shoulders on either side of each groove.
 The renderer caches fixed facial relief in
 template space and updates expression folds with the pose. The passes add
-muscle, areola, mons, labia majora, gluteal, perianal, cloth, seam, and nail
-relief. In `render/glutes.ts` each fine crease follows the same curved
+muscle, anatomical landmarks (clavicles, suprasternal notch, sternocleidomastoid
+and spinal furrow, patella and Achilles tendon), cellulite dimpling, areola,
+mons, labia majora, gluteal, perianal, cloth, seam, and nail relief. In `render/glutes.ts` each fine crease follows the same curved
 attachment as its pad. The recessed anal opening, rolled margin and radial
 folds follow the centre and slope of the subdivided pelvic floor. The
 width scales with the fitted height and hip girth. The transition
@@ -1279,34 +1290,53 @@ independently of outer coverage. They draw on [adult labial contours](https://ww
 The photographs show the folds extended sideways. Resting projection,
 thickness, drape and response to movement are modelling estimates.
 
-Skin colour combines melanin, blood and warm or cool undertones. Seven
-synthesized maps describe variations on the shared template. Their channels
-are linear data. The person's seed places the detail before shaping or motion.
+Skin colour combines melanin, blood and warm or cool undertones across
+Fitzpatrick tones I through VI. Synthesized linear maps describe regional
+variations on the shared template, unpacked into WebGPU `DataArrayTexture`
+layers so each regional tile wraps seamlessly with independent mipmaps and no
+extra texture binding slots. The person's seed places the detail before shaping
+or motion.
 
-- **Body.** Two orientations of `detail.avif` carry the slopes and recesses
-  of fine furrows and follicles. Its 1536 samples span 76.8 mm at the finer
-  scale. The three projections blend on the resting skin. `tint.avif` adds
-  pigment variation, fine vessels and tapered hair with visible roots.
-  `body.avif` separates freckle clusters, age spots and vascular marks.
-  Exposure and age change their strength without moving them. Larger moles
-  have independent positions. Arms, legs, neck and fingers have local folds.
-- **Face.** The GNM Head chart locates pigment, warmth and surface oil
-  (`face.avif`). The bake measures distance along both chart axes to set
+- **Body.** `detail.avif` (4096 × 4096, unpacked into four 2048 × 2048 layers)
+  separates supple torso and inner-limb micro-relief (layer 0), sebaceous
+  upper-back, shoulder and outer-glute pores (layer 1), follicular thigh, shin
+  and forearm relief (layer 2) and pleated joint/flexor creases (layer 3).
+  Two incommensurate oblique octaves with subtle rest-space domain warp blend
+  across three projections without tiling. `tint.avif` (4096 × 2048, two
+  2048 × 2048 layers) carries fine epidermal melanin, lacy reticular
+  capillaries and tapered body hair in layer 0, plus anatomical stretch marks
+  (striae), perifollicular stippling and dry-versus-sebum micro-roughness
+  breakup in layer 1. `body.avif` (4096 × 2048, two 2048 × 2048 layers)
+  separates organic freckle clusters, solar lentigines and pinpoint angiomas
+  in layer 0 from sparse melanocytic moles, body blemishes and healed linear
+  micro-scars in layer 1. Regional shading adds Voigt's/Futcher's ventral-dorsal
+  limb lightening, joint and crease hyperpigmentation (knees, elbows, axilla,
+  inner thighs, navel, ankles and posterior neck), optional tan-line masks,
+  anatomical dermal veins, ear translucency, flexion creases, and GNM
+  joint-anchored flush and sun exposure (`render/paint.ts`).
+- **Face.** The 2048 × 2048 GNM Head chart locates pigment, warmth and surface
+  oil (`face.avif`). The bake measures distance along both chart axes to set
   slope strength. The pore maps soften over eyelids and give way to lip
-  furrows. `face-age.avif` adds broken folds around the eyes, brow, cheeks
-  and mouth. Age, expression and the individual's crease strength control
-  their depth. Forehead shading follows the same seeded bends as the mesh.
-  A [256 × 256 layer](../apps/web/src/figure/render/complexion.ts) per
-  person adds local pigment, warmth, oil and relief from the recipe and
-  optional measurements. These marks follow the resting surface through
-  movement. No photograph is used as a texture.
+  furrows, with visible forehead micro-texture. `face-age.avif` (2048 × 2048)
+  adds smooth broken folds around the eyes, brow, cheeks and mouth. Age,
+  expression and the individual's crease strength control their depth. Forehead
+  shading follows the same seeded bends as the mesh. A
+  [512 × 512 layer](../apps/web/src/figure/render/complexion.ts) per person
+  adds crisp two-lobe facial freckles, beauty marks, local pigment, warmth,
+  oil and relief from the recipe and optional measurements. These marks follow
+  the resting surface through movement. No photograph is used as a texture.
 - **Light.** The renderer carries height gradients into the posed tangent
-  plane. The fitted muscle relief and local fat depth control the width and
-  strength of highlights, the visibility of veins and the shade between
-  muscles. Fine relief that falls below pixel size broadens the reflections.
-  Screen-space scattering softens diffuse light separately from the surface
-  film and fine hair sheen. Local UV scale, directional arm veins and
-  highlight filtering adapt techniques from humanLab to the GNM mesh.
+  plane. Fitted muscle relief, local fat depth, regional sebum crests and
+  micro-cavity specular occlusion control highlight width, roughness breakup,
+  vein visibility and hollow depth across pores and body landmarks. Fine relief
+  that falls below pixel size broadens the reflections. Screen-space scattering
+  softens diffuse light separately from the surface film and fine hair sheen.
+  Skin shadows bias along the smooth geometric normal rather than micro-bumped
+  pores, apply grazing-only slope relief with 8-tap PCSS filtering, and gate
+  back-facing subsurface transmission on a 4-tap rotated Vogel thickness test
+  so backlit ears and thin ridges glow smoothly without terminator artifacts.
+  Local UV scale, directional arm veins and highlight filtering adapt
+  techniques from humanLab to the GNM mesh.
 
 The separate 4096 × 2048 linear `areola.avif` (2048 × 2048 relief and
 pigment/vascular/pucker panels) and 4096 × 2048 linear `vulva.avif`
@@ -1395,20 +1425,23 @@ most of the work is in not shading what nobody sees:
   After fitting, `traits.x` packs fat depth and signed muscle relief together.
   Both paths decode them before interpolation. Total displacement retains
   full precision in `traits.y`.
-  The body shadow caster samples the moving, displaced skin at base
-  vertices. It halves the edge spacing at seat folds and fine facial
-  features, and quarters it across the anterior chest, front of the hips
-  and navel.
+  The body shadow caster samples the moving, displaced skin at level-one
+  edge midpoints across the whole body and quarters the edge spacing (level
+  two) across the anterior chest, breasts, neck and clavicles, navel, front of
+  the hips and groin, gluteal folds, and level-three-plus facial contours
+  (ears, nose, lips, eyes and jaw).
   Both sides of an edge use the same samples. This keeps the mesh closed
   and lets light reach the bottom of narrow creases. Attached anatomy
   and long hair strands use stride-2 decimation.
-- **Indirect light.** Short rays against the visible depth buffer add contact
-  shadows, ambient occlusion and diffuse colour bounce (`render/transport.ts`).
-  They run at half width and height. The figure and furnishings sample four
-  directions in opposing pairs for occlusion and bounce, the flat floor one.
-  Hair stands in the way of these rays and has [light of its own](#how-hair-takes-the-light).
-  A depth-aware quadratic spline weights nearby samples for each
-  full-resolution pixel.
+- **Indirect light.** Short rays against the visible depth buffer add 6-step
+  millimetre contact shadows, ambient occlusion and diffuse colour bounce
+  (`render/transport.ts`). They run at half width and height with decoupled
+  azimuth and elevation noise across all surfaces. The figure and furnishings
+  sample four stratified directions for occlusion and bounce, the flat floor
+  one. Hair stands in the way of these rays and has
+  [light of its own](#how-hair-takes-the-light).
+  A depth-aware 13-tap diamond bilateral filter smooths indirect bounce across
+  curved limbs while preserving silhouettes for each full-resolution pixel.
   In a fold, the opposite surface may be hidden from the camera.
   `render/folds.ts` estimates its share of blocked sky with
   [oriented surface discs](https://developer.nvidia.com/gpugems/gpugems2/part-ii-shading-lighting-and-shadows/chapter-14-dynamic-ambient-occlusion-and).
@@ -1455,8 +1488,9 @@ and textures stay there. The encrypted library stores only the compact
 [profile](#from-words-to-numbers).
 
 Opening a figure loads three.js, the simulation engine, the 10.10 MB
-`assets/body.gnm` model and 3.98 MB of AVIF surface textures through
-`loader.ts`. `app/preload.ts` never prefetches them.
+`assets/body.gnm` model and 7.97 MB of AVIF surface textures through
+`loader.ts` (decoded with bounded concurrency and freed from CPU memory after
+GPU upload). `app/preload.ts` never prefetches them.
 
 The first textured close-up requests `assets/face-hd.avif` (4.11 MB). Its 4096 × 4096
 GNM Head chart and the 512 × 512 base map (`pores.avif`) come from the same
@@ -1533,9 +1567,11 @@ pair of synthetic characters in Chromium.
   before using any of these estimates.
 - The source scans come mostly from North American and European adults, and
   the face model defines four base groups; other ancestries blend those four.
-- The face can show a scar and a beauty mark. The viewer omits body scars,
-  tattoos, piercings, glasses, horns, tails and custom outfits. In bare mode,
-  sculpted five-toe forefeet replace the scan mesh's smooth toe caps.
+- The face can show a scar and a beauty mark, and body skin supports scattered
+  healed micro-scars, moles, blemishes, stretch marks, vascularity, body hair
+  and tan lines. The viewer omits placed custom body scars, tattoos, piercings,
+  glasses, horns, tails and custom outfits. In bare mode, sculpted five-toe
+  forefeet replace the scan mesh's smooth toe caps.
 - The extraction model can read cards in any language. The local fallback
   recognises numeric measurements but uses English vocabulary for descriptions.
 

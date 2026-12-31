@@ -294,6 +294,22 @@ test("no large shader is left for a frame to compile, on a first visit and the n
   await drawFrames(page, 2);
   expect(await late()).toEqual([]);
 
+  // Changing regional body skin parameters uses uniforms alone and compiles no late shader.
+  await button(page, SHEET_WOMAN).click();
+  await drawFrames(page, 1);
+  await ready(page);
+  await editorOf(page).locator("summary").click();
+  await editorOf(page)
+    .getByRole("button", { name: /Skin details/i })
+    .click();
+  await editorOf(page).getByRole("combobox", { name: "Tan lines" }).click();
+  await page.getByRole("option", { name: "Bikini" }).click();
+  await editorOf(page).getByRole("button", { name: "Apply" }).click();
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText(/bikini tan lines/i);
+  await ready(page);
+  await drawFrames(page, 2);
+  expect(await late()).toEqual([]);
+
   // The tab keeps the calculated body, and the next studio still has every shader to make.
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   await expect(plate(page)).toHaveCount(0);

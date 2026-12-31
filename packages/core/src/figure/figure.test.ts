@@ -545,11 +545,90 @@ describe("the looks", () => {
     const marked = drawn({ skin: "scar on the left cheek, mole under the right eye" });
     expect(marked.faceScar?.[0]).toBeGreaterThan(0);
     expect(marked.faceMark?.[0]).toBeLessThan(0);
+    expect(marked.skin.scars).toBeUndefined();
     const body = readFigure(person({ skin: "scar on left thigh, mole on her chest" }), 12, {
       face: { scar: 1, beautyMark: 1 },
     });
     expect(body.face.scar).toBeUndefined();
     expect(body.face.beautyMark).toBeUndefined();
+    expect(body.skin.scars).toBeGreaterThan(0.5);
+    expect(body.skin.moles).toBeGreaterThan(0.5);
+  });
+
+  it("reads modular body skin details and honors explicit negations", () => {
+    const rich = drawn({
+      skin: "sun-kissed olive skin, bikini tan lines, freckles across her shoulders and arms, faint stretch marks on hips, dewy glow, visible veins",
+    });
+    expect(rich.skin).toMatchObject({
+      tanLines: "bikini",
+      freckleZones: "shoulders",
+    });
+    expect(rich.skin.sunExposure).toBeGreaterThan(0.6);
+    expect(rich.skin.stretchMarks).toBeGreaterThan(0.35);
+    expect(rich.skin.sheen).toBeGreaterThan(0.3);
+    expect(rich.skin.vascularity).toBeGreaterThan(0.5);
+
+    const denied = drawn({
+      skin: "flawless unblemished porcelain skin, pink nipples and no scars, moles or spots, no stretch marks and cellulite, no scars or subtle stretch marks, hairless smooth legs, no bikini or one-piece tan lines",
+    });
+    expect(denied.skin).toMatchObject({
+      moles: 0,
+      scars: 0,
+      stretchMarks: 0,
+      cellulite: 0,
+      blemishes: 0,
+      bodyHair: 0,
+      tanLines: "none",
+    });
+
+    // Face-only marks (including coordinated denials on "facial skin") never add or suppress
+    // body marks; overlapping non-skin NP + predicate phrases and contracted/perfect negatives
+    // never fabricate body sheen/grain; contrast clauses (with or without nipple phrases),
+    // affirmed tan patterns with trailing locations, and past-to-present contrasts keep stated
+    // traits; and denied tanning phrases never hijack base skin tone.
+    const faceOnly = drawn({ face: "thin scar" });
+    expect(faceOnly.skin.scars).toBeUndefined();
+    const faceDeniedWithBodyScar = readFigure(
+      person({ face: "no facial scars", skin: "scar on left thigh" }),
+      12,
+      undefined,
+      "Her facial skin has no acne and no scars.",
+    );
+    expect(faceDeniedWithBodyScar.skin.scars).toBeGreaterThan(0.5);
+    const nonSkinProse = readFigure(
+      person({}),
+      12,
+      undefined,
+      "Her skin is fair and her silky black hair is glossy; silky red lips.",
+    );
+    expect(nonSkinProse.skin.sheen).toBeUndefined();
+    expect(nonSkinProse.skin.grain).toBeUndefined();
+    const contractedNeg = readFigure(
+      person({}),
+      12,
+      undefined,
+      "Her skin hasn't been oily and isn’t coarse.",
+    );
+    expect(contractedNeg.skin.sheen).toBeUndefined();
+    expect(contractedNeg.skin.grain).toBeUndefined();
+    const contrastFinish = drawn({ skin: "not oily but dewy skin, pink nipples" });
+    expect(contrastFinish.skin.sheen).toBeGreaterThan(0.3);
+    const nippleWithDenialList = drawn({ skin: "pink nipples and no stretch marks or cellulite" });
+    expect(nippleWithDenialList.skin).toMatchObject({ stretchMarks: 0, cellulite: 0 });
+    const separateSentenceScar = drawn({
+      skin: "She never used to tan but now has a scar on her thigh.",
+    });
+    expect(separateSentenceScar.skin.scars).toBeGreaterThan(0.5);
+    const negatedFinish = drawn({
+      skin: "fair skin, doesn't get tanned, no golden farmer's tan",
+    });
+    expect(negatedFinish.skin.tone).toBeLessThan(0.15);
+    expect(negatedFinish.skin.tanLines).toBe("none");
+    expect(negatedFinish.skin.sunExposure).toBeLessThan(0.15);
+    const affirmedTanWithLocation = drawn({
+      skin: "No bikini tan lines but shorts tan lines on her thighs.",
+    });
+    expect(affirmedTanWithLocation.skin.tanLines).toBe("shorts");
   });
 
   it.each<[string, Partial<FigureSpec["hair"]>]>([

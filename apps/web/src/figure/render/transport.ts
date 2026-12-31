@@ -9,7 +9,6 @@ const {
   abs,
   Break,
   cos,
-  exp,
   float,
   Fn,
   fract,
@@ -107,19 +106,37 @@ export class Transport {
   }
 
   /** Diffuse path beyond the visible layer. Each hit tests visibility along the same parallel rays as the shadow map. */
-  private path(origin: N, direction: N, random: N): N {
+  private path(origin: N, direction: N, surfaceNormal: N, isSkin: N, random: N): N {
     const light = vec3(0).toVar();
     const weight = vec3(1).toVar();
     const point = origin.toVar();
     const ray = direction.toVar();
     const xi = random.toVar();
     const to = vec3(SUN);
-    Loop(2, () => {
+    Loop(2, ({ i }: { i: N }) => {
       const { distance, normal, material } = this.scene.intersect(point, ray, 1.5);
       // A branch that hands a node back would write it a second time.
       If(distance.greaterThanEqual(1.5), () => {
         Break();
       });
+      // On the first bounce from skin, reject only nearby same-orientation self-intersections
+      // against the subject's coarse ellipsoid approximation (preserving floor rays, distant
+      // hits, and close opposing limbs whose outward normals face back toward the origin).
+      If(
+        i
+          .equal(0)
+          .and(isSkin)
+          .and(material.greaterThanEqual(0))
+          .and(
+            distance
+              .lessThan(0.032)
+              .and(normal.dot(surfaceNormal).greaterThan(0.1))
+              .or(distance.lessThan(0.12).and(normal.dot(surfaceNormal).greaterThan(0.45))),
+          ),
+        () => {
+          Break();
+        },
+      );
       point.addAssign(ray.mul(distance).add(normal.mul(0.002)));
       const skin = skinColour(baseMelanin(material.max(0)), float(0.39), float(0));
       const body = material.equal(RAY_MATERIAL.clay).select(vec3(...CLAY), skin);
@@ -165,12 +182,9 @@ export class Transport {
         });
         const z = depthToViewZ(rawD).toVar();
         const noise = interleavedGradientNoise(screenCoordinate.xy);
-        const offset = vec2(noise, noise.mul(43.27)).toVar();
-        // On untextured surfaces the two correlated offsets leave visible
-        // bands in shadow. Decouple the azimuth and elevation samples.
-        If(this.clay.greaterThan(0), () => {
-          offset.y.assign(hash33(vec3(screenCoordinate.xy, 0.5)).y);
-        });
+        // Decouple azimuth and elevation across all surfaces (skin included) so half-resolution
+        // indirect bounce never forms correlated diagonal herringbone bands along shadow terminators.
+        const offset = vec2(noise, hash33(vec3(screenCoordinate.xy, 0.5)).y).toVar();
         const xi = fract(this.sample.add(offset)).toVar();
         const origin = point.add(n.mul(z.mul(0.00055).max(0.0008))).toVar();
         const clipOrigin = this.clip.mul(vec4(origin, 1)).toVar();
@@ -204,8 +218,12 @@ export class Transport {
         const key = vec3(SUN);
         const contact = float(0).toVar();
         If(n.dot(key).greaterThan(0), () => {
-          const hit = march(key, 4, 0.042);
-          contact.assign(hit.z.greaterThan(0).select(n.dot(key).mul(0.18), 0));
+          const hit = march(key, 6, 0.048);
+          contact.assign(
+            hit.z
+              .greaterThan(0)
+              .select(smoothstep(0.048, 0.004, hit.z).mul(n.dot(key)).mul(0.24), 0),
+          );
         });
         // Two opposing pairs, one grazing and one nearer the normal.
         // The flat floor needs just one direction.
@@ -213,7 +231,7 @@ export class Transport {
         const bounce = vec3(0).toVar();
         const blocked = float(0).toVar();
         Loop({ start: 0, end: rays, type: "int", name: "ray" }, ({ ray }: { ray: N }) => {
-          const pair = fract(xi.add(vec2(0.25, 0.5).mul(float(ray)))).toVar();
+          const pair = fract(xi.add(vec2(0.25, 0.61803399).mul(float(ray)))).toVar();
           const direction = hemisphere(n, pair);
           const reach = 0.24;
           const hit = march(direction, 8, reach);
@@ -224,7 +242,13 @@ export class Transport {
             incoming.assign(at(film.colour, hit.xy).rgb.min(1.4).mul(falloff));
           });
           If(this.tracing.greaterThan(0).and(room.equal(false)), () => {
-            const traced = this.path(origin, direction, fract(pair.mul(17.37)));
+            const traced = this.path(
+              origin,
+              direction,
+              n,
+              kind.equal(MOTION.skin),
+              fract(pair.mul(17.37)),
+            ).min(0.85);
             // Prefer the actual detailed visible surface over its volume approximation.
             incoming.assign(mix(traced, incoming, falloff.mul(0.8)));
           });
@@ -241,39 +265,55 @@ export class Transport {
     })();
   }
 
-  /** A quadratic B-spline on the half-resolution lattice. Depth weights
-   * stop a bright neighbour from filling a shadow across a silhouette. */
+  /** A depth-aware 13-tap diamond bilateral filter (radius 2 on the half-resolution lattice).
+   * Preserves sub-pixel lattice offsets across odd rows/columns, smooths Monte Carlo bounce across
+   * grazing curved limbs, and returns zero when no depth-compatible tap exists across a silhouette. */
   denoise(light: N, depth: N): N {
     const grid = screenCoordinate.xy.sub(0.5).mul(0.5).toVar();
     const base = grid.floor().toVar();
     const f = grid.sub(base).toVar();
-    const fm = vec2(0.5).sub(f).toVar();
-    const fp = vec2(0.5).add(f).toVar();
-    const weights = [
-      fm.mul(fm).mul(0.5).toVar(),
-      vec2(0.75).sub(f.mul(f)).toVar(),
-      fp.mul(fp).mul(0.5).toVar(),
-    ];
     const last = screenSize.mul(0.5).ceil().sub(1).toVar();
+    const invTol = float(1).div(depth.mul(0.022).add(0.015)).toVar();
     const sum = vec4(0).toVar();
-    for (const [y, wy] of weights.entries()) {
-      for (const [x, wx] of weights.entries()) {
-        const p = base.add(vec2(x - 1, y - 1)).clamp(vec2(0), last);
-        const tap = light.load(ivec2(p)).toVar();
-        const gap = abs(tap.w.sub(depth)).div(depth.mul(0.005).add(0.004));
-        const w = exp(gap.negate()).mul(wx.x).mul(wy.y);
-        sum.addAssign(vec4(tap.rgb, 1).mul(w));
-      }
+    const taps = [
+      [0, 0],
+      [-1, 0],
+      [1, 0],
+      [0, -1],
+      [0, 1],
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+      [-2, 0],
+      [2, 0],
+      [0, -2],
+      [0, 2],
+    ] as const;
+    for (const [dx, dy] of taps) {
+      const p = base.add(vec2(dx, dy)).clamp(vec2(0), last);
+      const tap = light.load(ivec2(p)).toVar();
+      const gap = abs(tap.w.sub(depth)).mul(invTol).toVar();
+      const ox = float(dx).sub(f.x);
+      const oy = float(dy).sub(f.y);
+      const spatial = float(1).div(ox.mul(ox).add(oy.mul(oy)).mul(0.55).add(1));
+      const g2 = gap.mul(gap).add(1);
+      // Hard depth cutoff (gap < 3.5) with quartic falloff prevents unmatched background taps
+      // from transferring lighting onto narrow foreground silhouettes.
+      const w = gap.lessThan(3.5).select(spatial.div(g2.mul(g2)), float(0));
+      sum.addAssign(vec4(tap.rgb, 1).mul(w));
     }
-    return sum.rgb.div(sum.w.max(0.001));
+    return sum.w.greaterThan(0.005).select(sum.rgb.div(sum.w.max(0.005)), vec3(0));
   }
 
   /** Reproject the same moving surface, reject disocclusions and bound old radiance by the current neighbourhood. */
   resolve(film: Film, pixel: N, current: N, depth: N, rawDepth?: N): N {
     const motion = at(film.motion, uv()).toVar();
     const colour = current.toVar();
+    const lightDelta = vec3(0).toVar();
     If(diffuse(motion.w), () => {
-      colour.addAssign(this.denoise(film.light, depth));
+      lightDelta.assign(this.denoise(film.light, depth));
+      colour.addAssign(lightDelta);
     });
     const hair = motion.w.equal(MOTION.hair);
     const sign = motion.w.equal(MOTION.historyOnly).or(hair).select(-1, 1);
@@ -321,6 +361,7 @@ export class Transport {
           const allowance = colour
             .max(0)
             .mul(0.07)
+            .add(abs(lightDelta).mul(0.45))
             .add(motion.w.equal(MOTION.room).select(0.0007, 0.012));
           const lo = colour.sub(allowance).toVar();
           const hi = colour.add(allowance).toVar();
@@ -330,7 +371,9 @@ export class Transport {
             [1, 0],
             [0, 1],
           ] as const) {
-            const other = at(film.colour, uv().add(vec2(x, y).mul(pixel))).rgb.toVar();
+            const other = at(film.colour, uv().add(vec2(x, y).mul(pixel)))
+              .rgb.add(lightDelta)
+              .toVar();
             lo.assign(lo.min(other));
             hi.assign(hi.max(other));
           }

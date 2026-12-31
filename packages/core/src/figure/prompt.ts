@@ -116,9 +116,16 @@ const BEFORE_HIP_BREADTH = BEFORE_NIPPLE_DETAIL.replace(
 
 export const figureExtractInstructionsV5 = (): string => BEFORE_HIP_BREADTH;
 
-const CURRENT_INSTRUCTIONS = BEFORE_HIP_BREADTH.replace(
+const BEFORE_SKIN_DETAILS = BEFORE_HIP_BREADTH.replace(
   /^ {2}- "proportions": .*$/m,
   '  - "proportions": optional object of regional SD offsets (-2 to +2, 0 is typical): "shoulders" (-2 narrow to +2 broad), "legRatio" (-2 short legs to +2 long-legged), "thighs" (-2 slender to +2 thick/muscular), "arms" (-2 slender to +2 muscular/thick), "hipBreadth" (-2 narrow to +2 broad from the front), "glutes" (-2 flat to +2 projecting/round), "belly" (-2 flat/taut to +2 protruding/potbelly). Give hip breadth and glute projection separately when described. A circumference alone leaves both open.',
+);
+
+export const figureExtractInstructionsV6 = (): string => BEFORE_SKIN_DETAILS;
+
+const CURRENT_INSTRUCTIONS = BEFORE_SKIN_DETAILS.replace(
+  /^ {2}- "skin": .*$/m,
+  '  - "skin": optional { "tone": 0 (very fair porcelain) to 1 (deep ebony), "undertone": -1 (cool/rosy) to +1 (warm/olive/golden), "freckles": 0 to 1, "freckleZones": "auto"|"face"|"shoulders"|"body", "moles": 0 to 1 (body moles/nevi), "sunExposure": 0 to 1 (sheltered..sun-kissed/weathered), "tanLines": "none"|"bikini"|"onePiece"|"shorts"|"farmer", "sheen": -1 (dry/matte) to +1 (dewy/oily/glossy), "grain": -1 (silky smooth) to +1 (textured/coarse/weathered), "vascularity": 0 to 1 (visible veins), "stretchMarks": 0 to 1 (striae on hips/thighs/glutes/belly/breasts), "blemishes": 0 to 1 (body blemishes/follicular stipple), "bodyHair": 0 to 1 (0 smooth/hairless..1 hairy arms/legs/torso), "cellulite": 0 to 1 (thigh/glute dimpling), "scars": 0 to 1 (body scars), "tintHex": "#rrggbb" (non-human skin colour only) }. Omit unstated fields; honor negations (e.g. "no moles/scars/stretch marks/cellulite/body hair" -> 0, "flawless/unblemished" -> blemishes: 0).',
 );
 
 /** Static system instructions for structured figure anatomy extraction. */
