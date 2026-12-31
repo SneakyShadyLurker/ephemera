@@ -266,8 +266,19 @@ export function regionalMaterial(
       smooth(1.03, 1.12, y) *
       smooth(0.025, 0.1, z) *
       smooth(0.185, 0.135, ax);
+    // Continue the fold's support down the side of the ribs. It carries
+    // the weight of the flank without binding the arm or the free mound.
+    const rib =
+      smooth(0.09, 0.14, ax) *
+      smooth(0.225, 0.18, ax) *
+      smooth(1.025, 1.14, y) *
+      smooth(1.35, 1.28, y) *
+      smooth(-0.095, -0.05, z) *
+      smooth(0.065, 0.025, z) *
+      smooth(0.005, 0.001, h);
     fascialTether[i] =
       axillaryTether[i]! +
+      0.2 * AXILLARY_TETHER * rib +
       (scale.fold * fold) / (1 + (h / ((1.85 - 0.65 * scale.compliance) * scale.root)) ** 2) ** 2;
     septa.rate[i] = 360 * glute * (1 - lock);
     if (naturalSupport > 0) {

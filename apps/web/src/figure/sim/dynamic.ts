@@ -17,7 +17,7 @@ import {
   type Vec,
 } from "../body/pose.ts";
 import {
-  armCapsuleScale,
+  armNormal,
   armSites,
   contactPatches,
   contactSlope,
@@ -95,9 +95,9 @@ export const RECOVERY = {
   // Use 15 mm as the reference length for weak gradients on broad faces.
   // Limit each correction so a numerical repair cannot propel mobile
   // tissue through an adjacent layer in the next substep.
-  // A roll can load the same fold against both the floor and its inner
-  // wall. Only reversed cells need the extra projections to clear both.
-  live: { tau: 0.18, reserve: 0.02, passes: 3, repairPasses: 4, maxStep: 0.0035, length: 0.015 },
+  // A roll or an arm press can load a fold against both its inner
+  // wall and an outer contact. Only reversed cells need extra passes.
+  live: { tau: 0.18, reserve: 0.02, passes: 3, repairPasses: 6, maxStep: 0.0035, length: 0.015 },
   pose: {
     tau: 0.18,
     jHi: 1.6,
@@ -230,6 +230,8 @@ export interface DynamicRigData {
   readonly breastSites: Float32Array<ArrayBuffer>;
   /** Sparse skin-to-skin contacts in both directions. */
   readonly patches: Float32Array<ArrayBuffer>;
+  /** Fitted deep arm contact radius per trunk column, relative to the arm radius. */
+  readonly armScale: Float32Array<ArrayBuffer>;
   /** Rib and hip limits, then shoulder and breast contacts, one vec4 per vertex per block. */
   readonly skinBindings: Float32Array<ArrayBuffer>;
   /** Trunk height field in standing spine_3 space, null for a flat chest. */
@@ -934,6 +936,7 @@ export function buildDynamicRigData(params: {
   standingRestSkin: Float32Array;
   standingWallSkin: Float32Array;
   standingSettledSkin: Float32Array;
+  axes: Float32Array;
   skinBindings: Float32Array<ArrayBuffer>;
   tissue: Tissue;
   damping: Float32Array<ArrayBuffer>;
@@ -1340,6 +1343,20 @@ export function buildDynamicRigData(params: {
     }
   }
 
+  // Keep the deep proxy inside the fitted arm. Reserve the outer
+  // tenth of its local radius for two-way compression and friction
+  // before the bone can displace the flank on its own.
+  const armScale = new Float32Array(baseNodes).fill(1);
+  const normal = new Float64Array(3);
+  for (let i = 0; i < baseNodes; i++) {
+    if (!overhang[i] && colored.contactTag[i]! & TAG_TRUNK_LATERAL) {
+      const side = model.template[3 * cage.nodes[i]!]! > 0 ? 1 : 2;
+      const point = 3 * (LAYERS * baseNodes + i);
+      const distance = armNormal(settledCageX, point, params.axes, side, normal);
+      armScale[i] = 0.9 * Math.min(1, distance / radii.arm);
+    }
+  }
+
   return {
     female: params.female,
     joints: Float32Array.from(joints),
@@ -1370,7 +1387,8 @@ export function buildDynamicRigData(params: {
     overhang: Uint8Array.from(overhang),
     medial: Float32Array.from(tissue.medial),
     breastSites: tissue.breastSites,
-    patches: contactPatches(model, tissue, nodeInvMass, params.female),
+    patches: contactPatches(model, tissue, nodeInvMass, params.female, params.axes),
+    armScale,
     skinBindings: params.skinBindings,
     trunkField,
     radii,
@@ -2928,7 +2946,7 @@ export class DynamicTissueCpu {
 
         // 5e. Lateral trunk / outer breast against upper-arm capsules.
         if ((tag & TAG_TRUNK_LATERAL) !== 0 || overhang[i]) {
-          const armRadius = radii.arm * armCapsuleScale(rig.axillaryTether[i]!);
+          const armRadius = radii.arm * rig.armScale[i]!;
           for (const [arm, elb] of [
             [this.jLArm, this.jLElb],
             [this.jRArm, this.jRElb],

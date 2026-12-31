@@ -275,15 +275,17 @@ export class Engine {
     );
     const joints = poser.joints(body.z);
     const standingQuats = poser.standingQuats(body.P, joints);
-    const pose = poser.standing(body.P, joints);
-    const skin = pose(body.P);
+    const pose = poser.evaluate(joints, standingQuats, null);
+    const skin = poser.skinPoints(body.P, pose.dualQuats);
     yield;
-    const core = pose(lean.P);
+    const core = poser.skinPoints(lean.P, pose.dualQuats);
+    const radius = fitter.measure(body.P, "arm") / (2 * Math.PI);
     yield;
     const floor = fitter.floor(skin);
-    // The head keeps its orientation, so the face can be laid on after posing.
+    // The open scan already accounts for the mass of the upper arm.
+    const beforeSculpt = volume(skin, model.skinQuads);
+    this.upperArms(skin, core, pose.worldJoints, radius, c.muscle);
     for (const P of [skin, core]) for (let i = 1; i < P.length; i += 3) P[i]! -= floor;
-    const beforeHead = volume(skin, model.skinQuads);
     // A portrait takes its adjustments after registration, exactly once.
     const face = this.faces.shape(person, portrait !== undefined);
     for (const v of model.facial.vertices) {
@@ -310,9 +312,9 @@ export class Engine {
         }
       }
     }
-    // Neither procedural face edits nor photo fitting may change the body
+    // Neither arm restoration nor face fitting may change the body
     // through the feedback from measured volume to target girths.
-    let localizedVolume = volume(skin, model.skinQuads) - beforeHead;
+    let localizedVolume = volume(skin, model.skinQuads) - beforeSculpt;
     // The joint basis still includes the body noise removed at the neck
     // and knows nothing of the procedural face or portrait. Translate the
     // template pivot by the final globe displacement in joint space.
@@ -337,14 +339,14 @@ export class Engine {
       const growth = Math.max(0, (chestTarget ?? c.chest) - c.chest) / 100;
       yield* anatomy.flattenChest(skin, growth);
       yield* anatomy.flattenChest(core, growth);
-      removedChest = beforeHead + localizedVolume - volume(skin, model.skinQuads);
+      removedChest = beforeSculpt + localizedVolume - volume(skin, model.skinQuads);
     }
     if (person.pregnancyWeeks && person.pregnancyWeeks > 8) {
       const before = volume(skin, model.skinQuads);
       this.shapeAbdomen(skin, core, person.pregnancyWeeks, person);
       localizedVolume += volume(skin, model.skinQuads) - before;
     }
-    const armR = clamp((fitter.measure(body.P, "arm") / (2 * Math.PI)) * 0.92, 0.036, 0.072);
+    const armR = clamp(radius * 0.92, 0.036, 0.072);
     const thighR = clamp((fitter.measure(body.P, "thigh") / (2 * Math.PI)) * 0.95, 0.068, 0.125);
     const waistR = c.waist / (100 * 2 * Math.PI);
     const radii: DynamicRigData["radii"] = {
@@ -364,6 +366,47 @@ export class Engine {
       removedChest,
       radii,
     };
+  }
+
+  /** Lowering the arm rolls the shoulder into the inner fold. Restore
+   * the lateral deltoid and triceps contour on the fitted humerus before
+   * building the tissue wall. Move the lean core with the skin so the
+   * person's fat layer remains available to compress and slide. */
+  private upperArms(
+    skin: Float32Array,
+    core: Float32Array,
+    joints: Float32Array,
+    radius: number,
+    tone: number,
+  ) {
+    const { template: T, skinCount, jointNames } = this.model;
+    for (const side of ["left", "right"] as const) {
+      const sign = side === "left" ? 1 : -1;
+      const a = 3 * jointNames.indexOf(`${side}_arm`);
+      const b = 3 * jointNames.indexOf(`${side}_elbow`);
+      const dx = joints[b]! - joints[a]!,
+        dy = joints[b + 1]! - joints[a + 1]!;
+      const length = Math.hypot(dx, dy);
+      const nx = (-sign * dy) / length,
+        ny = (sign * dx) / length;
+      // Less roll on a broad frame whose arm already hangs farther out.
+      const roll = smooth(0.51, 0, ny);
+      for (let k = 0; k < 3 * skinCount; k += 3) {
+        const x = sign * T[k]!;
+        if (x < 0.18 || x > 0.42) continue;
+        const u = skin[k]! - joints[a]!,
+          v = skin[k + 1]! - joints[a + 1]!;
+        const t = (u * dx + v * dy) / (length * length);
+        const belly = smooth(-0.15, 0.12, t) * smooth(0.98, 0.2, t) * smooth(0.18, 0.24, x);
+        if (!belly) continue;
+        const outside = smooth(-radius, 0.65 * radius, u * nx + v * ny);
+        const shift = belly * radius * (0.22 - 0.055 * tone) * outside * roll;
+        skin[k]! += nx * shift;
+        skin[k + 1]! += ny * shift;
+        core[k]! += nx * shift;
+        core[k + 1]! += ny * shift;
+      }
+    }
   }
 
   /** Local growth lifts the abdominal wall and its skin together before
@@ -581,11 +624,11 @@ export class Engine {
     const stated = person.proportions?.bustGirth ?? null;
     // Keep incompatible measurements within 2.5 GNM standard deviations of the weight prior.
     const bound = (cm: number) => {
+      if (!fitChestWall(person)) return cm;
       const radius = 2.5 * 100 * this.fitter.proportionSd.chest;
       return clamp(cm, c.chest - radius, c.chest + radius);
     };
-    const target =
-      corrected?.chest ?? (stated !== null && fitChestWall(person) ? bound(stated) : stated);
+    const target = corrected?.chest ?? (stated === null ? null : bound(stated));
     const intended = bodyVolume(person.weight, c.fatPercent);
     const allowance = 0.06 * intended;
     // When just one side exceeds the whole adjustment available to the
@@ -794,9 +837,11 @@ export class Engine {
     const shoulder = (2 + armAreaRatio * development) * MIN_LAYER_GAP;
     // Opening the front can leave a newly unfolded cell paper-thin on
     // the opposite side of the crease. Carry the minimum around the fold
-    // as it takes load, keeping the flat chest's original fit.
-    const backGap = mix(0.0002, 0.0003, development);
-    const foldStart = mix(-0.015, -0.05, development);
+    // as it takes load. A wider arm needs more of that space at the
+    // front, but retain at least half a layer behind it.
+    const rear = MIN_LAYER_GAP / Math.min(armAreaRatio, 2);
+    const backGap = mix(0.0002, rear, development);
+    const foldStart = mix(-0.015, -0.095, development);
     for (let e = 0; e < tissue.count; e++) {
       const d0 = preDet[e]!;
       if (wasValid[e]) minDet[e] = Math.max(Math.min(d0, 8e-11), Math.min(d0 * 0.14, 1.2e-7));
@@ -1090,14 +1135,12 @@ export class Engine {
       null,
       standing.floorY,
     );
-    const axes = female ? new Float32Array(12) : null;
-    if (axes) {
-      for (const [i, name] of ["left_arm", "left_elbow", "right_arm", "right_elbow"].entries()) {
-        const k = 3 * model.jointNames.indexOf(name);
-        axes.set(standEval.worldJoints.subarray(k, k + 3), 3 * i);
-      }
+    const axes = new Float32Array(12);
+    for (const [i, name] of ["left_arm", "left_elbow", "right_arm", "right_elbow"].entries()) {
+      const k = 3 * model.jointNames.indexOf(name);
+      axes.set(standEval.worldJoints.subarray(k, k + 3), 3 * i);
     }
-    const arms = axes ? standingArms(model, tissue, axes) : undefined;
+    const arms = standingArms(model, tissue, axes);
     // Thin cells beside a thick chest wall can need more Newton steps.
     // The usual case still exits as soon as the force residual converges.
     const residual = yield* tissue.settle(1.5e-3, 80, arms);
@@ -1117,9 +1160,7 @@ export class Engine {
       contactSlope(tissue.breastSites, tissue.x, trunkField?.sternumZ ?? 0),
       trunkField?.sternumZ,
     );
-    if (axes) {
-      resolveArmSkin(P, axes, standing.radii.arm, coloredCageOf(model).softMap);
-    }
+    resolveArmSkin(P, axes, standing.radii.arm, coloredCageOf(model).softMap);
     yield;
     // A flat torso widens continuously towards the shoulders. Read the
     // fitted chest landmark there. Only a separate mound can move the peak.
@@ -1132,7 +1173,8 @@ export class Engine {
     // on the packed model. Fit the wall anew rather than scaling settled skin.
     const bust = smooth(60, 260, person.breast);
     if (corrected === undefined) {
-      const statedChest = target !== null && stated !== null && fitChestWall(person);
+      // Flank contact can change the settled tape even on a flat chest.
+      const statedChest = target !== null && stated !== null;
       const shortfall = intended - (volume(P, model.skinQuads) - standing.localizedVolume);
       // When replacing the scanned chest with a smaller volume, let that
       // local difference use the fit's tolerance. Otherwise a small edit
@@ -1196,9 +1238,11 @@ export class Engine {
       // last secant step. Do not chase an impossible tape past the scan bounds.
       const start = bound(stated);
       const slope = (chest - corrected.firstChest) / (target - start);
-      if (slope > 0.15 && slope < 1) {
-        const step = clamp((stated - chest) / slope, -4, 4);
-        const next = bound(clamp(target + step, start - 12, start + 12));
+      if (slope > 0 && slope < 1) {
+        // The last fit changed mass at the same time. A small net
+        // change can underestimate the response to the tape alone.
+        const step = clamp((stated - chest) / Math.max(slope, 0.55), -4, 4);
+        const next = bound(target + step);
         if (Math.abs(next - target) >= 100 * CHEST_SIGMA) {
           const missing = intended - (volume(P, model.skinQuads) - standing.localizedVolume);
           return yield* this.assemble(person, portrait, outlines, {
@@ -1258,6 +1302,7 @@ export class Engine {
       standingRestSkin: rest,
       standingWallSkin: restWall,
       standingSettledSkin: P,
+      axes,
       skinBindings: bindings,
       tissue,
       damping: material.damping,

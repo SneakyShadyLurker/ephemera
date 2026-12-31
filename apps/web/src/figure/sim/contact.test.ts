@@ -79,6 +79,19 @@ describe("soft tissue in contact", () => {
     expect(skin[0]).toBeLessThan(before[0]!);
     expect(skin[3]).toBeGreaterThan(before[3]!);
     expect(skin.subarray(6)).toEqual(before.subarray(6));
+    // The closest points on two sloping surfaces can lie halfway between
+    // adjacent controls. Contact at this offset should still indent both sides.
+    const staggered = before.slice();
+    staggered[1] = 1.218;
+    staggered[3] = staggered[0]!;
+    resolveArmSkin(staggered, axes, 0.05, map);
+    expect(staggered[3]! - staggered[0]!).toBeCloseTo(
+      SKIN_CONTACT.thickness - 0.018 ** 2 / (8 * 0.05),
+      6,
+    );
+    expect(staggered[3]).toBeGreaterThan(staggered[0]!);
+    expect(staggered[3]! - staggered[0]!).toBeLessThan(SKIN_CONTACT.thickness);
+    expect(staggered[1]).toBeCloseTo(1.218, 6);
   });
 
   it("stops the chest at the ribs, and nowhere the ribs were not sampled", () => {

@@ -335,7 +335,11 @@ export class Transport {
             hi.assign(hi.max(other));
           }
           const travel = q.sub(uv()).div(pixel).length();
-          const share = this.history.mul(mix(1, 0.45, smoothstep(1.5, 14, travel)));
+          // Fine strands against the shoulder need a second coverage
+          // cycle. Fade the extra history out over one pixel of travel.
+          const cap = hair.select(mix(0.97, 0.94, smoothstep(0.25, 1, travel)), 0.94);
+          const history = this.history.min(cap);
+          const share = history.mul(mix(1, 0.45, smoothstep(1.5, 14, travel)));
           colour.assign(mix(colour, filtered.clamp(lo, hi), share));
         },
       );

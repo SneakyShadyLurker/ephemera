@@ -4,6 +4,7 @@ import { Anatomy, breasts } from "../body/anatomy.ts";
 import { Fitter } from "../body/fit.ts";
 import { volume } from "../body/model.ts";
 import { bodyVolume } from "../body/person.ts";
+import { Poser } from "../body/pose.ts";
 import { atOnce } from "../body/work.ts";
 import { anchorOnSurface, CURVY, MAN, shippedModel, specOf, wardrobe } from "../testing.ts";
 import { contactSlope } from "./contact.ts";
@@ -110,6 +111,54 @@ describe("a body", () => {
     body(CURVY);
     expect(atOnce(engine.build(MAN)).skin).toEqual(first.skin);
     expect(body({ ...MAN, seed: MAN.seed ^ 0x55aa }).skin).not.toEqual(first.skin);
+  });
+
+  it("keeps the relaxed upper arm full beside the ribs while clearing the hips", () => {
+    const { model } = engine;
+    const { skin, rig } = body(specOf({ height: "168cm", weight: "49kg", build: "slim" }));
+    const pose = new Poser(model).evaluate(rig.joints, rig.standingQuats, null, rig.floorY);
+    for (const [side, sign] of [
+      ["left", 1],
+      ["right", -1],
+    ] as const) {
+      const joint = (name: string, d: number) =>
+        pose.worldJoints[3 * model.jointNames.indexOf(`${side}_${name}`) + d]!;
+      const mid = (joint("arm", 1) + joint("elbow", 1)) / 2;
+      let inner = Infinity,
+        outer = 0,
+        ribs = 0,
+        hip = 0;
+      for (let v = 0; v < model.skinCount; v++) {
+        const x = sign * skin[4 * v]!,
+          y = skin[4 * v + 1]!;
+        const tx = sign * model.template[3 * v]!;
+        if (tx < 0) continue;
+        if (tx < 0.24 && y > 0.7 && y < 1) hip = Math.max(hip, x);
+        if (Math.abs(y - mid) > 0.006) continue;
+        if (tx < 0.19) ribs = Math.max(ribs, x);
+        else {
+          inner = Math.min(inner, x);
+          outer = Math.max(outer, x);
+        }
+      }
+      // With the fixed shoulder angle this figure had a 22 mm air gap
+      // and the upper arm narrowed to just 53 mm in the back view.
+      expect(inner - ribs).toBeLessThan(0.009);
+      expect(outer - inner).toBeGreaterThan(0.057);
+      expect(sign * joint("hand", 0) - hip).toBeGreaterThan(0.03);
+    }
+  });
+
+  it("retains arm and rib contact across the flat chest boundary", () => {
+    const { rig } = body({ ...specOf({}, "male"), male: 0.75 });
+    expect(rig.female).toBe(false);
+    expect(rig.axillaryTether.some(Boolean)).toBe(false);
+    expect(rig.overhang.some(Boolean)).toBe(false);
+    const folds = rig.skinBindings.subarray(4 * engine.model.skinCount);
+    expect(folds.some((w, k) => k % 4 === 3 && w > 0)).toBe(true);
+    expect(folds.some((w, k) => k % 4 === 3 && w < 0)).toBe(false);
+    const limbs = new Set(Array.from(engine.model.cage.nodes, (_, i) => rig.patches[4 * i + 3]));
+    expect(limbs).toEqual(new Set([0, 1, -1, 2, -2]));
   });
 
   it("grows the abdomen by stage from the waist measured at an earlier one", () => {

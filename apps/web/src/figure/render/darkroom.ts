@@ -396,7 +396,7 @@ export class Darkroom {
     transport.sample.value.set(...spread(sample, 2));
     transport.clay.value = Number(figures.some((figure) => figure.clay));
     transport.advanced.value = Number(advanced);
-    transport.history.value = Math.min(sample / (sample + 1), this.tracing.value ? 0.94 : 0.88);
+    transport.history.value = Math.min(sample / (sample + 1), this.tracing.value ? 0.97 : 0.88);
     transport.scene.reset();
     for (const figure of figures) figure.addTo(transport.scene);
     this.projection.value = this.height / viewSpan(camera);
