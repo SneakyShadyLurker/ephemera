@@ -3,6 +3,7 @@ import {
   figureAgeConflict,
   figureAppearanceHash,
   figureCardAppearance,
+  figureModelOf,
 } from "@ephemera/core";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
@@ -13,7 +14,7 @@ import { useChat } from "../chat/session.ts";
 import { useSetting } from "../settings/settings.ts";
 import { SHEET_QUERY_OPTIONS } from "../sheet/SheetFrame.tsx";
 import { applyPortraitFace, type Sitter } from "./match.ts";
-import { currentFigures, figurePeople } from "./people.ts";
+import { chatFigureStatus, currentFigures, figurePeople } from "./people.ts";
 import { figureProfileQuery } from "./queries.ts";
 
 /**
@@ -21,9 +22,12 @@ import { figureProfileQuery } from "./queries.ts";
  * sheet and the profile, the people these give, and those people with the
  * notebook's and the open chat's changes (`projected`). It only reads; the
  * figure's page asks for a reading (FigureScreen). `id` null reads nothing.
+ * `refetchOnMount` is for a screen whose route does not renew what another
+ * screen changed.
  */
-export function useFigureReading(id: string | null) {
-  const saved = { ...SHEET_QUERY_OPTIONS, enabled: id !== null };
+export function useFigureReading(id: string | null, { refetchOnMount = false } = {}) {
+  const options = { ...SHEET_QUERY_OPTIONS, refetchOnMount };
+  const saved = { ...options, enabled: id !== null };
   const character = useQuery({ ...characterQuery(id ?? ""), ...saved });
   const cast = useQuery({ ...castSheetQuery(id ?? ""), ...saved });
   const entries = cast.data?.sheet?.entries;
@@ -36,7 +40,7 @@ export function useFigureReading(id: string | null) {
   const hasFigures = cast.data?.current === true && (entries?.length ?? 0) > excluded.length;
   const profile = useQuery({
     ...figureProfileQuery(id ?? ""),
-    ...SHEET_QUERY_OPTIONS,
+    ...options,
     enabled: hasFigures,
   });
   const card = character.data?.card;
@@ -96,7 +100,7 @@ export type ChatFigures =
   | { status: "ready"; sitters: readonly Sitter[] }
   /** The card may have a figure: its page reads the card and saves the measurements. */
   | { status: "unread" }
-  /** Nobody to draw: a scenario, or no adult age on the card. */
+  /** Nobody to draw: a scenario, or somebody on the card without a confirmed adult age. */
   | { status: "none" };
 
 /**
@@ -105,8 +109,9 @@ export type ChatFigures =
  * figure's page would still withhold.
  */
 export function useChatFigures(id: string | null): ChatFigures {
-  const reading = useFigureReading(id);
-  const { character, cast, profile, card, hasFigures, people, projected } = reading;
+  const reading = useFigureReading(id, { refetchOnMount: true });
+  const { character, cast, profile, card, entries, excluded, people, projected } = reading;
+  const model = useSetting(figureModelOf);
   const sitters = useMemo(
     () =>
       people.map((person) =>
@@ -120,11 +125,19 @@ export function useChatFigures(id: string | null): ChatFigures {
   if (card === undefined || cast.data === undefined) return { status: "reading" };
   if (!cardHasFigures(card.tags)) return { status: "none" };
   if (!cast.data.current) return { status: "unread" };
-  if (!hasFigures) return { status: "none" };
+  // Without a sheet, or with nobody an adult, there is no profile to wait for.
+  if (!reading.hasFigures) return { status: "none" };
   if (profile.data === undefined) return { status: "reading" };
   if (profile.data.ageConflictRevision !== undefined) return { status: "none" };
-  if (profile.data.appearanceHash !== reading.clientAppearanceHash || !profile.data.current) {
-    return profile.isFetching ? { status: "reading" } : { status: "unread" };
-  }
-  return sitters.length === 0 ? { status: "none" } : { status: "ready", sitters };
+  const current =
+    profile.data.current && profile.data.appearanceHash === reading.clientAppearanceHash;
+  if (!current && profile.isFetching) return { status: "reading" };
+  const status = chatFigureStatus({
+    cast: entries?.length ?? 0,
+    conflicting: excluded.length,
+    confirmed: people.length,
+    current,
+    readable: model !== null && card.description.trim() !== "",
+  });
+  return status === "ready" ? { status, sitters } : { status };
 }

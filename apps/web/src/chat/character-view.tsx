@@ -1,4 +1,4 @@
-import type { ChatView } from "@ephemera/core";
+import { type ChatView, cardHasFigures } from "@ephemera/core";
 import {
   createContext,
   type ReactNode,
@@ -73,7 +73,11 @@ export function CharacterViewProvider({ children }: { children: ReactNode }) {
   const [failed, setFailed] = useState<string | null>(null);
   const closed = failed !== null && failed === character?.id;
   const drawable = useDrawable(chosen !== "portrait");
-  const wanted = chosen !== "portrait" && character !== undefined && drawable !== false;
+  const wanted =
+    chosen !== "portrait" &&
+    character !== undefined &&
+    cardHasFigures(character.tags) &&
+    drawable !== false;
   const figures = useChatFigures(wanted ? character.id : null);
   const staged = !closed && (figures.status === "ready" || figures.status === "reading");
   const view = wanted && staged ? chosen : "portrait";
@@ -118,35 +122,44 @@ export function CharacterViewProvider({ children }: { children: ReactNode }) {
   );
 }
 
-/** A place the stage can stand in; the one mounted last holds it. */
-export function StageSlot() {
+/**
+ * A place the stage can stand in; the one `open` last holds it. A side panel
+ * keeps its slot while it closes, and claims the stage again if it reopens.
+ */
+export function StageSlot({ open = true }: { open?: boolean }) {
   const box = use(StageBox);
   const slot = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const here = slot.current;
-    if (here === null || box === null) return;
+    if (!open || here === null || box === null) return;
     here.append(box);
     return () => {
       if (box.parentElement === here) box.remove();
     };
-  }, [box]);
+  }, [box, open]);
   return <div ref={slot} />;
 }
 
 /** The prose keeps at least this width beside a stage, in rem: about 50 characters a line. */
 const PROSE = 24;
-/** What stands beside the prose already: the navigation, the story's insets, the portrait's column. */
+/**
+ * What stands beside the prose already: the navigation, the story's insets,
+ * and the column of the portrait, which without one holds the cast and the
+ * chat's pictures.
+ */
 const BESIDE = {
-  phone: { rail: 0, insets: 2.5, portrait: 0 },
-  tablet: { rail: 5, insets: 6.75, portrait: 9 },
-  desktop: { rail: 13, insets: 8.75, portrait: 12.5 },
+  phone: { rail: 0, insets: 2.5, column: 0 },
+  tablet: { rail: 5, insets: 6.75, column: 9 },
+  desktop: { rail: 13, insets: 8.75, column: 12.5 },
 } as const;
+/** The narrowest a stage beside the story gets. */
+const NARROWEST = 16;
 /** The docked Session (`--container-entries`). */
 const SESSION = 27;
 
 /**
- * The width a stage takes beside the story in rem, 0 where the prose would
- * get too narrow. Worked out from the window rather than measured, so a
+ * The width a stage takes beside the story in rem: its share of the page, or
+ * less so the prose keeps its own, and 0 where that leaves it too little. Worked out from the window rather than measured, so a
  * docking Session moves the figure once, not at some point of its slide.
  */
 function useStageWidth(view: ChatView): number {
@@ -157,13 +170,11 @@ function useStageWidth(view: ChatView): number {
     if (view === "portrait") return 0;
     const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
     const page = window.innerWidth / root;
-    const width =
-      view === "both"
-        ? Math.min(31, Math.max(16, page * 0.25))
-        : Math.min(38, Math.max(16, page * 0.325));
-    const { rail, insets, portrait } = BESIDE[form];
-    const taken = rail + insets + (view === "both" ? portrait : 0) + (docked ? SESSION : 0);
-    return page - taken - width >= PROSE ? Math.round(width * 100) / 100 : 0;
+    const share = view === "both" ? Math.min(31, page * 0.25) : Math.min(38, page * 0.325);
+    const { rail, insets, column } = BESIDE[form];
+    const free = page - rail - insets - column - (docked ? SESSION : 0) - PROSE;
+    if (free < NARROWEST) return 0;
+    return Math.round(Math.min(free, Math.max(NARROWEST, share)) * 100) / 100;
   });
 }
 

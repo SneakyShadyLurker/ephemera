@@ -189,3 +189,34 @@ export function currentFigures(
   }
   return results;
 }
+
+/**
+ * Whether a chat shows a card's figures (`ready`), leads to the page that
+ * measures them (`unread`) or leaves the portrait (`none`). Unlike the
+ * figure's page, which draws the adults of a mixed cast one by one when
+ * asked, a chat draws nobody unless everyone on the card is a confirmed
+ * adult: the figure stands there unasked, through scenes with all of them.
+ */
+export function chatFigureStatus({
+  cast,
+  conflicting,
+  confirmed,
+  current,
+  readable,
+}: {
+  /** How many people the card has. */
+  cast: number;
+  /** How many of them have no adult age, or conflicting ones. */
+  conflicting: number;
+  /** How many the saved readings confirm as adults. */
+  confirmed: number;
+  /** The saved profile measures the card as it is. */
+  current: boolean;
+  /** A model can read the card for the ages still open. */
+  readable: boolean;
+}): "ready" | "unread" | "none" {
+  if (cast === 0 || conflicting > 0) return "none";
+  const everyone = confirmed === cast;
+  if (current) return everyone ? "ready" : "none";
+  return everyone || readable ? "unread" : "none";
+}

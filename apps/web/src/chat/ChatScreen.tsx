@@ -176,7 +176,7 @@ function SideStage({ side, open }: { side: "start" | "end"; open: boolean }) {
         className="stage-side"
         style={{ "--stage": `${kept}rem` } as CSSProperties}
       >
-        <StageSlot />
+        <StageSlot open={open} />
       </Collapsible.Panel>
     </Collapsible.Root>
   );

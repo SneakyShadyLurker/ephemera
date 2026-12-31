@@ -93,7 +93,7 @@ test("two people take the two faces of their portrait, and keep them without ano
   });
   page.on("request", (sent) => {
     const { pathname } = new URL(sent.url());
-    if (/(prediction-|head-|parts-|\.wasm$)/.test(pathname)) models.push(pathname);
+    if (/\/(prediction|head|parts)-[^/]*\.gnm$|\.wasm$/.test(pathname)) models.push(pathname);
     if (sent.method() !== "GET") writes.push(`${sent.method()} ${pathname}`);
   });
   await openFigure(page, id);

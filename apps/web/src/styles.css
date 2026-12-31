@@ -1374,13 +1374,22 @@ main[data-beside-stage] {
   position: relative;
   z-index: var(--z-raised);
   & > header {
-    mask-image: linear-gradient(var(--out), transparent, #000 5.5rem);
+    mask-image: linear-gradient(var(--out), transparent, #000 var(--clear));
   }
+  /* The fade ends where the story's frame, and so the header's contents, begin (chat/frame.ts). */
   &[data-beside-stage="start"] {
     --out: to right;
+    --clear: 2rem;
+    @variant desktop {
+      --clear: var(--inset-story-start);
+    }
   }
   &[data-beside-stage="end"] {
     --out: to left;
+    --clear: 4.75rem;
+    @variant desktop {
+      --clear: var(--inset-story-end);
+    }
   }
 }
 

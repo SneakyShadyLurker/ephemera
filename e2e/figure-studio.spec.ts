@@ -371,6 +371,11 @@ test("the chat keeps one figure through its replies, beside the story and over i
   await expect(page.getByRole("button", { name: "Latest" })).toBeVisible();
   await kept("side");
 
+  // Session docked and closed again within its slide: the figure is back where it was.
+  await openSession(page);
+  await button(page, "Session").click();
+  await kept("side");
+
   // A docked Session leaves no room beside the story: the figure goes to the latest reply.
   await openSession(page);
   await kept("band");

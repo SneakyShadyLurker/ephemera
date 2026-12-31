@@ -46,6 +46,7 @@ export function Stage({
   const [lit, setLit] = useState(false);
   const stage = useRef<HTMLElement>(null);
   useWheelToStory(stage, place);
+  useTurnIsNoScroll(stage);
   return (
     <section
       ref={stage}
@@ -65,6 +66,7 @@ export function Stage({
         <Figures
           character={character}
           sitters={sitters}
+          place={place}
           lit={lit}
           onLit={setLit}
           onFailure={onFailure}
@@ -93,12 +95,14 @@ function Waiting({ children }: { children: string }) {
 function Figures({
   character,
   sitters,
+  place,
   lit,
   onLit,
   onFailure,
 }: {
   character: CharacterSummary;
   sitters: readonly Sitter[];
+  place: "side" | "band";
   lit: boolean;
   onLit: (lit: boolean) => void;
   onFailure: (failure: StudioFailure) => void;
@@ -117,6 +121,16 @@ function Figures({
     defaultView: figureView,
   });
   const near = useNear(canvas);
+  // The controls belong to a figure: nothing of them is there before the first one is.
+  const [arrived, setArrived] = useState(false);
+  if (visible && !arrived) setArrived(true);
+  // A column's framing does not fit a band, nor the other way round, once a hand has tilted it.
+  const placed = useRef(place);
+  useEffect(() => {
+    if (studio === null || placed.current === place) return;
+    placed.current = place;
+    studio.look(figureView ?? (figureMotion === "standing" ? "front" : "turned"), false);
+  }, [studio, place, figureView, figureMotion]);
   useEffect(() => onLit(visible), [visible, onLit]);
   useEffect(() => {
     if (failure !== null) onFailure(failure);
@@ -132,7 +146,12 @@ function Figures({
         hidden={lit && !near}
       />
       {!visible && <Waiting>{status}</Waiting>}
-      <div role="toolbar" aria-label={`${character.name}’s figure`} data-stage-bar="">
+      <div
+        role="toolbar"
+        aria-label={`${character.name}’s figure`}
+        data-stage-bar=""
+        inert={!arrived}
+      >
         {sitters.length > 1 && (
           <Menu>
             <MenuTrigger
@@ -237,4 +256,41 @@ function useWheelToStory(
     element.addEventListener("wheel", onWheel, { capture: true, passive: true });
     return () => element.removeEventListener("wheel", onWheel, { capture: true });
   }, [stage, place]);
+}
+
+/** How far a finger goes before it is clear which way, in CSS pixels. */
+const CLEAR = 8;
+
+/**
+ * A finger that turns the figure drifts up and down as it goes. Over a band,
+ * which lies in the story, that must not read as the reader scrolling away
+ * from a reply being written: the story hears of an up or down stroke only.
+ */
+function useTurnIsNoScroll(stage: { readonly current: HTMLElement | null }): void {
+  useEffect(() => {
+    const element = stage.current;
+    if (element === null) return;
+    let from: { x: number; y: number } | undefined;
+    let scrolls = false;
+    const onStart = (event: TouchEvent) => {
+      const finger = event.touches[0];
+      from = finger && { x: finger.clientX, y: finger.clientY };
+      scrolls = false;
+    };
+    const onMove = (event: TouchEvent) => {
+      const finger = event.touches[0];
+      if (!(event.target instanceof HTMLCanvasElement) || !from || !finger || scrolls) return;
+      const across = Math.abs(finger.clientX - from.x);
+      const along = Math.abs(finger.clientY - from.y);
+      scrolls = along >= CLEAR && along > across;
+      if (!scrolls) event.stopPropagation();
+    };
+    const options = { capture: true, passive: true };
+    element.addEventListener("touchstart", onStart, options);
+    element.addEventListener("touchmove", onMove, options);
+    return () => {
+      element.removeEventListener("touchstart", onStart, options);
+      element.removeEventListener("touchmove", onMove, options);
+    };
+  }, [stage]);
 }
