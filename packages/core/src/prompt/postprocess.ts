@@ -14,10 +14,10 @@ import {
 /** Provider role shaping is configured per model and defaults off. Merged roles join with blank lines; semi-strict keeps leading system messages, strict ensures a user opening, and single names history speakers in text. Fitting counts the resulting wire messages. */
 
 export const PROMPT_PROCESSING = ["none", "merge", "semiStrict", "strict", "single"] as const;
-export type PromptProcessing = (typeof PROMPT_PROCESSING)[number];
+type PromptProcessing = (typeof PROMPT_PROCESSING)[number];
 
 /** Native user-opening instruction for providers requiring strict role alternation. */
-export const PROCESSING_PLACEHOLDER = "Continue the scene from the context above.";
+const PROCESSING_PLACEHOLDER = "Continue the scene from the context above.";
 
 interface ProcessOptions {
   /** `{{user}}` and `{{char}}`, for naming speakers in a single user message. */
@@ -97,7 +97,7 @@ function reshape(
   }
 }
 
-export function processPrompt(
+function processPrompt(
   messages: SentMessage[],
   mode: PromptProcessing,
   { names, count }: ProcessOptions,

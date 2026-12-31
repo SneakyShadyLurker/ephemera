@@ -17,7 +17,6 @@ import {
   compilePattern,
   EXHAUSTED,
   type KeyMatch,
-  type KeyProblem,
   matchPattern,
   matchPlain,
   parseKey,
@@ -29,6 +28,7 @@ import {
   clip,
   entryTitle,
   insertionOrder,
+  type KeyProblem,
   LOREBOOK_RULES,
   LOREBOOK_STATUSES,
   type LorebookStatus,
@@ -98,7 +98,7 @@ interface DepthGroup {
 }
 
 /** Activated entry texts grouped by native placement and insertion order, for prompt assembly. */
-export interface LorebookActivation {
+interface LorebookActivation {
   before: SentEntry[];
   after: SentEntry[];
   /** Deeper first, then by role code; assembly orders the messages itself. */
@@ -455,7 +455,7 @@ function memoOf(entry: EntryScan, ready: ReadyKey): KeyMemo {
   return memo;
 }
 
-/** **Decided:** macros filled, leading decorators stripped; null when too long. */
+/** An entry's text with its macros filled; null when too long. */
 function entryContent(
   entry: LorebookEntry,
   macros: ActivationRequest["macros"],
@@ -606,8 +606,7 @@ export function activateLorebooks(input: CombinedActivationInput): LorebookActiv
         outcome.status = "unscanned";
         continue;
       }
-      // **Decided:** an always-on entry delayed until recursion goes in, without keys, in the
-      /** Always-on delayed entries become candidates in a recursive pass. */
+      // An always-on entry delayed until recursion goes in, without keys, in a recursive pass.
       if (entry.constant === true) {
         candidates.push({ index, reason: { kind: "constant" } });
         continue;

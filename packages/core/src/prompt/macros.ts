@@ -119,7 +119,7 @@ export function isTimeZone(timeZone: string): boolean {
 const plain = (text: string) => text.replace(/ /g, " ");
 
 /** A `{{datetimeformat}}` format longer than this stays as written. */
-export const MAX_DATE_FORMAT = 200;
+const MAX_DATE_FORMAT = 200;
 
 /** `now` in `timeZone`, in dayjs's (moment-style) format tokens. */
 function zoned(now: number, timeZone: string, format: string): string {
@@ -182,7 +182,7 @@ export class MacroLimitError extends Error {
 export class AggregateMacroLimitError extends MacroLimitError {}
 
 /** Deeper `{{` stays as written, so hostile text cannot exhaust the stack. */
-export const MAX_MACRO_NESTING = 16;
+const MAX_MACRO_NESTING = 16;
 /** Bounds repeated parsing and intermediate expansion, even when the final output is small. */
 export const MAX_MACRO_WORK = 32 * MAX_MACRO_OUTPUT;
 /**

@@ -146,7 +146,7 @@ export function cardTokenBudget(book: Lorebook): number | null {
  * **Decided:** the card's `tokenBudget` when positive, never above a quarter
  * of the context window; without one, a quarter of the window.
  */
-export function lorebookBudget(book: Lorebook, window: number): number {
+function lorebookBudget(book: Lorebook, window: number): number {
   const cap = Math.max(0, Math.floor(window * LOREBOOK_RULES.budgetShare));
   const budget = cardTokenBudget(book);
   return budget === null ? cap : Math.min(budget, cap);

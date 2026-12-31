@@ -28,7 +28,6 @@ export {
   resumeRequestSchema,
   type SpeakerNames,
   type StreamFailure,
-  scanTextOf,
   streamFailureSchema,
   UPSTREAM_BUSY,
   UPSTREAM_FAILURES,
@@ -43,7 +42,7 @@ export {
   isNativeFileAttempt,
   NATIVE_VERSIONS,
 } from "./file-format.ts";
-export { normalizeExampleDialogue, normalizeMacroAliases } from "./imports/aliases.ts";
+export { normalizeMacroAliases } from "./imports/aliases.ts";
 export {
   emptyImportReport,
   type ImportReport,

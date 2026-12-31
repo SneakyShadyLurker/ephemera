@@ -13,8 +13,6 @@ import { clip, type KeyProblem, LOREBOOK_RULES } from "./rules.ts";
  * a message.
  */
 
-export { KEY_PROBLEMS, type KeyProblem } from "./rules.ts";
-
 type ParsedKey =
   | { kind: "blank" }
   | { kind: "plain"; text: string }

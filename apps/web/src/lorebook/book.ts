@@ -247,7 +247,7 @@ function foldedEntryText(entry: LorebookEntry, index: number): string {
 }
 
 /** The list's groups, in the order the prompt speaks them. */
-const LIST_GROUPS = ["before", "after", "examples", "authorsNote", "chat", "notSent"] as const;
+const LIST_GROUPS = ["before", "after", "examples", "authorsNote", "chat"] as const;
 export type ListGroup = (typeof LIST_GROUPS)[number];
 
 const GROUP_RANK: Record<ListGroup, number> = {
@@ -256,7 +256,6 @@ const GROUP_RANK: Record<ListGroup, number> = {
   examples: 2,
   authorsNote: 3,
   chat: 4,
-  notSent: 5,
 };
 
 const GROUP_OF: Record<EntryPlacement, ListGroup> = {

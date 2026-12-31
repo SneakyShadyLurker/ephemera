@@ -100,7 +100,7 @@ export const AREAS = {
       ...core("lorebook/"),
       ...support("lorebook-files.ts"),
     ],
-    specs: ["lorebook.spec.ts", "lorebooks.spec.ts", "vast-lorebook.spec.ts"],
+    specs: ["lorebook.spec.ts", "lorebooks.spec.ts"],
   },
   events: {
     source: [

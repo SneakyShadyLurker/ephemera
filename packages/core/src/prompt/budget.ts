@@ -34,7 +34,7 @@ export const DEFAULT_REPLY_RESERVE = 4_096;
 const CALIBRATION = { min: 0.5, max: 2 } as const;
 
 /** The share of the prompt budget one history block holds. */
-export const HISTORY_BLOCK_SHARE = 1 / 8;
+const HISTORY_BLOCK_SHARE = 1 / 8;
 
 /** The tokens one history block holds for `budget`, by the boundary estimate. */
 export const historyBlockTokens = (budget: number) =>
