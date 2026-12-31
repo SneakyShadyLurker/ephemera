@@ -1,10 +1,17 @@
 import type { APIRequestContext } from "@playwright/test";
+import { plainPng } from "../apps/server/test/image-fixtures.ts";
 import { uniqueName } from "./support/cards.ts";
 import { FIGURE_CARD, SHEET_MAN, SHEET_WOMAN } from "./support/cast-fixtures.ts";
 import { chatMenuButton, openChat, upstreamRecords } from "./support/chat.ts";
-import { createCharacterViaApi, patchSettings } from "./support/entities.ts";
+import {
+  createCharacterViaApi,
+  patchSettings,
+  readSettings,
+  setPortraitViaApi,
+} from "./support/entities.ts";
 import { editorOf, factsOf, openFigure, plate, withCast } from "./support/figure.ts";
 import { expectSoundOnDevices } from "./support/layout.ts";
+import { openSettings } from "./support/settings.ts";
 import { expect, test, unsafe } from "./support/test.ts";
 
 /*
@@ -117,6 +124,28 @@ test("the chat's menu opens the figure, and Back returns to the unsent message",
   await expect(plate(page)).toBeVisible();
   await page.getByRole("link", { name: "Back to chat" }).click();
   await expect(message).toHaveValue("The lamp is lit.");
+});
+
+test("the view chosen for the chat is kept, and shows the portrait where no figure can be drawn", async ({
+  page,
+  request,
+}) => {
+  const { id } = await cardOf(request, "Subject");
+  await setPortraitViaApi(request, id, await plainPng(400, 600));
+  await patchSettings(request, { characterId: id });
+  const loaded: string[] = [];
+  page.on("request", (sent) => loaded.push(new URL(sent.url()).pathname));
+  await openSettings(page, "appearance");
+  const views = page.getByRole("radiogroup", { name: "Character in chat" });
+  await expect(views.getByRole("radio", { name: /^Portrait The card/ })).toBeChecked();
+  await expect(views).toHaveAccessibleDescription(/can’t draw 3D figures/);
+  await views.getByRole("radio", { name: /^Figure/ }).click();
+  await expect.poll(async () => (await readSettings(request)).chatView).toBe("figure");
+
+  await openChat(page, "mock-fast");
+  await expect(page.locator("[data-presence] img")).toBeVisible();
+  await expect(page.locator("[data-stage]")).toHaveCount(0);
+  expect(loaded.filter((path) => /\.gnm|\.avif/.test(path))).toEqual([]);
 });
 
 test("nobody is drawn whose card does not establish an adult", async ({ page, request }) => {

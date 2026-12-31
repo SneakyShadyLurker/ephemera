@@ -15,6 +15,13 @@ import { artFamilySchema } from "./workflow/family.ts";
 export const THEMES = ["system", "light", "dark"] as const;
 export type Theme = (typeof THEMES)[number];
 
+/**
+ * How the chat shows its character: the card's portrait, the portrait with
+ * the 3D figure beside it, or the figure alone.
+ */
+export const CHAT_VIEWS = ["portrait", "both", "figure"] as const;
+export type ChatView = (typeof CHAT_VIEWS)[number];
+
 /** Poses offered both in Settings and in the 3D viewer. */
 export const FIGURE_MOTIONS = ["idle", "standing", "turn", "walk", "bend"] as const;
 export type FigureMotion = (typeof FIGURE_MOTIONS)[number];
@@ -79,6 +86,8 @@ export const settingsSchema = z.strictObject({
    * art (portraits/atmosphere.ts); off, the palette shows as chosen.
    */
   atmosphere: z.boolean(),
+  /** What a chat shows of its character; where no figure can be drawn the portrait stands alone. */
+  chatView: z.enum(CHAT_VIEWS),
   /** The model replies use. */
   model: modelIdSchema.nullable(),
   /**
@@ -151,6 +160,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: "system",
   palette: DEFAULT_PALETTE,
   atmosphere: false,
+  chatView: "portrait",
   model: null,
   imagePromptModel: null,
   characterId: null,

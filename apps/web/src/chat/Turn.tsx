@@ -9,6 +9,7 @@ import { useSetting } from "../settings/settings.ts";
 import { WindowLink } from "../settings/window-link.tsx";
 import { useSignedIn } from "../signin/hooks.ts";
 import { speakerName, useChatCharacter, usePersona } from "./character.ts";
+import { useStoryPortrait } from "./character-view.tsx";
 import { EditField } from "./EditField.tsx";
 import { loadMarkdown } from "./markdown-chunk.ts";
 import { PhotoOffer } from "./PhotoOffer.tsx";
@@ -393,7 +394,8 @@ function ReplyTurn({
   const chosen = useChatCharacter();
   const character = chosen?.name ?? "Model";
   // One light for the reply: the portrait's rim where the float shows one (Presence), else the hairline.
-  const rim = !phone && chosen?.portrait != null;
+  const portrait = useStoryPortrait();
+  const rim = !phone && portrait;
   const pictures = useScenePress().offered;
   const showHidden = useSetting((settings) => settings.showHiddenReasoning);
   const reply = shownReply(message);

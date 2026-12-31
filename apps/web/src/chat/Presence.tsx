@@ -2,12 +2,15 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useFormFactor } from "@/app/form-factor.ts";
 import { useReducedMotion } from "@/app/reduced-motion.ts";
 import { LamplightRim } from "@/components/lamplight.tsx";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { ChatFigureLink } from "../figure/FigureLink.tsx";
 import { FullPortrait, Leaf, Portrait } from "../portraits/Portrait.tsx";
 import { PortraitViewer } from "../portraits/PortraitViewer.tsx";
 import { CastPanel } from "./Cast.tsx";
 import { useCastVisible } from "./cast-ui.ts";
 import { useChatCharacter } from "./character.ts";
+import { StageSlot, useCharacterView, useStoryPortrait } from "./character-view.tsx";
 import { type SceneColumn, SceneFrame, useSceneColumn } from "./Scene.tsx";
 import { useChat } from "./session.ts";
 
@@ -35,6 +38,9 @@ const COLUMN = {
  * frame, or in one of their own without a portrait. The cast's roster follows,
  * in the float's column or across the band, whenever it has someone to list,
  * portrait or not.
+ * With the 3D figure chosen (character-view.tsx) and no room beside the
+ * story for its stage, the stage opens the latest reply as a band, the
+ * portrait at its start unless the figure stands alone.
  */
 export function Presence({
   placement,
@@ -50,14 +56,17 @@ export function Presence({
   const desktop = useFormFactor() === "desktop";
   const cast = useCastVisible();
   const portraitColumn = useRef<HTMLDivElement>(null);
-  const scenes = useSceneColumn(anchorId, character?.portrait != null);
+  const { view, place, missing } = useCharacterView();
+  const banded = place === "band";
+  const framed = useStoryPortrait();
+  const scenes = useSceneColumn(anchorId, framed);
   const below = useBelowPlate();
   const inReply = anchorId !== undefined;
   if (character === undefined) return null;
   const name = character.name;
 
-  const size = placement === "float" && desktop ? "full" : "fit";
-  const portrait = character.portrait !== null && (
+  const size = placement === "float" && desktop && !banded ? "full" : "fit";
+  const art = character.portrait !== null && view !== "figure" && (
     // On phones the band's portrait drives the header's: its exit is a view timeline.
     <div
       className={cn(
@@ -65,13 +74,13 @@ export function Presence({
         placement === "band" && "[view-timeline:--presence_block]",
       )}
     >
-      {placement === "float" && <PortraitOrbit streaming={streaming} />}
+      {placement === "float" && !banded && <PortraitOrbit streaming={streaming} />}
       {/* A picture over it takes its place; the next reply brings it back. */}
-      <div inert={scenes !== null && scenes.arts.length > 0}>
+      <div inert={framed && scenes !== null && scenes.arts.length > 0}>
         <PortraitViewer
           label={`Portrait of ${name}`}
           art={<FullPortrait id={character.id} version={character.portrait} shown={size} />}
-          className={COLUMN[placement]}
+          className={banded ? "stage-leaf" : COLUMN[placement]}
         >
           <Portrait
             id={character.id}
@@ -84,17 +93,39 @@ export function Presence({
           />
         </PortraitViewer>
       </div>
-      {scenes !== null && <SceneFrame scenes={scenes} />}
+      {framed && scenes !== null && <SceneFrame scenes={scenes} />}
       {/* The reply's one light on tablet and desktop; phones carry it on the nameplate's hairline. */}
-      {placement === "float" && <ReplyRim />}
+      {placement === "float" && !banded && <ReplyRim />}
     </div>
   );
+  // On its band the portrait stands with the figure, and what is left of the presence follows.
+  if (banded) {
+    return (
+      <>
+        <div key={character.id} data-presence="" data-stage-band={view} className="stage-band">
+          <StageSlot />
+          {art && <div className="absolute inset-s-0 top-1/2 -translate-y-1/2">{art}</div>}
+        </div>
+        {placement === "band"
+          ? cast && <CastPanel placement="band" />
+          : (scenes !== null || cast) && (
+              <div ref={below} data-presence="" className={cn(BESIDE, "grid gap-2", COLUMN.float)}>
+                {scenes !== null && <OwnFrame scenes={scenes} />}
+                {cast && <CastPanel placement="float" />}
+              </div>
+            )}
+      </>
+    );
+  }
+  const portrait = framed && art;
 
   // After the portrait's viewer in the tab order.
   const roster = placement === "float" && cast;
-  const column = (portrait || scenes !== null || roster) && (
+  const note = placement === "float" && missing !== null;
+  const column = (portrait || scenes !== null || roster || note) && (
     <div ref={portraitColumn} className={cn("grid shrink-0 gap-2", COLUMN[placement])}>
       {portrait || (scenes !== null && <OwnFrame scenes={scenes} />)}
+      {note && <FigureNote className="justify-self-center" />}
       {roster && <CastPanel placement="float" />}
     </div>
   );
@@ -115,6 +146,7 @@ export function Presence({
         <div className="min-w-0 flex-1">
           <CastPanel placement="band" portraitColumn={portraitColumn} />
           {!cast && <MoonChart streaming={streaming} />}
+          <FigureNote className="float-right" />
         </div>
       </div>
     );
@@ -145,6 +177,7 @@ export function Presence({
       className={cn(!inReply && "-mt-2", portrait ? "pb-4" : "pb-3", cast && "touch:pb-1")}
     >
       {inReply ? column : head}
+      <FigureNote className="-ml-2" />
       {cast && <CastPanel placement="band" />}
     </div>
   );
@@ -158,6 +191,28 @@ export function Presence({
  */
 const BESIDE =
   "float-left mt-1 mr-8 mb-4 desktop:sticky desktop:top-[calc(1.25rem+var(--plate,1.75rem))] desktop:mr-(--gap-presence)";
+
+/**
+ * Where a figure was chosen and none is shown: the way to one. The chat asks
+ * no model by itself, so a card nobody has measured leads to its figure's page.
+ */
+function FigureNote({ className }: { className: string }) {
+  const id = useChatCharacter()?.id;
+  const { missing, reopen } = useCharacterView();
+  if (id === undefined || missing === null) return null;
+  return missing === "unread" ? (
+    <ChatFigureLink
+      id={id}
+      className={cn(buttonVariants({ variant: "link", size: "text" }), "arrive", className)}
+    >
+      Set up the figure
+    </ChatFigureLink>
+  ) : (
+    <Button size="text" className={cn("arrive", className)} onClick={reopen}>
+      Show the figure
+    </Button>
+  );
+}
 
 /** Tells the column how tall the nameplate over it is, as `--plate`; a long name wraps to two lines. */
 function useBelowPlate() {

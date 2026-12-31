@@ -1,0 +1,1 @@
+ALTER TABLE `settings` ADD `chat_view` text DEFAULT 'portrait' NOT NULL;

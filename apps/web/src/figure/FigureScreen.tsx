@@ -5,8 +5,6 @@ import {
   type FigureProfileResponse,
   type FigureUserOverrides,
   figureAgeConflict,
-  figureAppearanceHash,
-  figureCardAppearance,
   figureModelOf,
   figureReasoningOf,
   hasFigureExtraction,
@@ -26,15 +24,13 @@ import { CAST_FIELD_LABELS } from "../cast/labels.ts";
 import { castSheetQuery } from "../cast/queries.ts";
 import { readCastSheet } from "../cast/read.ts";
 import { characterQuery } from "../characters/queries.ts";
-import { currentRegister } from "../chat/cast-slice.ts";
-import { chatStore, useChat } from "../chat/session.ts";
+import { chatStore } from "../chat/session.ts";
 import { boundedTracker } from "../chat/usage.ts";
-import { currentSettings, settingsQuery, useSetting } from "../settings/settings.ts";
+import { currentSettings, settingsQuery } from "../settings/settings.ts";
 import { WindowLink } from "../settings/window-link.tsx";
 import { HELP } from "../sheet/fields.ts";
 import {
   type BackTarget,
-  SHEET_QUERY_OPTIONS,
   SheetHeaderFrame,
   SheetLoading,
   SheetMissing,
@@ -44,17 +40,18 @@ import {
 import type { DensePortrait } from "./body/dense.ts";
 import { FigureEditor } from "./FigureEditor.tsx";
 import { FigureFacts, type Girths } from "./FigureFacts.tsx";
-import { type FaceFocus, FigurePlate } from "./FigurePlate.tsx";
+import { FigurePlate } from "./FigurePlate.tsx";
 import { applyPortraitFace } from "./match.ts";
 import { isFaceTakenByOther, PortraitPanel } from "./PortraitPanel.tsx";
-import { currentFigures, type FigurePerson, figurePeople } from "./people.ts";
+import type { FigurePerson } from "./people.ts";
 import {
   analyzeFigureProfile,
   commitFigureProfile,
   FIGURE_PROFILE_KEY,
-  figureProfileQuery,
   patchFigureSubject,
 } from "./queries.ts";
+import { useFigureReading } from "./use-reading.ts";
+import type { FaceFocus } from "./use-studio.ts";
 
 /*
  * A card's people as lifelike figures. Anatomical profiles are derived from the
@@ -84,21 +81,18 @@ function failedWriteMessage(failed: FailedFaceWrite, withPanel: boolean): string
 }
 
 export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
-  const character = useQuery({ ...characterQuery(id), ...SHEET_QUERY_OPTIONS });
-  const cast = useQuery({ ...castSheetQuery(id), ...SHEET_QUERY_OPTIONS });
-  const entries = cast.data?.sheet?.entries;
-  const excluded = useMemo(
-    () => entries?.filter((entry) => figureAgeConflict(entry) !== undefined) ?? [],
-    [entries],
-  );
-  // Saved edits belong to individuals, even when only part of a group
-  // is visible. Only a fresh model reading needs the complete cast.
-  const hasFigures = cast.data?.current === true && (entries?.length ?? 0) > excluded.length;
-  const profile = useQuery({
-    ...figureProfileQuery(id),
-    ...SHEET_QUERY_OPTIONS,
-    enabled: hasFigures,
-  });
+  const {
+    character,
+    cast,
+    profile,
+    card,
+    entries,
+    excluded,
+    hasFigures,
+    clientAppearanceHash,
+    people,
+    projected,
+  } = useFigureReading(id);
   const [failedWrite, setFailedWrite] = useState<(FailedFaceWrite & { id: string }) | null>(null);
   const [confirmedMissing, setConfirmedMissing] = useState<{
     id: string;
@@ -107,42 +101,6 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
   } | null>(null);
   const state = useSheetState(id, cast);
   const fitState = useSheetState(`${id}:${cast.data?.sheet?.revision}`, profile);
-  const card = character.data?.card;
-  const appearance = useMemo(
-    () => (card && entries ? figureCardAppearance(card, entries) : ""),
-    [card, entries],
-  );
-  const clientAppearanceHash = useMemo(
-    () =>
-      hasFigures && card !== undefined && entries !== undefined
-        ? figureAppearanceHash(entries, card.tags, appearance)
-        : null,
-    [card, entries, hasFigures, appearance],
-  );
-  const people = useMemo(
-    () => (profile.isPending ? [] : figurePeople(cast.data, profile.data, card?.tags, appearance)),
-    [cast.data, profile.data, profile.isPending, card?.tags, appearance],
-  );
-  const selected = useSetting((settings) => settings.characterId) === id;
-  const sheet = cast.data?.sheet;
-  const bound = useChat((state) => (selected ? state.cast.sheet : null));
-  const register = useChat((state) => (bound ? currentRegister(state) : null));
-  const corrections = useChat((state) => (bound ? state.cast.corrections : null));
-  const memory =
-    profile.data?.appearanceHash === clientAppearanceHash ? profile.data?.memory : undefined;
-  const projected = useMemo(
-    () =>
-      sheet
-        ? currentFigures(
-            people,
-            sheet,
-            appearance,
-            memory,
-            bound && register && corrections ? { sheet: bound, register, corrections } : undefined,
-          )
-        : undefined,
-    [people, sheet, appearance, memory, bound, register, corrections],
-  );
   const pending =
     entries?.filter(
       (entry) => !excluded.includes(entry) && !people.some((person) => person.id === entry.id),

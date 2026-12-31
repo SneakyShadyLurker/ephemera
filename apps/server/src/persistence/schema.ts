@@ -420,6 +420,7 @@ export const settings = sqliteTable(
     reasoningOpen: integer({ mode: "boolean" }).notNull().default(false),
     /** The room leans toward the portrait's hue (off by default). */
     atmosphere: integer({ mode: "boolean" }).notNull().default(false),
+    chatView: text().$type<Settings["chatView"]>().notNull().default("portrait"),
     showHiddenReasoning: integer({ mode: "boolean" }).notNull().default(false),
     /** The owner's ComfyUI for card portraits; empty for none. */
     comfyuiBaseUrl: text().notNull().default(""),

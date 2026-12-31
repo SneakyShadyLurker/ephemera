@@ -27,7 +27,10 @@ const DEFAULT_SECTION: Section = "appearance";
 export const WINDOW_SECTION: Section = "setup";
 
 export const SECTION_TEXT = {
-  appearance: { label: "Appearance", purpose: "Theme and colours." },
+  appearance: {
+    label: "Appearance",
+    purpose: "Theme, colours, and how characters appear in chat.",
+  },
   chat: { label: "Chat", purpose: "Who you are, which model replies, and how replies are shown." },
   setup: { label: "Model setup", purpose: "Context limits and prompt format, model by model." },
   memory: { label: "Memory & cast", purpose: "Memory, scene updates and the models they use." },

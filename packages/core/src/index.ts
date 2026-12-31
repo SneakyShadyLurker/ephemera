@@ -140,6 +140,8 @@ export {
 export { conflictSchema } from "./revision.ts";
 export * from "./scene/index.ts";
 export {
+  CHAT_VIEWS,
+  type ChatView,
   type ComfyuiWorkflowOption,
   castModelOf,
   castReasoningOf,
