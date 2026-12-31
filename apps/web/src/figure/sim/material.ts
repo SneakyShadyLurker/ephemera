@@ -1,10 +1,5 @@
-import {
-  type Anatomy,
-  axillaryFascia,
-  type ButtMorph,
-  CONTACT_EPSILON,
-  type Mound,
-} from "../body/anatomy.ts";
+import { type Anatomy, axillaryFascia, CONTACT_EPSILON, type Mound } from "../body/anatomy.ts";
+import type { ButtMorph } from "../body/glutes.ts";
 import { type BodyModel, clamp, mix, smooth } from "../body/model.ts";
 import type { Composition, Person } from "../body/person.ts";
 import type { Tissue } from "./tissue.ts";
@@ -276,7 +271,12 @@ export function regionalMaterial(
       smooth(-0.095, -0.05, z) *
       smooth(0.065, 0.025, z) *
       smooth(0.005, 0.001, h);
+    // The upper fans share an attachment to the sacrum. Give the
+    // superficial layers an 8 ms restoring time there so palm pressure
+    // dissipates at the root instead of pulling the opposite cheek.
+    const sacral = z < 0 ? 125 ** 2 * lock * smooth(0.85, 0.93, y) : 0;
     fascialTether[i] =
+      sacral +
       axillaryTether[i]! +
       0.2 * AXILLARY_TETHER * rib +
       (scale.fold * fold) / (1 + (h / ((1.85 - 0.65 * scale.compliance) * scale.root)) ** 2) ** 2;

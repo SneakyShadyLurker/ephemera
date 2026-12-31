@@ -1,12 +1,5 @@
 import { DEFAULT_BUTT, DEFAULT_PROPORTIONS, FIGURE_RANGE } from "@ephemera/core";
-import {
-  Anatomy,
-  breastLandmark,
-  breasts,
-  FLAT_LANDMARK,
-  type Mound,
-  sculptButtocks,
-} from "../body/anatomy.ts";
+import { Anatomy, breastLandmark, breasts, FLAT_LANDMARK, type Mound } from "../body/anatomy.ts";
 import { type DensePortrait, prepareDense } from "../body/dense.ts";
 import { Faces, normal, random } from "../body/face.ts";
 import {
@@ -16,6 +9,7 @@ import {
   outlineRows,
   type Targets,
 } from "../body/fit.ts";
+import { sculptButtocks } from "../body/glutes.ts";
 import {
   type BodyModel,
   clamp,
@@ -696,13 +690,13 @@ export class Engine {
       if (d > 2e-11) wasValid[e] = 1;
     }
 
-    // Sculpt individual butt cheeks & deep intergluteal cleft onto weightless rest surface.
+    // Both sides share the fitted hip tape and settle under the same load.
     const explicitHips = person.girths?.hips !== undefined;
     const confidence = explicitHips ? 1 : pelvisConfidence(c.bmi);
     // An estimated tape leaves more freedom for the described local shape.
     // Keep the full circumference correction below for both sources.
     const sculptConstraint = explicitHips ? 1 : 0.5 * confidence;
-    sculptButtocks(anatomy, rest, buttMorph, male, sculptConstraint, c.hips);
+    sculptButtocks(model, rest, buttMorph, person, sculptConstraint, c.hips);
 
     // Inferred tapes already include the described seat. Keep its relief
     // and contours without adding the same volume a second time.

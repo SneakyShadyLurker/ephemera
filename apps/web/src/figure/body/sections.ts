@@ -1,10 +1,4 @@
-import type {
-  BreastShape,
-  ButtShape,
-  FigureIntimate,
-  NippleShape,
-  VulvaShape,
-} from "@ephemera/core";
+import type { BreastShape, ButtShape, NippleShape, VulvaShape } from "@ephemera/core";
 import type { OutlineRow } from "./fit.ts";
 import { clamp, smooth } from "./model.ts";
 
@@ -274,18 +268,6 @@ export const CHEST: Readonly<Record<BreastShape, ChestSection>> = {
     pitch: -0.01,
   },
 };
-
-/** Fade the intergluteal recess into the pelvic floor before the surface
- * turns under the pelvis. Both the bulk displacement and fine relief use
- * the same support in template coordinates (metres). */
-export const CLEFT = { low: 0.765, high: 0.818, shallow: 0.033, deep: 0.085 } as const;
-
-/** Same material line on the cage and the refined surface. */
-export function foldLevel(butt: FigureIntimate["butt"], male: number): number {
-  const offset =
-    butt.shape === "saggy" ? -0.012 : butt.shape === "heart" || butt.shape === "pear" ? -0.005 : 0;
-  return 0.75 + butt.lift * 0.024 + (1 - male) * offset;
-}
 
 type HipTrace = readonly [
   number,

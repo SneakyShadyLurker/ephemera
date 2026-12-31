@@ -6,6 +6,7 @@ import { Collider, type Grid } from "../body/collider.ts";
 import type { DensePortrait } from "../body/dense.ts";
 import type { EnsemblePart } from "../body/ensemble.ts";
 import { random } from "../body/face.ts";
+import { gluteLayout } from "../body/glutes.ts";
 import { type GroomedHair, prepareHair } from "../body/groom.ts";
 import { type BodyModel, clamp, FACIAL_STRIDE, inRegion } from "../body/model.ts";
 import {
@@ -21,7 +22,6 @@ import {
 import { type SkinSurfaceData, type Strands, skinSurfaceData } from "../body/plant.ts";
 import { type EvaluatedPose, Poser } from "../body/pose.ts";
 import { growPubic } from "../body/pubic.ts";
-import { foldLevel } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
 import { invertRigidMat4 } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
@@ -498,6 +498,7 @@ export class Figure {
       penis: penSpec,
       vulva: vulvSpec,
     } = spec.intimate;
+    const seat = gluteLayout(buttSpec, spec);
     const augmented = breastSpec.shape === "augmented";
     const breastFold = Math.min(
       1.65,
@@ -540,20 +541,14 @@ export class Figure {
       breastSculpt: uniform(
         new THREE.Vector2(breastSpec.ptosis, augmented ? 1 : breastSpec.firmness),
       ),
-      buttA: uniform(
+      hipFrame: uniform(this.hipsMount.shown.matrix),
+      gluteFold: uniform(new THREE.Vector4(seat.left.fold, seat.right.fold, seat.arc, seat.end)),
+      gluteDetail: uniform(
         new THREE.Vector4(
-          buttSpec.upperFullness,
-          buttSpec.lowerFullness,
-          buttSpec.projection,
-          buttSpec.cleftDepth,
-        ),
-      ),
-      buttB: uniform(
-        new THREE.Vector4(
-          buttSpec.width,
-          buttSpec.hipDip,
-          foldLevel(buttSpec, spec.male),
+          0.42 * seat.depth,
           buttSpec.dimples,
+          0.0036 * buttSpec.hipDip * (0.5 + buttSpec.lift),
+          1,
         ),
       ),
       areolaDome: uniform(0),
@@ -928,6 +923,11 @@ export class Figure {
     look.areolaRight.value.set(...areolaMetric(nippleAnchors[1], spec, -1));
     look.areolaRadius.value = shape.areolaRadius * spec.intimate.nipples.areolaScale;
     look.bust.value = shape.bust;
+    look.gluteDetail.value.w = clamp(
+      Math.sqrt((shape.height / 168) * (shape.hips / 96)),
+      0.85,
+      1.15,
+    );
     look.muscle.value = shape.composition.muscle;
     look.scalp.value =
       hair === null ? 0 : spec.hair.style === "Fade" ? 0.065 : spec.hair.sides < 0.008 ? 0.32 : 1;

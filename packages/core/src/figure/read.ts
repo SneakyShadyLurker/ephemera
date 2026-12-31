@@ -16,6 +16,7 @@ import {
   vulvaCues,
   withAppearanceCues,
   withoutDeniedMarks,
+  withoutSeatDescriptions,
 } from "./appearance.ts";
 import {
   DEFAULT_IMPLANT_ML,
@@ -25,10 +26,12 @@ import {
 } from "./conditions.ts";
 import { hairShape } from "./hair.ts";
 import {
+  NEGATED_SEAT,
   normalizeModifierParens,
   readIntimate,
+  readSeatCues,
+  SEAT_LANDMARK,
   splitClauses,
-  stripNegatedSeatText,
 } from "./intimate.ts";
 import type { FigureExtractSubject, FigureUserOverrides } from "./profile.ts";
 import { regionalReferences } from "./references.ts";
@@ -68,9 +71,8 @@ import {
   GROUP_WORDS,
   HAIR_COLOURS,
   PART_WORDS,
-  SEAT_GLUTE_WORDS,
   SEAT_NOUN,
-  SEAT_WORDS,
+  seatTerms,
   TINT_WORDS,
   TONE_WORDS,
   UNDERTONE_WORDS,
@@ -1315,11 +1317,8 @@ function partPhrases(text: string) {
 function readBuild(text: string): Build {
   const parts: Build[] = [];
   const cleaned = partPhrases(
-    stripNegatedBuild(bodyTerms(text))
-      .replace(
-        /\b(?:breasts?|chest|bust|buttocks?|butt|glutes?|ass|rear(?: end)?)\s*(?::\s*|\s+(?:is|are)\s+)[a-z -]+/gi,
-        " ",
-      )
+    withoutSeatDescriptions(stripNegatedBuild(bodyTerms(text)))
+      .replace(/\b(?:breasts?|chest|bust)\b\s*(?::\s*|\s+(?:is|are)\s+)[a-z -]+/gi, " ")
       .replace(
         /\b(?:heavy|full|round|thick|soft|large|big|broad),\s*(?=[a-z-]+ (?:breasts?|chest|hips|thighs|legs|arms|shoulders)\b)/gi,
         "",
@@ -1329,7 +1328,6 @@ function readBuild(text: string): Build {
     BODY_PART,
     (phrase, _with, listed?: string, plain?: string, offset = 0, source = "") => {
       const part = listed ?? plain ?? phrase;
-      if (SEAT_NOUN.test(part)) return " ";
       const before = source.slice(Math.max(0, offset - 28), offset);
       if (
         /\b(?:not|never|no|without|neither|nor)\s+(?:an?\s+)?$/i.test(before) ||
@@ -2130,29 +2128,36 @@ export function readFigure(
     ? partPhrases(bodyTerms(sheet.ass)).replace(BODY_PART, (part) =>
         SEAT_NOUN.test(part) ? part : " ",
       )
-    : sheet.ass;
-  const seatWords =
-    seatField.trim() ||
-    (SEAT_NOUN.test(sheet.build)
-      ? appearanceCues(sheet.build)
-          .filter((cue) => cue.field === "ass")
-          .map((cue) => cue.phrase)
-          .join(", ")
-      : "");
+    : seatTerms(sheet.ass).replace(/^\s*(?:dump[- ]?truck|cake)\s*$/i, "huge");
+  const buildSeat = SEAT_NOUN.test(seatTerms(sheet.build))
+    ? appearanceCues(sheet.build)
+        .filter((cue) => cue.field === "ass")
+        .map((cue) => cue.phrase)
+        .join(", ")
+    : "";
+  // Appearance cues carry positive phrases only. A denied silhouette in
+  // prose still constrains a stored suggestion or seeded fallback.
+  const exclusions = [...seatTerms(appearance).matchAll(NEGATED_SEAT)]
+    .filter(
+      (m) => (SEAT_NOUN.test(m[0]) || SEAT_LANDMARK.test(m[0])) && !noncurrent(m.input, m.index),
+    )
+    .map((m) => m[0]);
+  const seat = readSeatCues(
+    [cardSeat, seatField, buildSeat, ...exclusions],
+    bodyTerms(anchor.build),
+  );
   const build = { ...sheetBuild, ...direct };
   const statedHeight =
     card.height ??
     (extracted?.heightCm === undefined
       ? readHeight(anchor.height)
       : Math.round(extracted.heightCm));
-  const cleanAss = stripNegatedSeatText(seatWords);
-  const seat = firstOf(cardSeat, SEAT_WORDS) ?? firstOf(cleanAss, SEAT_WORDS) ?? 0;
   const waist = clamp(
     measuredOffset(direct.waist, extracted?.waistOffsetCm) ?? build.waist ?? 0,
     [-14, 24],
   );
   const hips = clamp(
-    measuredOffset(direct.hips, extracted?.hipsOffsetCm) ?? (build.hips ?? 0) + 0.6 * seat,
+    measuredOffset(direct.hips, extracted?.hipsOffsetCm) ?? (build.hips ?? 0) + 0.6 * seat.hips,
     [-12, 18],
   );
   const heightWords = readBuild(anchor.height).height;
@@ -2196,11 +2201,9 @@ export function readFigure(
     card,
     tapes,
   );
-  const cardGlutes = firstOf(cardSeat, SEAT_GLUTE_WORDS);
-  const localGlutes = firstOf(cleanAss, SEAT_GLUTE_WORDS);
   const regional = measuredTraits(
-    { ...sheetBuild.proportions, ...(localGlutes === undefined ? {} : { glutes: localGlutes }) },
-    { ...direct.proportions, ...(cardGlutes === undefined ? {} : { glutes: cardGlutes }) },
+    sheetBuild.proportions ?? {},
+    { ...direct.proportions, ...(seat.glutes === undefined ? {} : { glutes: seat.glutes }) },
     extracted?.proportions,
   );
   const proportions: FigureProportions = {
@@ -2279,9 +2282,9 @@ export function readFigure(
         : measures.augmented
           ? `augmented, ${breastsBase}`
           : breastsBase,
-    assText: seatWords,
-    cardSeat,
-    buildText: bodyTerms(anchor.build),
+    seat,
+    suggestedButt: extracted?.intimate?.butt,
+    buttShapeOverride: edits?.intimate?.buttShape,
     genitalsText: anchor.genitals,
     vulvaText: [vulvaCues(appearance), anchor.genitals].filter(Boolean).join(", "),
     suggestedVulva: extracted?.intimate?.vulva,

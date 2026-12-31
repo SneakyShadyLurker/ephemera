@@ -1,13 +1,20 @@
 import * as THREE from "three/webgpu";
 import { CONTACT_EPSILON, STERNAL_HALF } from "../body/anatomy.ts";
 import type { BodyModel } from "../body/model.ts";
-import { CLEFT } from "../body/sections.ts";
 import type { Work } from "../body/work.ts";
 import { areolaPucker3D, isBreastAreolaL5, montgomeryField } from "./areola.ts";
 import { blank } from "./blank.ts";
 import { expressionHeight, facialHeight, facialLevel } from "./facial.ts";
 import { foldPatch } from "./folds.ts";
 import { garment } from "./garment.ts";
+import {
+  floorLandmarks,
+  gluteRelief,
+  perinealChart,
+  perinealRelief,
+  placePerineum,
+  VERGE_Z,
+} from "./glutes.ts";
 import { mottled, specked } from "./mottle.ts";
 import { type N, projectNematicTensor, tangentBasis, tsl, type Uniform } from "./nodes.ts";
 import {
@@ -24,8 +31,6 @@ import { joinVulva, type VulvaBed } from "./vulva.ts";
 
 const {
   abs,
-  atan,
-  cos,
   dot,
   exp,
   float,
@@ -540,8 +545,11 @@ export function* buildMeshTopology(
         y = t4[p + 1]!,
         z = t4[p + 2]!;
       const sternum = x < 0.019 && z > 0.06 && y > 1.14 && y < 1.3;
-      const sacrum = x < 0.009 && z < -0.045 && y > 0.745 && y < 0.92;
-      if (sternum || sacrum) mask6[q] = 1;
+      // Concentrate the finest samples on the rolled margin under the
+      // pelvis. The broad cheeks use their existing L4 and L5 rings.
+      const sacrum = x < 0.004 && z < -0.05 && y > 0.78 && y < 0.92;
+      const verge = x < 0.007 && Math.abs(z - VERGE_Z) < 0.011 && y > 0.752 && y < 0.805;
+      if (sternum || sacrum || verge) mask6[q] = 1;
     }
     const six = yield* subdivideRegion(five.quads, five.count, mask6, five.interiorChild);
     // Collapse regional levels L3..L6 into one L2 -> Final sparse operator so GPU refinement
@@ -1123,14 +1131,6 @@ export class Weave {
   }
 }
 
-/** Keep the crease on the posterior surface, clear of the pelvic floor. */
-function cleftSupport(r: N, female: N): N {
-  const support = smoothstep(CLEFT.shallow, CLEFT.deep, r.z.negate()).mul(
-    smoothstep(CLEFT.low, CLEFT.high, r.y),
-  );
-  return mix(1, support, female);
-}
-
 /** One support region for the static relief, its live shift and the map.
  * Fade before every boundary, even when a broad chart reaches the ribs. */
 export function areolaPatch(relief: Relief, r: N, trunk: N) {
@@ -1211,10 +1211,12 @@ export interface Relief {
   breastFold: Uniform<number>;
   /** Position and sharpness of the lower fold (ptosis, firmness). */
   breastSculpt: Uniform<THREE.Vector2>;
-  /** Buttock sculpting parameters A: (upperFullness, lowerFullness, projection, cleftDepth). */
-  buttA: Uniform<THREE.Vector4>;
-  /** Buttock sculpting parameters B: (width, hipDip, fold height, dimples). */
-  buttB: Uniform<THREE.Vector4>;
+  /** Rotation of the pelvis relative to the fitted pose. */
+  hipFrame: Uniform<THREE.Matrix4>;
+  /** Lower attachment heights (left, right), curvature and lateral end. */
+  gluteFold: Uniform<THREE.Vector4>;
+  /** Fold depth, dimples, upper muscle relief and pelvic floor width scale. */
+  gluteDetail: Uniform<THREE.Vector4>;
   /** Prominence of Montgomery's tubercles (0.10 to 1.0). */
   montgomery: Uniform<number>;
   /** Nipple-areola surface controls: (borderSoftness, texture, puffiness, firmness). */
@@ -1269,6 +1271,7 @@ export class Surface {
   private readonly fullRingMask = uniform(0xffff, "uint");
   private readonly bands: readonly SkinBand[] | null;
   private readonly model: BodyModel;
+  private readonly floor: ReturnType<typeof floorLandmarks>;
 
   /** A surface with no shape yet: `wear` gives it one. */
   constructor(
@@ -1280,6 +1283,7 @@ export class Surface {
   ) {
     const { count } = weave;
     this.model = model;
+    this.floor = floorLandmarks(model);
     this.bands = weave.bands;
     this.ringOffset = weave.ringOffset;
     this.position = blank(renderer, 2 * count);
@@ -1483,8 +1487,8 @@ export class Surface {
       areolaRadius,
       bust,
       breastFold,
-      buttA,
-      buttB,
+      gluteFold,
+      gluteDetail,
       montgomery,
       nippleProps,
       areolaDome,
@@ -1629,110 +1633,18 @@ export class Surface {
 
         // Bare gluteal, pelvic, inguinal, and perianal L4/L5 sculpting (trunk pelvic band only).
         If(trunk.greaterThan(0).and(r.y.greaterThan(0.66)).and(r.y.lessThan(1.02)), () => {
-          If(r.z.lessThan(-0.012), () => {
-            const backPelvis = smoothstep(-0.012, -0.052, r.z).mul(trunk);
-            const buttLower = buttA.y;
-            const buttProj = buttA.z;
-            const cleftScale = buttA.w.mul(cleftSupport(r, female));
-            const foldBase = buttB.z;
-            const dimpleAmt = buttB.w;
-
-            // Tight two-scale V-shaped intergluteal crease running continuously down between the thighs
-            // (zero wide trench, zero parallel rail ridges, zero bottom skin bridge).
-            const cleftBand = smoothstep(0.692, 0.728, r.y).mul(smoothstep(0.935, 0.885, r.y));
-            const cleftBevel = exp(sq(r.x.div(0.0072)).negate())
-              .mul(cleftBand)
-              .mul(backPelvis);
-            const cleftInner = exp(sq(r.x.div(0.0038)).negate())
-              .mul(smoothstep(0.696, 0.732, r.y))
-              .mul(smoothstep(0.918, 0.875, r.y))
-              .mul(backPelvis);
-            const cleftDepthBase = mix(float(0.84), float(1.06), female).mul(cleftScale);
-            h.subAssign(
-              cleftBevel.mul(0.0028).add(cleftInner.mul(0.0055)).mul(cleftDepthBase).mul(bare),
-            );
-
-            // Individual left & right medial-cheek hemispheres swelling closely toward the tight V-cleft.
-            const cheekGate = smoothstep(0.004, 0.018, abs(r.x));
-            const cheekCenterY = foldBase.add(0.082);
-            const pole = smoothstep(cheekCenterY.sub(0.04), cheekCenterY.add(0.04), r.y);
-            const span = mix(buttLower, buttA.x, pole).mul(0.018).add(0.048);
-            const gluteCheek = exp(
-              sq(abs(r.x).sub(0.056).div(buttB.x.mul(0.014).add(0.034)))
-                .add(sq(r.y.sub(cheekCenterY).div(span)))
-                .negate(),
-            )
-              .mul(cheekGate)
-              .mul(smoothstep(-0.036, -0.082, r.z))
-              .mul(trunk);
-            h.addAssign(
-              gluteCheek
-                .mul(mix(0.0018, 0.0036, female))
-                .mul(buttProj.clamp(0.55, 1.4))
-                .mul(bare),
-            );
-
-            // Natural curved crescent infragluteal fold (smooth under-cheek crease, no pinched lip).
-            const foldY = foldBase.add(sq(abs(r.x).sub(0.052).div(0.072)).mul(0.012)).toVar();
-            const foldMask = smoothstep(0.012, 0.034, abs(r.x))
-              .mul(smoothstep(0.136, 0.095, abs(r.x)))
-              .mul(smoothstep(-0.026, -0.068, r.z))
-              .mul(trunk);
-            const foldGroove = exp(sq(r.y.sub(foldY).div(0.0068)).negate())
-              .mul(0.6)
-              .add(exp(sq(r.y.sub(foldY).div(0.014)).negate()).mul(0.4))
-              .mul(foldMask);
-            const foldStrength = mix(0.0026, 0.0046, female).mul(
-              buttLower.mul(0.6).add(buttProj.mul(0.4)).clamp(0.45, 1.38),
-            );
-            h.subAssign(foldGroove.mul(foldStrength).mul(bare));
-
-            // Sacral triangle & Dimples of Venus above the intergluteal apex.
-            const dimples = exp(
-              sq(abs(r.x).sub(0.041).div(0.0105))
-                .add(sq(r.y.sub(0.942).div(0.0115)))
-                .negate(),
-            )
-              .mul(smoothstep(-0.038, -0.078, r.z))
-              .mul(trunk);
-            const sacralFlat = exp(
-              sq(r.x.div(0.028))
-                .add(sq(r.y.sub(0.945).div(0.018)))
-                .negate(),
-            )
-              .mul(smoothstep(-0.038, -0.078, r.z))
-              .mul(trunk);
-            h.subAssign(dimples.mul(0.0026).mul(dimpleAmt).add(sacralFlat.mul(0.0009)).mul(bare));
-
-            // Sub-millimeter L5 perianal verge & delicate radial mucosal pleats on the measured inferior perineal floor
-            // landmark (0, 0.782, -0.026): concealed anteriorly behind closed standing cheeks, never on posterior wall.
-            const paDx = r.x;
-            const paDy = r.y.sub(0.782);
-            const paR = sqrt(
-              sq(paDx)
-                .add(sq(paDy))
-                .add(sq(r.z.add(0.026).mul(0.8))),
-            );
-            const perianalZone = smoothstep(0.0115, 0.0035, paR)
-              .mul(smoothstep(-0.041, -0.031, r.z))
-              .mul(smoothstep(-0.012, -0.02, r.z))
-              .mul(trunk)
-              .mul(bare)
-              .toVar();
-            If(perianalZone.greaterThan(0), () => {
-              const verge = exp(sq(paR.div(0.0052)).negate());
-              const paAng = atan(paDy, paDx.add(1e-6));
-              const radialRing = smoothstep(0.0018, 0.0045, paR).mul(
-                smoothstep(0.0125, 0.0075, paR),
-              );
-              const pleats = sin(paAng.mul(12))
-                .mul(0.6)
-                .add(cos(paAng.mul(18).add(1.1)).mul(0.4))
-                .mul(radialRing)
-                .mul(0.00038);
-              h.subAssign(verge.mul(0.0028).sub(pleats).mul(perianalZone));
-            });
+          If(r.z.lessThan(-0.026), () => {
+            h.addAssign(gluteRelief(r, gluteFold, gluteDetail).mul(trunk).mul(bare));
           });
+          If(
+            abs(r.x)
+              .lessThan(0.013)
+              .and(abs(r.z.sub(VERGE_Z)).lessThan(0.016)),
+            () => {
+              const { uv, radius, weight } = perinealChart(r);
+              h.addAssign(perinealRelief(uv, radius, seed).mul(weight).mul(trunk).mul(bare));
+            },
+          );
 
           // Bilateral inguinal V-creases (mons/groin boundary).
           If(r.z.greaterThan(0.055), () => {
@@ -1914,6 +1826,16 @@ export class Surface {
           const travel = min(depth, gap).mul(side).mul(free).div(dot(plane.xyz, plane.xyz));
           displaced.subAssign(plane.xyz.mul(travel));
         });
+        placePerineum(
+          r,
+          displaced,
+          h,
+          smooth,
+          this.floor,
+          relief.hipFrame,
+          relief.gluteDetail.w,
+          bare,
+        );
         if (relief.vulvaBed) joinVulva(relief.vulvaBed, r, displaced, bare);
         // The cage carries pressure. Interpolation and fine relief must
         // respect the same ground plane as the two mobile layers.

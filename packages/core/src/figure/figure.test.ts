@@ -291,6 +291,37 @@ describe("the body", () => {
     });
     expect(drawn({ build: "tall with a tiny waist" }).height).toBeGreaterThan(plain.height);
     expect(drawn({ ass: "plump" }).weight).toBe(plain.weight);
+    for (const build of ["petite", "tiny", "tall and slim"]) {
+      const frame = drawn({ build });
+      expect(drawn({ build: `${build}, big butt` })).toMatchObject({
+        height: frame.height,
+        weight: frame.weight,
+        proportions: { glutes: 1 },
+      });
+    }
+    for (const build of [
+      "slim with a fat, very round booty",
+      "slim, plump, round buttocks",
+      "slim; her butt is big, round, and a little plump",
+    ])
+      expect(drawn({ build }), build).toMatchObject({
+        weight: drawn({ build: "slim" }).weight,
+        intimate: { butt: { shape: "round" } },
+        proportions: { glutes: 1 },
+      });
+    expect(fromText("Her butt is big, small and narrow waist.")).toMatchObject({
+      waist: fromText("Small and narrow waist.").waist,
+      proportions: { glutes: 1 },
+    });
+    expect(fromText("Her butt is big and pear-shaped, large breasts.").intimate).toMatchObject({
+      butt: { shape: "pear" },
+      breasts: { shape: fromText("Large breasts.").intimate.breasts.shape },
+    });
+    expect(drawn({ ass: "a little plump" }).proportions.glutes).toBeGreaterThan(0);
+    expect(drawn({ ass: "a little bubble butt" }).proportions.glutes).toBeLessThan(0);
+    expect(fromText("Her dark hair is tied in two tight buns.").intimate.butt).toEqual(
+      fromText("").intimate.butt,
+    );
     for (const text of [
       "She used to have wide hips and thick thighs.",
       "A tattoo of a skinny woman on her thigh.",
@@ -541,8 +572,13 @@ describe("the anatomy", () => {
     ["breasts", "nipples", "nipples (inverted)", "inverted"],
     ["breasts", "nipples", "huge saucer plate areolas", "saucer"],
     ["ass", "butt", "high bubble butt with upper shelf", "bubble"],
+    ["ass", "butt", "cute little peachy tush", "heart"],
+    ["ass", "butt", "H-shaped derrière", "square"],
+    ["ass", "butt", "inverted triangle", "vShape"],
+    ["ass", "butt", "buns of steel", "athletic"],
     ["ass", "butt", "round, sagging buttocks", "saggy"],
     ["ass", "butt", "toned but flat glutes", "flat"],
+    ["ass", "butt", "wide hips, almost no ass", "flat"],
     ["ass", "butt", "pear-shaped butt, not a huge bubble butt", "pear"],
     ["genitals", "vulva", "labia minora neatly tucked inside the labia majora", "closed"],
     ["genitals", "vulva", "vulva open at the top", "horseshoe"],

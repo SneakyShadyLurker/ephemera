@@ -8,6 +8,19 @@ import type {
   NippleShape,
   VulvaShape,
 } from "./spec.ts";
+import {
+  firstOf,
+  hasSeatSize,
+  SEAT_GLUTE_WORDS,
+  SEAT_IMPLIED,
+  SEAT_MODIFIER,
+  SEAT_NOUN,
+  SEAT_SHAPES,
+  SEAT_VERY_FULL,
+  SEAT_WORDS,
+  seatDegrees,
+  type Words,
+} from "./words.ts";
 
 /*
  * Parses intimate anatomical variations (nipples/areolae, penis/scrotum, and
@@ -789,71 +802,78 @@ export function buttShapePreset(shape: ButtShape): ButtPreset {
   return { ...BUTT_PRESETS[shape] };
 }
 
-const BUTT_SHAPE_PATTERNS: readonly (readonly [ButtShape, RegExp])[] = [
-  ["bubble", /\b(?:bubble|shelf|high[- ]?set|perky[- ]?round|popping|brazillian|bbl)\b/i],
-  [
-    "heart",
-    /\b(?:heart[- ]?shaped|upside[- ]?down\s*heart|inverted\s*heart|a[- ]?shaped?|peach(?:y)?)\b/i,
-  ],
-  ["pear", /\b(?:pear[- ]?shaped|bottom[- ]?heavy|wide[- ]?bottom|plump[- ]?lower)\b/i],
-  ["square", /\b(?:square|h[- ]?shaped?|boxy|straight[- ]?hipped)\b/i],
-  ["vShape", /\b(?:v[- ]?shaped?|inverted\s*triangle|tapered)\b/i],
-  [
-    "saggy",
-    /\b(?:sagg(?:y|ing)|droop(?:y|ing)|low[- ]?hanging|relaxed|soft[- ]?heavy|pendulous|teardrop)\b/i,
-  ],
-  // Sag changes the contour. Otherwise a named shape takes priority
-  // over muscle tone, as in "firm round" or "toned but flat".
-  ["flat", /\b(?:flat|pancake)\b/i],
-  ["round", /\b(?:round(?:ed)?|apple)\b/i],
-  ["athletic", /\b(?:athletic|muscular|toned|sculpted|firm|tight|squat(?:ter)?|fit|strong)\b/i],
-  ["flat", /\b(?:slight|no\s*ass|no\s*butt|minimal|narrow|tiny|bony)\b/i],
-  [
-    "round",
-    /\b(?:full(?:er)?|ample|voluminous|plump|curvy|juicy|thick|thicc|generous|big(?:ger)?|large|huge|massive)\b/i,
-  ],
-];
-
-/** Also recognize these words when the description is in a longer sentence. */
-export const isSeatShape = (word: string) => BUTT_SHAPE_PATTERNS.some(([, re]) => re.test(word));
-
-/** Explicit silhouette-only patterns for hard negation exclusion (size-only cues never veto an independent positive shape). */
-const BUTT_SHAPE_EXCLUSION_PATTERNS: readonly (readonly [ButtShape, RegExp])[] = [
-  ["bubble", /\b(?:bubble|shelf|high[- ]?set|perky[- ]?round|popping|brazillian|bbl)\b/i],
-  [
-    "heart",
-    /\b(?:heart[- ]?shaped|upside[- ]?down\s*heart|inverted\s*heart|a[- ]?shaped?|peach(?:y)?)\b/i,
-  ],
-  ["pear", /\b(?:pear[- ]?shaped|bottom[- ]?heavy|wide[- ]?bottom|plump[- ]?lower)\b/i],
-  ["square", /\b(?:square|h[- ]?shaped?|boxy|straight[- ]?hipped)\b/i],
-  ["vShape", /\b(?:v[- ]?shaped?|inverted\s*triangle|tapered)\b/i],
-  ["athletic", /\b(?:athletic|muscular|toned|sculpted|firm|tight|squat(?:ter)?|fit|strong)\b/i],
-  [
-    "saggy",
-    /\b(?:sagg(?:y|ing)|droop(?:y|ing)|low[- ]?hanging|relaxed|soft[- ]?heavy|pendulous|teardrop)\b/i,
-  ],
-  ["flat", /\b(?:flat|pancake|no\s*ass|no\s*butt)\b/i],
-  ["round", /\b(?:round(?:ed)?|apple)\b/i],
-];
-
-const NEG_BUTT_TERM =
-  "(?:upside[- ]?down\\s*heart|inverted\\s*heart|inverted\\s*triangle|perky[- ]?round|straight[- ]?hipped|wide[- ]?bottom|plump[- ]?lower|soft[- ]?heavy|venus\\s*dimples?|back\\s*dimples?|violin[- ]?hips?|hip[- ]?dips?|dimples?|bubble|shelf|high[- ]?set|popping|brazillian|bbl|heart[- ]?shaped|a[- ]?shaped?|peach(?:y)?|pear[- ]?shaped|bottom[- ]?heavy|square|h[- ]?shaped?|boxy|v[- ]?shaped?|tapered|athletic|muscular|toned|sculpted|firm|tight|squat(?:ter)?|fit|strong|sagg(?:y|ing)|droop(?:y|ing)|low[- ]?hanging|relaxed|pendulous|teardrop|flat|pancake|slight|minimal|narrow|small|slim|petite|tiny|bony|round(?:ed)?|apple|full(?:er)?|ample|protruding|projecting|pronounced|voluminous|plump|curvy|juicy|thick|thicc|generous|wide|prominent|shapely|big(?:ger)?|large|huge|massive|enormous|gigantic|phat|perky|pert|high|lifted|soft|plush|heavy|low[- ]?set)";
-const NEG_BUTT_NOUN = "(?:butt(?:ocks?)?|ass|rear|glutes?|behind|bottom|hips?)";
+export const SEAT_LANDMARK = /\b(?:(?:venus|back)\s*dimples?|violin[- ]?hips?|hip[- ]?dips?)\b/i;
+const NEG_BUTT_TERM = `(?:${SEAT_MODIFIER.source}|${SEAT_LANDMARK.source}|\\bdimples?\\b)`;
+const NEG_BUTT_NOUN = `(?:${SEAT_NOUN.source}|behind|hips?)`;
 const NEG_BUTT_ITEM = `(?:${NEG_BUTT_TERM})(?:\\s+${NEG_DET}(?:${NEG_BUTT_TERM}))*(?:\\s+${NEG_BUTT_NOUN})?`;
-const NEG_BUTT_RE = new RegExp(
-  `\\b(?:not|never|no|without|neither)\\s+${NEG_DET}(${NEG_BUTT_ITEM}(?:\\s+(?:or|nor)\\s+${NEG_DET}${NEG_BUTT_ITEM})*)\\b`,
+// Keep the owner of "her butt is not flat" in the match. Unqualified
+// denials such as "not flat" elsewhere may refer to a different part.
+const SEAT_PREDICATE = `(?:${SEAT_NOUN.source}\\s+(?:is|are|looks?|seems?)\\s+)?`;
+export const NEGATED_SEAT = new RegExp(
+  `${SEAT_PREDICATE}\\b(?:not|never|no|without|neither)\\s+${NEG_DET}(${NEG_BUTT_ITEM}(?:\\s+(?:or|nor)\\s+${NEG_DET}${NEG_BUTT_ITEM})*)\\b`,
   "gi",
 );
 
-/** Strips negated seat/glute descriptors so size and shape tables never fire on excluded terms. */
-export function stripNegatedSeatText(text: string): string {
-  return text.replace(NEG_BUTT_RE, " ");
+/** Resolve each trait from the card, seat field and regional build phrase
+ * in that order. A size in one field can qualify a shape in another. */
+export function readSeatCues(sources: readonly string[], buildText: string) {
+  const excluded = new Set<ButtShape>();
+  const softExcluded = new Set<ButtShape>();
+  let negatedHipDip = false;
+  let negatedDimples = false;
+  let negatedPerky = false;
+  let negatedSaggy = false;
+  const cleanSource = (src: string, region = true) =>
+    src.replace(NEGATED_SEAT, (full) => {
+      if (/\b(?:hip[- ]?dips?|violin[- ]?hips?)\b/i.test(full)) negatedHipDip = true;
+      if (/\bdimples?\b/i.test(full)) negatedDimples = true;
+      if (!region && !SEAT_NOUN.test(full)) return " ";
+      for (const [re, candidate] of SEAT_SHAPES) {
+        if (re.test(full)) excluded.add(candidate);
+      }
+      for (const [re, candidate] of SEAT_IMPLIED) {
+        if (re.test(full)) softExcluded.add(candidate);
+      }
+      if (/\b(?:perky|pert|firm|tight|high[- ]?set|lifted)\b/i.test(full)) negatedPerky = true;
+      if (/\b(?:sagg(?:y|ing)|droop(?:y|ing)|low[- ]?hanging|pendulous)\b/i.test(full))
+        negatedSaggy = true;
+      return " ";
+    });
+
+  const phrases = sources.map((text) => cleanSource(seatDegrees(text)));
+  const cleanedBuild = cleanSource(buildText, false);
+  const size = phrases.find(hasSeatSize) ?? "";
+  const measured = (words: Words<number>) =>
+    firstOf(size, words) ??
+    phrases.map((text) => firstOf(text, words)).find((v) => v !== undefined);
+  const family = (words: Words<ButtShape>) => {
+    for (const text of phrases) {
+      const match = words.find(([re, candidate]) => !excluded.has(candidate) && re.test(text));
+      if (match) return match[1];
+    }
+    return undefined;
+  };
+  return {
+    named: family(SEAT_SHAPES),
+    implied: family(SEAT_IMPLIED),
+    hips: measured(SEAT_WORDS) ?? 0,
+    glutes: measured(SEAT_GLUTE_WORDS),
+    veryFull: SEAT_VERY_FULL.test(size),
+    cleanedAss: phrases.join(", "),
+    cleanedBuild,
+    excluded,
+    softExcluded,
+    negatedHipDip,
+    negatedDimples,
+    negatedPerky,
+    negatedSaggy,
+  };
 }
 
 function readButt(
-  assText: string,
-  cardSeat: string,
-  buildText: string,
+  seat: ReturnType<typeof readSeatCues>,
+  suggested: Partial<FigureIntimate["butt"]> | undefined,
+  override: ButtShape | undefined,
   male: number,
   glutesSd: number,
   age: number,
@@ -871,34 +891,23 @@ function readButt(
   const rLift = rand();
   const rDimple = rand();
 
-  const excluded = new Set<ButtShape>();
-  const softExcluded = new Set<ButtShape>();
-  let negatedHipDip = false;
-  let negatedDimples = false;
-  let negatedPerky = false;
-  let negatedSaggy = false;
-  const cleanSource = (src: string) =>
-    src.replace(NEG_BUTT_RE, (full) => {
-      for (const [candidate, re] of BUTT_SHAPE_EXCLUSION_PATTERNS) {
-        if (re.test(full)) excluded.add(candidate);
-      }
-      for (const [candidate, re] of BUTT_SHAPE_PATTERNS) {
-        if (re.test(full)) softExcluded.add(candidate);
-      }
-      if (/\b(?:hip[- ]?dips?|violin[- ]?hips?)\b/i.test(full)) negatedHipDip = true;
-      if (/\b(?:dimples?|venus\s*dimples?|back\s*dimples?)\b/i.test(full)) negatedDimples = true;
-      if (/\b(?:perky|pert|firm|tight|high[- ]?set|lifted)\b/i.test(full)) negatedPerky = true;
-      if (/\b(?:sagg(?:y|ing)|droop(?:y|ing)|low[- ]?hanging|pendulous)\b/i.test(full))
-        negatedSaggy = true;
-      return " ";
-    });
-
-  const cleanedAss = `${cardSeat} ${cleanSource(assText)}`;
-  const cleanedBuild = cleanSource(buildText);
-
-  const named = (words: string) =>
-    BUTT_SHAPE_PATTERNS.find(([candidate, re]) => !excluded.has(candidate) && re.test(words))?.[0];
-  let shape = named(cardSeat) ?? named(cleanedAss);
+  const {
+    cleanedAss,
+    cleanedBuild,
+    excluded,
+    softExcluded,
+    negatedHipDip,
+    negatedDimples,
+    negatedPerky,
+    negatedSaggy,
+  } = seat;
+  // Choose the family once, before applying the seeded proportions.
+  const inferred = suggested?.shape;
+  let shape =
+    override ??
+    seat.named ??
+    (inferred && !excluded.has(inferred) ? inferred : undefined) ??
+    seat.implied;
   // Fall back to explicit butt/silhouette cues from build ("pear-shaped", "hourglass", "athletic") when ass is quiet.
   if (shape === undefined) {
     if (!excluded.has("pear") && /\b(?:pear|spoon)[- ]?shaped\b/i.test(cleanedBuild))
@@ -978,19 +987,29 @@ function readButt(
   let lowerFullness = preset.lowerFullness + (rLower - 0.5) * 0.14 + gluteBoost * 0.1;
   let projection = preset.projection + (rProj - 0.5) * 0.16 + gluteBoost * 0.14 - maleShift;
   let width = preset.width + (rWidth - 0.5) * 0.12 + gluteBoost * 0.05 - maleShift * 0.8;
-  let hipDip = preset.hipDip + (rDip - 0.5) * 0.16 + male * 0.12;
+  // A sparse extraction without a family cannot describe an explicit
+  // silhouette. A manual selection always gets its own fitted proportions.
+  const detail =
+    override === undefined &&
+    (inferred === shape || (inferred === undefined && seat.named === undefined))
+      ? suggested
+      : undefined;
+  let hipDip = detail?.hipDip ?? preset.hipDip + (rDip - 0.5) * 0.16 + male * 0.12;
   let cleftDepth = preset.cleftDepth + (rCleft - 0.5) * 0.14 + Math.max(0, gluteBoost) * 0.08;
   let lift =
     preset.lift +
     (rLift - 0.5) * 0.1 -
     ageDrop * (shape === "athletic" || shape === "bubble" ? 0.08 : 0.18);
-  let dimples = preset.dimples + (rDimple - 0.5) * 0.22;
+  let dimples = detail?.dimples ?? preset.dimples + (rDimple - 0.5) * 0.22;
 
   if (!negatedPerky && /\b(?:perky|pert|high|lifted|firm|tight)\b/i.test(cleanedAss)) {
     lift = Math.max(lift, 0.22 + 0.08 * rLift);
     upperFullness += 0.1;
   }
-  if (!negatedSaggy && /\b(?:soft|plush|heavy|low[- ]?set)\b/i.test(cleanedAss)) {
+  if (
+    !negatedSaggy &&
+    /\b(?:soft|plush|fat|jiggly|(?<!top-)heavy|low[- ]?set)\b/i.test(cleanedAss)
+  ) {
     lowerFullness += 0.12;
     lift -= 0.1;
   }
@@ -1010,7 +1029,7 @@ function readButt(
   } else if (negatedDimples) {
     dimples = Math.min(dimples, 0.14);
   }
-  if (/\b(?:huge|massive|enormous|gigantic|phat)\b/i.test(cleanedAss)) {
+  if (seat.veryFull) {
     projection += 0.2;
     lowerFullness += 0.12;
     width += 0.1;
@@ -1018,15 +1037,15 @@ function readButt(
   }
 
   return {
-    shape,
-    upperFullness: clamp(upperFullness, 0.45, 1.48),
-    lowerFullness: clamp(lowerFullness, 0.55, 1.5),
-    projection: clamp(projection, 0.55, 1.55),
-    width: clamp(width, 0.72, 1.38),
+    upperFullness: clamp(detail?.upperFullness ?? upperFullness, 0.45, 1.48),
+    lowerFullness: clamp(detail?.lowerFullness ?? lowerFullness, 0.55, 1.5),
+    projection: clamp(detail?.projection ?? projection, 0.55, 1.55),
+    width: clamp(detail?.width ?? width, 0.72, 1.38),
     hipDip: clamp(hipDip, 0.0, 1.0),
-    cleftDepth: clamp(cleftDepth, 0.55, 1.5),
-    lift: clamp(lift, -0.45, 0.45),
+    cleftDepth: clamp(detail?.cleftDepth ?? cleftDepth, 0.55, 1.5),
+    lift: clamp(detail?.lift ?? lift, -0.45, 0.45),
     dimples: clamp(dimples, 0.1, 1.0),
+    shape,
   };
 }
 
@@ -2784,9 +2803,9 @@ function readVulva(
 /** Reads complete intimate anatomy parameters for a character from card fields and stable seed. */
 export function readIntimate(input: {
   breastsText: string;
-  assText?: string;
-  cardSeat?: string;
-  buildText?: string;
+  seat: ReturnType<typeof readSeatCues>;
+  suggestedButt?: Partial<FigureIntimate["butt"]> | undefined;
+  buttShapeOverride?: ButtShape | undefined;
   genitalsText: string;
   vulvaText: string;
   suggestedVulva?: Partial<FigureIntimate["vulva"]> | undefined;
@@ -2809,9 +2828,9 @@ export function readIntimate(input: {
     anatomy: resolveAnatomy(input.genitalsText, input.male),
     breasts: readBreasts(input.breastsText, input.breastMl, input.age, input.activity, input.seed),
     butt: readButt(
-      input.assText ?? "",
-      input.cardSeat ?? "",
-      input.buildText ?? "",
+      input.seat,
+      input.suggestedButt,
+      input.buttShapeOverride,
       input.male,
       input.glutesSd ?? 0,
       input.age,

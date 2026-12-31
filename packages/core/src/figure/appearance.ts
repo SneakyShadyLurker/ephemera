@@ -1,7 +1,7 @@
 import { castFieldLimit } from "../cast/limits.ts";
 import type { CastAnchor, CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
-import { isSeatShape, vulvaContinuation } from "./intimate.ts";
+import { vulvaContinuation } from "./intimate.ts";
 import {
   BUILD_WORDS,
   bodyTerms,
@@ -12,10 +12,15 @@ import {
   firstOf,
   HAIR_COLOURS,
   HAIR_LENGTHS,
+  hasSeatSize,
   PART_WORDS,
-  SEAT_GLUTE_WORDS,
+  SEAT_FULL,
+  SEAT_MODIFIER,
   SEAT_NOUN,
+  SEAT_VERY_FULL,
+  SEAT_WORD,
   SEAT_WORDS,
+  seatDegrees,
   TIE_WORDS,
   TINT_WORDS,
   TONE_WORDS,
@@ -96,6 +101,8 @@ const NOUNS = {
   hair: /\bhair\b/i,
 };
 type Field = keyof typeof NOUNS;
+const fieldOf = (noun: string) =>
+  (Object.keys(NOUNS) as Field[]).find((key) => NOUNS[key].test(noun));
 const FEATURES = new RegExp(
   Object.values(NOUNS)
     .map((re) => re.source)
@@ -176,12 +183,7 @@ function describes(field: Field, noun: string, word: string): boolean {
         ? firstOf(`${word} ${noun}`, BUILD_WORDS) !== undefined
         : firstOf(`${word} ${noun}`, PART_WORDS) !== undefined;
     case "ass":
-      return (
-        firstOf(word, SEAT_WORDS) !== undefined ||
-        firstOf(word, SEAT_GLUTE_WORDS) !== undefined ||
-        isSeatShape(word) ||
-        /^(?:lifted|high|low|soft|pert|compact)$/.test(word)
-      );
+      return SEAT_MODIFIER.test(word);
     case "breasts":
       if (NIPPLE_APPEARANCE_NOUN.test(noun)) return NIPPLE_CUE_MOD.test(word);
       return (
@@ -253,7 +255,7 @@ interface AppearanceCue {
 function compound(field: Field, noun: string, word: string) {
   return (
     (field === "face" && faceModifier(noun, word)) ||
-    (field === "ass" && /^(?:high|low)-set$/.test(word)) ||
+    (field === "ass" && SEAT_WORD.test(word)) ||
     /^(?:(?:bell|pear|apple|oval|spoon|triangle|rectangle|diamond|heart|almond|v|cone|bullet)-shaped|inverted-triangle|(?:top|bottom)-hourglass|(?:close|deep|wide|narrow)-set|nipped-in|high-bridged|heavy-lidded|sun-kissed|dime-sized|silver-dollar|dinner-plate|low-profile|wide-based|soft-edged|barely-raised|pebble-hard|pencil-eraser|grade-i{1,3})$/.test(
       word,
     ) ||
@@ -295,7 +297,7 @@ function hairModifiers(tail: string): string {
 // Short descriptions can be complete without a noun ("She is tall and
 // waifish"). Accept only a whole list of known descriptors at the start
 // of a sentence. Never treat "thick hair" or "slim arms" as body mass.
-function standaloneBuild(clause: string): string | undefined {
+function standaloneBuild(clause: string, besideSeat = false): string | undefined {
   const head = clause
     .trimStart()
     .slice(0, 100)
@@ -319,6 +321,7 @@ function standaloneBuild(clause: string): string | undefined {
     !words.some(
       (word) =>
         firstOf(word, BUILD_WORDS)?.hips !== undefined ||
+        (besideSeat && frameItem(word)) ||
         /^(?:tall|short|lanky|slim|lean|slender|athletic|lithe|wiry|muscular|toned|waif(?:ish|[-]?like)?|skinny|thin|willowy|petite|stocky|burly|curvy|curvaceous|plump|overweight|obese|stout|portly|hefty|corpulent|heavy|chunky|beefy|bulky|tubby|frail|underweight|skeletal)$/.test(
           word,
         ),
@@ -328,13 +331,128 @@ function standaloneBuild(clause: string): string | undefined {
   return words.join(" ");
 }
 
+// A bare list can name stature, build and regional shape in succession.
+// In the absence of an explicit subject, leave size and softness with
+// the noun ("slim, plump, round buttocks").
+function frameItem(item: string, stated = false) {
+  const words = item
+    .trim()
+    .split(/\s+(?:and\s+)?/i)
+    .filter((word) => !DEGREE.test(word));
+  return (
+    words.length > 0 &&
+    words.every(
+      (word) =>
+        firstOf(word, BUILD_WORDS) !== undefined &&
+        (stated || !(SEAT_FULL.test(word) || /^(?:small|soft|firm|shapely)$/i.test(word))),
+    )
+  );
+}
+
+function seatPrefix(before: string) {
+  let start = before.length;
+  for (let i = 0; i < 6; i++) {
+    const m = /\b([a-z]+(?:-[a-z]+)?),?[ \t]+$/i.exec(before.slice(0, start));
+    if (!m?.[1] || !(SEAT_WORD.test(m[1]) || DEGREE.test(m[1]) || /^and$/i.test(m[1]))) break;
+    start = m.index;
+  }
+  // A conjunction at the edge belongs to the preceding list, as in
+  // "tall and slim, big butt".
+  let prefix = before.slice(start).replace(/^and[ \t]+/i, "");
+  const intro = before.slice(0, before.length - prefix.length);
+  if (/\b(?:with|an?|their|his|her|has|have|having|features?|sports?)\s+$/i.test(intro))
+    return prefix;
+  let statedBuild = /\b(?:is|are|(?:she|he)['’]s)\s+$/i.test(intro);
+  while (prefix.includes(",")) {
+    const comma = prefix.indexOf(",");
+    if (!frameItem(prefix.slice(0, comma), statedBuild)) break;
+    prefix = prefix.slice(comma + 1).trimStart();
+    // Only the first item directly follows "is". Preserve later frame
+    // words but let "plump, round buttocks" stay together.
+    statedBuild = false;
+  }
+  return prefix;
+}
+
+// "Small, perky breasts" and "small and narrow waist" each start a new
+// phrase. Use the next noun's own vocabulary to recognise its whole list.
+function modifiesNextFeature(text: string): boolean {
+  const next = FEATURE.exec(text);
+  if (!next) return false;
+  const before = text.slice(0, next.index).trim();
+  if (!before) return true;
+  // A conjunction closing a list before a comma ends that group.
+  if (/[;.!?\n]|\band\b[^,]*,/i.test(before)) return false;
+  const noun = next[0].toLowerCase();
+  const field = fieldOf(noun);
+  if (!field) return false;
+  return before
+    .toLowerCase()
+    .split(/[, \t]+/)
+    .every((word) => word === "and" || DEGREE.test(word) || describes(field, noun, word));
+}
+
+// The first modifier after a copula belongs to the seat. Check subsequent
+// groups before consuming any of their words.
+function seatSuffix(after: string) {
+  const intro = /^(?::\s*|[ \t]+)(?:(?:is|are|looks?|sits?|runs?)\s+)?(?:an?\s+)?/i.exec(after);
+  if (!intro) return "";
+  let end = 0;
+  let at = intro[0].length;
+  let separator = "";
+  for (let i = 0; i < 6; i++) {
+    if (i === 0 || separator.trim()) {
+      const [item = ""] = after.slice(at).split(/[,;.!?\n]|\b(?:and|but|with|for|on|in)\b/i, 1);
+      if (FEATURE.test(item)) break;
+      if (separator.trim() === ",") {
+        if (modifiesNextFeature(after.slice(at))) break;
+        // A trailing "petite" can describe the person after "big".
+        // Inside "small, petite, and round" it stays with the seat.
+        const prior = after.slice(0, end);
+        if (
+          hasSeatSize(item) &&
+          frameItem(item) &&
+          (SEAT_FULL.test(prior) || SEAT_VERY_FULL.test(prior)) &&
+          !/^(?:,|\band\b)/i.test(after.slice(at + item.length))
+        )
+          break;
+      }
+    }
+    // Keep source offsets for the build reader, including coordinated
+    // degrees such as "round and a little plump".
+    const token = /^(?:a[ \t]+little[ \t]+)?([a-z-]+)\b/i.exec(after.slice(at));
+    const next = token?.[1];
+    if (!token || !next || !(SEAT_WORD.test(next) || DEGREE.test(next))) break;
+    at += token[0].length;
+    if (!DEGREE.test(next)) end = at;
+    separator = /^(?:,[ \t]*|[ \t]+)(?:and[ \t]+)?/i.exec(after.slice(at))?.[0] ?? "";
+    if (!separator) break;
+    at += separator.length;
+  }
+  return after.slice(0, end);
+}
+
+const SEAT_FEATURE = new RegExp(SEAT_NOUN.source, "gi");
+
+/** Leave the frame and adjacent parts for the build reader. */
+export function withoutSeatDescriptions(text: string): string {
+  let result = "";
+  let start = 0;
+  for (const match of text.matchAll(SEAT_FEATURE)) {
+    const prefix = seatPrefix(text.slice(Math.max(start, match.index - 85), match.index));
+    result += `${text.slice(start, match.index - prefix.length)} `;
+    const end = match.index + match[0].length;
+    start = end + seatSuffix(text.slice(end, end + 85)).length;
+  }
+  return result + text.slice(start);
+}
+
 /** Read both "narrow shoulders" and "shoulders are narrow". Stop at a new
  * clause or an unrelated modifier, especially "slim waist, broad hips".
  * Bounded windows keep long imported cards linear in the number of words. */
 export function appearanceCues(source: string): AppearanceCue[] {
   const text = bodyTerms(withoutDeniedMarks(source))
     .toLowerCase()
-    .replace(/[‐‑‒–—]/g, "-")
     .replace(
       /\b(heart|almond|pear|apple|oval|spoon|triangle|rectangle|bell|diamond|cone|bullet|v) shaped\b/g,
       "$1-shaped",
@@ -366,7 +484,8 @@ export function appearanceCues(source: string): AppearanceCue[] {
     .replace(/\bnipped in\b/g, "nipped-in");
   const cues: AppearanceCue[] = [];
   for (const clause of text.split(/[.;!?\n]/)) {
-    const build = standaloneBuild(clause);
+    const frame = withoutSeatDescriptions(clause);
+    const build = standaloneBuild(frame, frame !== clause);
     if (build) cues.push({ field: "build", noun: "build", phrase: `${build} build` });
   }
   // A dusting across the nose or cheeks is often described on its own.
@@ -404,7 +523,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
   let consumedThrough = 0;
   for (const match of text.matchAll(FEATURES)) {
     const noun = match[0];
-    const field = (Object.keys(NOUNS) as Field[]).find((key) => NOUNS[key].test(noun));
+    const field = fieldOf(noun);
     if (!field) continue;
     const before = text.slice(Math.max(0, match.index - 85), match.index);
     const end = match.index + noun.length;
@@ -429,13 +548,24 @@ export function appearanceCues(source: string): AppearanceCue[] {
       (field === "hair" && /\b(?:pubic|body|facial|chest|arm|leg|underarm)\s+$/.test(before))
     )
       continue;
-    const left =
-      text
-        .slice(Math.max(consumedThrough, match.index - 85), match.index)
-        .match(/(?:\b[a-z]+(?:-[a-z]+)?,?[ \t]+){1,6}$/)?.[0]
-        .replaceAll(",", field === "face" ? " and" : "") ?? "";
+    const lead = text.slice(Math.max(consumedThrough, match.index - 85), match.index);
+    let left: string;
+    let following = after;
+    if (field === "ass") {
+      const prefix = seatPrefix(lead);
+      const prior = lead.slice(0, lead.length - prefix.length);
+      if (/\b(?:not|never|neither|nor|hardly)\s+(?:an?\s+)?$/.test(prior)) continue;
+      left = prefix.replaceAll(",", "");
+      following = seatDegrees(seatSuffix(after)).replace(/,\s+and\b/g, ",");
+    } else {
+      left =
+        lead
+          .match(/(?:\b[a-z]+(?:-[a-z]+)?,?[ \t]+){1,6}$/)?.[0]
+          .replaceAll(",", field === "face" ? " and" : "") ?? "";
+    }
     const tail =
-      after.match(/^(?::\s*|[ \t]+)(?:(?:is|are|looks?|sits?|runs?)\s+)?([a-z, \t-]+)/)?.[1] ?? "";
+      following.match(/^(?::\s*|[ \t]+)(?:(?:is|are|looks?|sits?|runs?)\s+)?([a-z, \t-]+)/)?.[1] ??
+      "";
     const words: string[] = [];
     // Preserve shared modifiers ("small and round") but stop before a
     // different owner ("hips narrow and full thighs").
@@ -443,7 +573,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
     const rest = field === "hair" ? hairModifiers(tail) : tail.replace(/^an? /, "");
     const pieces =
       field === "face" ? faceList(rest).split(/,|\b(?:and|but)\b/) : rest.split(/,|\band\b/);
-    for (const piece of pieces.slice(0, 3)) {
+    for (const piece of field === "ass" ? pieces : pieces.slice(0, 3)) {
       const next = FEATURE.exec(piece);
       if (
         next &&

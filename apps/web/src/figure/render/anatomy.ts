@@ -1,7 +1,7 @@
 import type { FigureSpec, FigureState } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { random } from "../body/face.ts";
-import { type BodyModel, clamp, long, mix, smooth } from "../body/model.ts";
+import { type BodyModel, clamp, long, mix, nearestSkin, smooth } from "../body/model.ts";
 import type { PelvicTissue } from "../sim/pelvic.ts";
 import { computeMeshTangents, limitVertex, type TangentScratch, type Vec } from "./nipples.ts";
 
@@ -233,21 +233,7 @@ function nearestLimit(
   ty: number,
   tz: number,
 ): Vec {
-  const { template: T, skinCount } = model;
-  let bestD2 = Infinity;
-  let bestV = 0;
-  for (let v = 0; v < skinCount; v++) {
-    const v3 = 3 * v;
-    const dx = T[v3]! - tx;
-    const dy = T[v3 + 1]! - ty;
-    const dz = T[v3 + 2]! - tz;
-    const d2 = dx * dx + dy * dy + dz * dz;
-    if (d2 < bestD2) {
-      bestD2 = d2;
-      bestV = v;
-    }
-  }
-  return limitVertex(model, skin, bestV);
+  return limitVertex(model, skin, nearestSkin(model, tx, ty, tz));
 }
 
 /** Measures exact posed inner-thigh clearance in the anterior pelvic zone so heavy builds never clip. */
