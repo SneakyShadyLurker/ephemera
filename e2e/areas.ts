@@ -33,7 +33,6 @@ export type Area = (typeof AREAS)[number];
  */
 export const SPEC_AREAS: Record<string, readonly Area[]> = {
   "album.spec.ts": ["album"],
-  "art-transport.spec.ts": ["creator", "chat"],
   "autosave.spec.ts": ["characters", "personas", "presets", "lorebook"],
   "cast-retention.spec.ts": ["chat", "characters"],
   "cast.spec.ts": ["chat", "settings"],

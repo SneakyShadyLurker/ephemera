@@ -72,7 +72,7 @@ function clause(problem: CardProblem): string {
 }
 
 /** What an invalid card lacks, in a sentence or two, and what to do. */
-export function problemsNote(problems: CardProblem[]): string {
+function problemsNote(problems: CardProblem[]): string {
   const clauses = [...new Set(problems.map(clause))];
   if (clauses.length === 0) return END_NOTE.invalid ?? "";
   const named = andList(clauses.slice(0, NAMED));

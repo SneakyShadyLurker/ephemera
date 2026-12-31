@@ -38,7 +38,7 @@ function optionOf(value: unknown): BrainstormOption | null {
 }
 
 /** One idea from one answer line: a fence, bullet or number before the object is ignored; a line that is not an object of two valid strings is null. Nothing is cut. */
-export function parseBrainstormOption(line: string): BrainstormOption | null {
+function parseBrainstormOption(line: string): BrainstormOption | null {
   // An array's brackets and separating comma around the object go too, so an array written one
   // object per line streams every idea, its first and last included, as the final reading keeps them.
   // String steps, not a trailing regex: whitespace runs inside a line must not backtrack.

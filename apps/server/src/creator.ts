@@ -121,7 +121,7 @@ import { perUserMap, type UserEnv } from "./user.ts";
 /** Most one `thinking` event a second: the browser shows that the model thinks, nothing of what. */
 const THINKING_INTERVAL_MS = 1_000;
 /** Largest accepted rework body: the sheet's fields and the whole lorebook, as a character edit carries. */
-export const MAX_REWORK_BODY_BYTES = MAX_JSON_BYTES;
+const MAX_REWORK_BODY_BYTES = MAX_JSON_BYTES;
 /** Image card requests running at once; bounds the decode load (two 25-megapixel decodes). */
 const IMAGE_CARD_MAX_IN_FLIGHT = 2;
 /** Seconds a refused image card request is told to wait. */

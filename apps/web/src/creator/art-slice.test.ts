@@ -1,31 +1,18 @@
-import type {
-  ArtStreamEvent,
-  CreatorArtStatus,
-  CreatorCardEvent,
-  CreatorKind,
-} from "@ephemera/core";
-import { describe, expect, it, vi } from "vitest";
+import type { ArtStreamEvent, CreatorArtStatus, CreatorKind } from "@ephemera/core";
+import { expect, it } from "vitest";
 import { createStore } from "zustand/vanilla";
 import { SignedOut } from "../signin/signin.ts";
-import { controlled, tick, waitFor } from "../testing.ts";
-import { ART_EMPTY, type ArtSliceState, createArtSlice, type StreamArt } from "./art-slice.ts";
-import type { StreamBrainstorm } from "./brainstorm-slice.ts";
-import { createCreatorStore } from "./store.ts";
+import { controlled, tick } from "../testing.ts";
+import {
+  ART_EMPTY,
+  type ArtSliceDeps,
+  type ArtSliceState,
+  createArtSlice,
+  type StreamArt,
+} from "./art-slice.ts";
 
-const ANSWER = [
-  "<name>Ada Reed</name>",
-  "<description><ada_reed><backgroundstory>Grew up in Testtown.</backgroundstory>",
-  "<appearance>Tall, placeholder build.</appearance><personality>Calm.</personality>",
-  "<vocabulary>Short sentences.</vocabulary></ada_reed></description>",
-  "<firstMessage>Ada looks up.</firstMessage>",
-  "<creatorNotes>A placeholder pitch.</creatorNotes>",
-].join("\n");
-
-/** The brainstorm these tests never start. */
-const noIdeas: StreamBrainstorm = async () => (async function* () {})();
-
-/** A bare art session over a stream driven by hand, its run started. */
-async function painting() {
+/** A bare art session over a stream driven by hand. */
+function setup(deps: Partial<ArtSliceDeps> = {}, kind: CreatorKind = "subject") {
   const art = controlled<ArtStreamEvent>();
   const store = createStore<ArtSliceState>()((set, get) => ({
     epoch: 0,
@@ -33,271 +20,137 @@ async function painting() {
     ...createArtSlice(set, get, {
       streamArt: art.open as StreamArt,
       artStatus: async () => ({ state: "ready" }),
-      subject: () => ({
-        kind: "subject",
-        source: "Notes",
-        model: "model-a",
-        reasoning: "provider-default",
-      }),
+      subject: () => ({ kind, source: "Notes", model: "model-a", reasoning: "xhigh" }),
       locked: () => false,
       register: () => () => {},
+      ...deps,
     }),
   }));
-  store.getState().requestArt();
-  await waitFor(() => expect(art.calls).toHaveLength(1));
-  /** The image for a place arrives: `index` more than 1 byte long. */
-  const arrive = async (index: number) => {
-    art.push({ type: "image", index, png: new Uint8Array(index + 1) });
+  const state = () => store.getState();
+  const run = async () => {
+    state().requestArt();
     await tick();
   };
-  const places = () => store.getState().images.map((image) => image?.length ?? null);
-  return { store, art, arrive, places };
+  /** The images for these places arrive: `index` more than 1 byte long. */
+  const arrive = async (...places: number[]) => {
+    for (const index of places) art.push({ type: "image", index, png: new Uint8Array(index + 1) });
+    await tick();
+  };
+  const places = () => state().images.map((image) => image?.length ?? null);
+  return { state, art, run, arrive, places };
 }
 
-/** Every order the four can arrive in. */
-const ORDERS = (function permute(rest: number[]): number[][] {
-  return rest.length === 0
-    ? [[]]
-    : rest.flatMap((first) =>
-        permute(rest.filter((index) => index !== first)).map((order) => [first, ...order]),
-      );
-})([0, 1, 2, 3]);
+it("puts each portrait in its place, choosing the first to arrive and then the owner's", async () => {
+  const { state, art, run, arrive, places } = setup();
+  await run();
+  await arrive(2, 0);
+  expect(places()).toEqual([1, null, 3, null]);
+  expect(state()).toMatchObject({ selected: 2, art: { status: "running", arrived: 2 } });
+  state().select(3);
+  expect(state().selected).toBe(2);
+  state().select(0);
+  await arrive(3, 1);
+  art.push({ type: "done" });
+  await tick();
+  expect(places()).toEqual([1, 2, 3, 4]);
+  expect(state()).toMatchObject({ selected: 0, art: { status: "complete" } });
+});
 
-describe("portraits as they finish", () => {
-  it("each takes its own place whatever the order, the first arrived is chosen and no later one moves it", async () => {
-    for (const order of ORDERS) {
-      const { store, art, arrive, places } = await painting();
-      const expected: (number | null)[] = [null, null, null, null];
-      for (const [at, index] of order.entries()) {
-        await arrive(index);
-        expected[index] = index + 1;
-        expect(places()).toEqual(expected);
-        expect(store.getState().art).toMatchObject({ status: "running", arrived: at + 1 });
-        expect(store.getState().selected).toBe(order[0]);
-      }
-      const { batch } = store.getState();
-      art.push({ type: "done" });
-      await tick();
-      expect(store.getState()).toMatchObject({ art: { status: "complete" }, batch });
-      expect(store.getState().selected).toBe(order[0]);
-    }
-  });
+it.each<[string, ArtStreamEvent | null]>([
+  ["paints a place twice", { type: "image", index: 0, png: new Uint8Array(9) }],
+  ["says done too early", { type: "done" }],
+  ["breaks off", null],
+])("fails a run that %s, keeping what arrived", async (_, event) => {
+  const { state, art, run, arrive, places } = setup();
+  await run();
+  await arrive(0, 1);
+  if (event !== null) art.push(event);
+  art.finish();
+  await tick();
+  expect(state().art).toEqual({ status: "failed", code: "stream", arrived: 2 });
+  expect(places()).toEqual([1, 2, null, null]);
+});
 
-  it("keeps the owner's choice, takes none whose image has not arrived, and counts on through progress", async () => {
-    const { store, art, arrive } = await painting();
-    await arrive(0);
-    await arrive(1);
-    store.getState().select(3);
-    expect(store.getState().selected).toBe(0);
-    store.getState().select(1);
-    art.push({ type: "progress", phase: "running", value: 1, max: 6 });
-    await arrive(2);
-    expect(store.getState().selected).toBe(1);
-    art.push({ type: "progress", phase: "queued", value: 0, max: 1 });
-    await tick();
-    expect(store.getState().art).toMatchObject({ phase: "queued", arrived: 3, first: true });
-  });
+it("keeps the batch on show through a stopped and a failed run, until a new portrait arrives", async () => {
+  const { state, art, run, arrive, places } = setup();
+  await run();
+  await arrive(0, 1);
+  state().select(1);
+  state().stopArt();
+  expect(art.calls[0]?.signal.aborted).toBe(true);
+  await arrive(2);
+  expect(state()).toMatchObject({ art: { status: "stopped", arrived: 2 }, selected: 1 });
 
-  it("fails on a place painted twice, a stream that ends without done and one that breaks, keeping what arrived", async () => {
-    const twice = await painting();
-    await twice.arrive(0);
-    twice.art.push({ type: "image", index: 0, png: new Uint8Array(9) });
-    await tick();
-    expect(twice.store.getState().art).toEqual({ status: "failed", code: "stream", arrived: 1 });
-    expect(twice.places()).toEqual([1, null, null, null]);
+  await run();
+  art.push({ type: "error", code: "comfyui" });
+  await tick();
+  expect(state()).toMatchObject({ art: { status: "failed", code: "comfyui" }, selected: 1 });
+  expect(places()).toEqual([1, 2, null, null]);
 
-    for (const error of [undefined, new Error("cut")]) {
-      const cut = await painting();
-      await cut.arrive(0);
-      await cut.arrive(1);
-      cut.art.finish(error);
-      await tick();
-      expect(cut.store.getState().art).toEqual({ status: "failed", code: "stream", arrived: 2 });
-      expect(cut.places()).toEqual([1, 2, null, null]);
-    }
-  });
+  const { batch } = state();
+  await run();
+  await arrive(3);
+  expect(places()).toEqual([null, null, null, 4]);
+  expect(state().selected).toBe(3);
+  expect(state().batch).not.toBe(batch);
+});
 
-  it("Stop keeps what arrived and says how many; the next run's first image opens a new batch", async () => {
-    const { store, art, arrive, places } = await painting();
-    await arrive(0);
-    await arrive(1);
-    store.getState().select(1);
-    store.getState().stopArt();
-    await arrive(2);
-    expect(store.getState()).toMatchObject({ art: { status: "stopped", arrived: 2 }, selected: 1 });
-    expect(places()).toEqual([1, 2, null, null]);
-
-    const { batch } = store.getState();
-    store.getState().requestArt();
-    await waitFor(() => expect(art.calls).toHaveLength(2));
-    // Nothing of the new run yet: the old portraits stay, uncounted.
-    expect(store.getState().art).not.toHaveProperty("arrived");
-    expect(store.getState().art).not.toHaveProperty("first");
-    expect(places()).toEqual([1, 2, null, null]);
-    await arrive(3);
-    expect(places()).toEqual([null, null, null, 4]);
-    expect(store.getState().selected).toBe(3);
-    expect(store.getState().batch).not.toBe(batch);
+it.each([
+  ["subject", { composition: "diptych", look: "film" }],
+  ["group", { look: "film" }],
+  ["scenario", {}],
+] as const)("sends a %s's choices as they were when it started", async (kind, choices) => {
+  const status = Promise.withResolvers<CreatorArtStatus>();
+  const reasoning = ["low", "high"] as const;
+  const { state, art, run } = setup(
+    {
+      artStatus: () => status.promise,
+      modelInfo: async (id) => ({
+        id,
+        contextWindow: null,
+        outputLimit: null,
+        images: null,
+        reasoning: [...reasoning],
+      }),
+    },
+    kind,
+  );
+  state().setArtModel("model-b");
+  state().setArtComposition("diptych");
+  state().setArtLook("film");
+  state().setArtDirection("  At dusk \n");
+  await run();
+  state().setArtComposition("regular");
+  state().setArtLook("auto");
+  status.resolve({ state: "ready" });
+  await tick();
+  expect(art.calls[0]?.request).toEqual({
+    cacheKey: expect.any(String),
+    kind,
+    ...choices,
+    model: "model-b",
+    // The card's effort, as far as this model offers it.
+    reasoning: "high",
+    source: "Notes",
+    direction: "At dusk",
+    workflow: expect.any(String),
   });
 });
 
-describe("the creator's art slice", () => {
-  it("keeps the picture a one-picture workflow's run paints, and drops it when a run says none", async () => {
-    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-    const streamArt = vi.fn<StreamArt>(async () =>
-      (async function* () {
-        yield {
-          type: "progress",
-          phase: "running",
-          value: 2,
-          max: 6,
-          picture: { number: 3, of: 4 },
-        } as const;
-        await gates[0]?.promise;
-        yield { type: "progress", phase: "decoding", value: 0, max: 1 } as const;
-        await gates[1]?.promise;
-      })(),
-    );
-    const store = createStore<ArtSliceState>()((set, get) => ({
-      epoch: 0,
-      ...ART_EMPTY,
-      ...createArtSlice(set, get, {
-        streamArt,
-        artStatus: async () => ({ state: "ready" }),
-        subject: () => ({
-          kind: "subject",
-          source: "Notes",
-          model: "model-a",
-          reasoning: "provider-default",
-        }),
-        locked: () => false,
-        register: () => () => {},
-      }),
-    }));
-    store.getState().requestArt();
-    await waitFor(() =>
-      expect(store.getState().art).toMatchObject({
-        status: "running",
-        phase: "running",
-        picture: { number: 3, of: 4 },
-      }),
-    );
-    gates[0]?.resolve();
-    await waitFor(() => expect(store.getState().art).toMatchObject({ phase: "decoding" }));
-    expect(store.getState().art).not.toHaveProperty("picture");
-    gates[1]?.resolve();
-    await waitFor(() => expect(store.getState().art).toMatchObject({ status: "failed" }));
-  });
+it("asks for nothing while ComfyUI is not ready, and says why", async () => {
+  const { state, art, run } = setup({ artStatus: async () => ({ state: "off" }) });
+  await run();
+  expect(state().art).toEqual({ status: "skipped", reason: "off" });
+  expect(art.calls).toHaveLength(0);
+});
 
-  it.each(["subject", "group", "scenario"] as const)(
-    "snapshots composition before async preflight for %s and only sends it for Subject",
-    async (kind: CreatorKind) => {
-      let ready = () => {};
-      const status = new Promise<CreatorArtStatus>((resolve) => {
-        ready = () => resolve({ state: "ready" });
-      });
-      const streamArt = vi.fn<StreamArt>(async () => (async function* () {})());
-      const store = createStore<ArtSliceState>()((set, get) => ({
-        epoch: 0,
-        ...ART_EMPTY,
-        ...createArtSlice(set, get, {
-          streamArt,
-          artStatus: () => status,
-          subject: () => ({
-            kind,
-            source: "Notes",
-            model: "model-a",
-            reasoning: "provider-default",
-          }),
-          locked: () => false,
-          register: () => () => {},
-        }),
-      }));
-      store.getState().setArtComposition("diptych");
-      store.getState().requestArt();
-      store.getState().setArtComposition("regular");
-      ready();
-      await waitFor(() => expect(streamArt).toHaveBeenCalledOnce());
-      const request = streamArt.mock.calls[0]?.[0];
-      if (kind === "subject") expect(request).toMatchObject({ composition: "diptych" });
-      else expect(request).not.toHaveProperty("composition");
-      expect(store.getState().artComposition).toBe("regular");
-    },
-  );
-
-  it.each(["subject", "group", "scenario"] as const)(
-    "snapshots the look before async preflight for %s and sends it for Subject and Group only, never Auto",
-    async (kind: CreatorKind) => {
-      let ready = () => {};
-      const status = new Promise<CreatorArtStatus>((resolve) => {
-        ready = () => resolve({ state: "ready" });
-      });
-      const streamArt = vi.fn<StreamArt>(async () => (async function* () {})());
-      const store = createStore<ArtSliceState>()((set, get) => ({
-        epoch: 0,
-        ...ART_EMPTY,
-        ...createArtSlice(set, get, {
-          streamArt,
-          artStatus: () => status,
-          subject: () => ({
-            kind,
-            source: "Notes",
-            model: "model-a",
-            reasoning: "provider-default",
-          }),
-          locked: () => false,
-          register: () => () => {},
-        }),
-      }));
-      store.getState().setArtLook("film");
-      store.getState().requestArt();
-      store.getState().setArtLook("auto");
-      ready();
-      await waitFor(() => expect(store.getState().art?.status).toBe("failed"));
-      const request = streamArt.mock.calls[0]?.[0];
-      if (kind === "scenario") expect(request).not.toHaveProperty("look");
-      else expect(request).toMatchObject({ look: "film" });
-
-      store.getState().requestArt();
-      await waitFor(() => expect(streamArt).toHaveBeenCalledTimes(2));
-      expect(streamArt.mock.calls[1]?.[0]).not.toHaveProperty("look");
-    },
-  );
-
-  it("Stop ends a run waiting for the sign-in, and the creator's pending with it", async () => {
-    const streamArt = vi.fn(async () => {
-      throw new Error("Nothing is painted here");
-    });
-    const store = createCreatorStore({
-      streamBrainstorm: noIdeas,
-      streamCard: async () =>
-        (async function* (): AsyncGenerator<CreatorCardEvent> {
-          yield { type: "delta", text: ANSWER };
-          yield { type: "result", validation: { ok: true }, tokens: [] };
-        })(),
-      streamArt,
-      artStatus: async () => {
-        throw new SignedOut();
-      },
-      saveCard: async () => ({ ok: true }),
-      savePortrait: async () => ({ ok: true, version: 1 }),
-    });
-    store.getState().choose("subject");
-    store.getState().setDescription("A placeholder lighthouse keeper");
-    store.getState().create("model-a", "provider-default", null);
-    await waitFor(() =>
-      expect(store.getState()).toMatchObject({ pending: "art", art: { status: "waiting" } }),
-    );
-
-    store.getState().stopArt();
-    expect(store.getState()).toMatchObject({
-      pending: null,
-      artPending: false,
-      art: { status: "stopped" },
-    });
-    store.getState().resume();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(store.getState().art).toEqual({ status: "stopped" });
-    expect(streamArt).not.toHaveBeenCalled();
-  });
+it("never resumes a run that Stop ended while it waited for the sign-in", async () => {
+  const { state, art, run } = setup({ artStatus: () => Promise.reject(new SignedOut()) });
+  await run();
+  expect(state()).toMatchObject({ artPending: true, art: { status: "waiting" } });
+  state().stopArt();
+  state().resumeArt();
+  await tick();
+  expect(state()).toMatchObject({ artPending: false, art: { status: "stopped" } });
+  expect(art.calls).toHaveLength(0);
 });

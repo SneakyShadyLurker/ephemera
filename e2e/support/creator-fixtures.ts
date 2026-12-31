@@ -160,7 +160,7 @@ export const noisyPortraitPng = (marker: string, noiseRows = NOISE_ROWS): Buffer
  * one); `mock-ideas-unclear` gets an answer naming no kind, and
  * `mock-ideas-short` a list of seven ideas, then eight when asked again.
  */
-export interface BrainstormScript {
+interface BrainstormScript {
   kind?: CreatorKind;
   script?: "short" | "unclear";
 }

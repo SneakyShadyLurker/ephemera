@@ -51,7 +51,7 @@ export const CAST_NAMING = `Name every character in the card's text by their own
 export const SCENARIO_NAMING = `Never write {{char}}, which the app fills with the card's name, the scenario's title.`;
 
 /* The em-dash rule the card style and the brainstorm prompts share. */
-export const NO_EM_DASHES = "Never use em dashes, which read as machine prose.";
+const NO_EM_DASHES = "Never use em dashes, which read as machine prose.";
 
 /*
  * How the card's model-facing text is written: dense notation, not prose.
@@ -834,7 +834,7 @@ const artMetaprompts = (w: ArtWords): Readonly<Record<CreatorKind, string>> => (
 });
 
 /** The metaprompt that turns the art source into one image prompt, by image model and kind. */
-export const ART_METAPROMPTS: Readonly<Record<ArtFamily, Readonly<Record<CreatorKind, string>>>> = {
+const ART_METAPROMPTS: Readonly<Record<ArtFamily, Readonly<Record<CreatorKind, string>>>> = {
   moss: /* @__PURE__ */ artMetaprompts(ART_WORDS.moss),
   h3: /* @__PURE__ */ artMetaprompts(ART_WORDS.h3),
   ideogram: /* @__PURE__ */ artMetaprompts(ART_WORDS.ideogram),
@@ -842,7 +842,7 @@ export const ART_METAPROMPTS: Readonly<Record<ArtFamily, Readonly<Record<Creator
 };
 
 /** The explicit front/rear option for Subject portraits. */
-export const SUBJECT_DIPTYCH_METAPROMPTS: Readonly<Record<ArtFamily, string>> = {
+const SUBJECT_DIPTYCH_METAPROMPTS: Readonly<Record<ArtFamily, string>> = {
   moss: /* @__PURE__ */ SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.moss),
   h3: /* @__PURE__ */ SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.h3),
   ideogram: /* @__PURE__ */ SUBJECT_DIPTYCH_ART_PROMPT(ART_WORDS.ideogram),
@@ -1091,7 +1091,7 @@ const sceneMetaprompts = (w: ArtWords, layout = false): Readonly<Record<CreatorK
 });
 
 /** The moment for a profiled MOSS text graph, which takes its people and the viewer's hand by place. */
-export const MOSS_SCENE_LAYOUTS = /* @__PURE__ */ sceneMetaprompts(ART_WORDS.moss, true);
+const MOSS_SCENE_LAYOUTS = /* @__PURE__ */ sceneMetaprompts(ART_WORDS.moss, true);
 
 /** The metaprompt that turns a scene source into one image prompt, by image model and card kind. */
 export const SCENE_METAPROMPTS: Readonly<Record<ArtFamily, Readonly<Record<CreatorKind, string>>>> =
