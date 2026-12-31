@@ -1,4 +1,4 @@
-import type { FaceTrait, FigureGroup, FigureProportions, HairTie, Rgb } from "./spec.ts";
+import type { ButtShape, FaceTrait, FigureGroup, FigureProportions, HairTie, Rgb } from "./spec.ts";
 
 /*
  * The words cards use for looks, and what each means to the body model. A list
@@ -76,7 +76,7 @@ export interface Build {
  * or an oval face does not by itself describe the body. */
 export function bodyTerms(text: string): string {
   return (
-    text
+    seatTerms(text)
       .replace(/^\s*(pear|apple|oval|diamond|spoon|rectangle|triangle)\s*$/i, "$1-shaped")
       // Visible or prominent bones say nothing about the tape or span.
       .replace(/\b(wide|broad|narrow|slim)[- ](?:pelvis|hip[- ]bones?)\b/gi, "$1 hips")
@@ -180,7 +180,35 @@ export const BUILD_WORDS: Words<Build> = [
 ];
 
 export const SEAT_NOUN =
-  /\b(?:buttocks?|butt|bottom|backside|glutes?|ass|arse|rump|rear(?: end)?|seat|bum|booty|derri[eè]re)\b(?!-)/i;
+  /\b(?:butt(?:[- ]?cheeks?|ocks?)?|bottom|backside|glutes?|gluteal (?:muscles?|region|area)|gluteus maximus|ass|arse|rump|rear(?: end)?|seat|bum|boot(?:y|ie)|derri[eè]re|posterior|tush(?:y|ie)?|heinie|hiney|keister|caboose)\b(?!-)/i;
+
+/** Canonicalize whole expressions before splitting a card into modifiers.
+ * The same words can occur in the short seat field without a noun. */
+export function seatTerms(text: string): string {
+  return text
+    .replace(/[‐‑‒–—]/g, "-")
+    .replace(
+      /\b(bubble|pancake|peach|shelf|round|flat|fat|phat)-?(butt|booty|bum|ass)\b/gi,
+      "$1 $2",
+    )
+    .replace(/\bapple-?bottom\b/gi, "apple bottom")
+    .replace(/\b(?:badonkadonk|badonk|donk)\b/gi, "huge butt")
+    .replace(/\bbuns of steel\b/gi, "muscular glutes")
+    .replace(
+      /\b(?:(?:almost|virtually|basically)\s+)?no\s+(?:ass|butt)\b(?=\s*(?:at all\b|and\b|[,.;!?]|$))/gi,
+      "flat butt",
+    )
+    .replace(/\bdump[- ]?truck(?=\s+(?:ass|butt|booty|bum)\b)/gi, "huge")
+    .replace(/\b(?:upside[- ]?down|inverted)[- ]heart(?:[- ]shaped?)?\b/gi, "heart-shaped")
+    .replace(/\b(?:a-shaped?|a shaped)\b/gi, "a-shaped")
+    .replace(/\b(h|v|heart|pear|peach|apple)[- ]shaped?\b/gi, "$1-shaped")
+    .replace(
+      /\b(?:well[- ]defined|well[- ]developed)(?= (?:glutes?|gluteal muscles?|buttocks?)\b)/gi,
+      "sculpted",
+    )
+    .replace(/\b(bottom|top) heavy\b/gi, "$1-heavy")
+    .replace(/\b(high|low) (set|hanging|slung)\b/gi, "$1-$2");
+}
 const PARTS =
   "shoulders|shouldered|arms|hands|fingers|legs|torso|thighs|calves|feet|ankles|wrists|neck|back|chest|chested|stomach|abdomen|midriff|tummy|belly|potbelly|paunch|abs|waist|waisted|hips|hipped|bust|breasts|limbs|" +
   SEAT_NOUN.source;
@@ -251,26 +279,82 @@ export const PART_WORDS: Words<Build> = [
   ],
 ];
 
+/** A named silhouette outranks tone, then size. Keep each expression in
+ * one place for the cast field, prose reader and negation handling. */
+export const SEAT_SHAPES: Words<ButtShape> = [
+  [/\b(?:bubble|shelf|high[- ]?set|perky[- ]?round|popping|brazill?ian|bbl)\b/i, "bubble"],
+  [/\b(?:heart(?:[- ]?shaped?)?|a-shaped?|a shaped|peach(?:y|[- ]?shaped?)?)\b/i, "heart"],
+  [/\b(?:pear(?:[- ]?shaped?)?|bottom[- ]?heavy|wide[- ]?bottom|plump[- ]?lower)\b/i, "pear"],
+  [/\b(?:square|h[- ]?shaped?|boxy|rectangular|straight[- ]?hipped)\b/i, "square"],
+  [/\b(?:v[- ]?shaped?|inverted[- ]?triangle|top[- ]?heavy|tapered)\b/i, "vShape"],
+  [
+    /\b(?:sagg(?:y|ing)|droop(?:y|ing)|low[- ]?(?:hanging|slung)|relaxed|soft[- ]?heavy|pendulous|ptotic|teardrop)\b/i,
+    "saggy",
+  ],
+  [/\b(?:flat|pancake)\b/i, "flat"],
+  [/\b(?:round(?:ed)?|globular|apple(?:[- ]?shaped?)?)\b/i, "round"],
+  [
+    /\b(?:athletic|muscular|toned|sculpted|defined|firm|tight|taut|squat(?:ter)?|fit|strong)\b/i,
+    "athletic",
+  ],
+];
+
+export const SEAT_VERY_FULL = /\b(?:huge|massive|enormous|gigantic|phat)\b/i;
+export const SEAT_FULL =
+  /\b(?:big(?:ger)?|large|fat|wide|full(?:er)?|ample|thick|thicc+|plump|generous|(?<!top-)heavy|voluminous|juicy|jiggly)\b/i;
+const small = /\b(?:small|little|narrow|tiny|slim|petite|slight|compact|minimal|bony)\b/i;
+export const hasSeatSize = (text: string) =>
+  small.test(text) || SEAT_FULL.test(text) || SEAT_VERY_FULL.test(text);
+const round = /\b(?:round(?:ed)?|globular|curvy)\b/i;
+
+export const SEAT_IMPLIED: Words<ButtShape> = [
+  [SEAT_VERY_FULL, "round"],
+  [/\b(?:slight|minimal|narrow|tiny|bony)\b/i, "flat"],
+  [SEAT_FULL, "round"],
+  [/\bcurvy\b/i, "round"],
+];
+
 /** The seat's size in words, as centimetres on the hips. */
 export const SEAT_WORDS: Words<number> = [
-  [/\b(?:huge|massive|enormous)\b/i, 9],
-  [/\b(?:big(?:ger)?|large|wide|full(?:er)?|ample|thick|plump|generous|heavy|voluminous)\b/i, 5],
-  [/\b(?:small|flat|narrow|tiny|slim|petite)\b/i, -4],
-  [/\b(?:round|rounded|curvy|bubble)\b/i, 2],
+  [SEAT_VERY_FULL, 9],
+  [small, -4],
+  [SEAT_FULL, 5],
+  [/\bflat\b/i, -4],
+  [round, 2],
+  [/\bbubble\b/i, 2],
 ];
 
 /** The seat's posterior projection in SD, beside its hip-width contribution. */
 export const SEAT_GLUTE_WORDS: Words<number> = [
   [/\b(?:flat|pancake)\b/i, -1.3],
-  [/\b(?:huge|massive|enormous|bubble)\b/i, 1.5],
+  [SEAT_VERY_FULL, 1.5],
+  [small, -0.75],
+  [/\bbubble\b/i, 1.5],
   [/\b(?:protruding|projecting|pronounced|voluminous)\b/i, 1.3],
-  [
-    /\b(?:big(?:ger)?|large|full(?:er)?|ample|thick|plump|generous|heavy|prominent|perky|heart[- ]shaped)\b/i,
-    1.0,
-  ],
-  [/\b(?:small|narrow|tiny|slim|petite|slight)\b/i, -0.75],
-  [/\b(?:round|rounded|curvy|firm|shapely|toned)\b/i, 0.55],
+  [SEAT_FULL, 1],
+  [/\b(?:prominent|perky|heart[- ]shaped)\b/i, 1],
+  [round, 0.55],
+  [/\b(?:firm|shapely|toned)\b/i, 0.55],
 ];
+
+const seatTermsList = new Set(
+  [...SEAT_SHAPES, ...SEAT_IMPLIED, ...SEAT_WORDS, ...SEAT_GLUTE_WORDS].map(([re]) => re.source),
+);
+seatTermsList.add(/\b(?:lifted|high|low|soft|smooth|pert|cute|plush|low[- ]?set)\b/i.source);
+export const SEAT_MODIFIER = new RegExp(`(?:${[...seatTermsList].join("|")})`, "i");
+export const SEAT_WORD = new RegExp(`^${SEAT_MODIFIER.source}$`, "i");
+
+// "A little plump" qualifies the adjective. Before a noun, as in
+// "a little round bubble butt", the article introduces a size.
+const seatDegree = new RegExp(
+  String.raw`\ba[ \t]+little[ \t]+([a-z-]+)\b(?!(?:[ \t]+[a-z-]+){0,3}[ \t]+${SEAT_NOUN.source})`,
+  "gi",
+);
+export function seatDegrees(text: string): string {
+  return text.replace(seatDegree, (phrase, word: string) =>
+    SEAT_WORD.test(word) ? `slightly ${word}` : phrase,
+  );
+}
 
 /** Keep "the size of a melon" and "melon-sized" on the same scale.
  * A comparison with a smaller object can indicate the next size up. */

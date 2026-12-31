@@ -294,6 +294,25 @@ export function movedBy(
   return (v) => like[boneIndex[4 * v]!]!;
 }
 
+/** Skin control nearest a landmark in the shared template, before fitting. */
+export function nearestSkin(model: BodyModel, tx: number, ty: number, tz: number): number {
+  const { template: T, skinCount } = model;
+  let bestD2 = Infinity;
+  let bestV = 0;
+  for (let v = 0; v < skinCount; v++) {
+    const v3 = 3 * v;
+    const dx = T[v3]! - tx;
+    const dy = T[v3 + 1]! - ty;
+    const dz = T[v3 + 2]! - tz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestV = v;
+    }
+  }
+  return bestV;
+}
+
 /** Every edge of a mesh once, as its two ends, in the order the faces first name them. */
 export function edgesOf(
   faces: Uint32Array,

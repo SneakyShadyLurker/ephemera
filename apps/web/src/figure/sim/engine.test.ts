@@ -243,6 +243,9 @@ describe("a body", () => {
       const { N } = anchorOnSurface(engine.model, shape.skin, x, y, 0.08, shape.traits);
       let cleft = -Infinity,
         cheek = Infinity,
+        opposite = Infinity,
+        sacrum = -Infinity,
+        upper = Infinity,
         top = 0,
         count = 0,
         width = 0;
@@ -257,6 +260,11 @@ describe("a body", () => {
         if (Math.abs(ty - 0.83) < 0.015) {
           if (Math.abs(tx) < 0.012) cleft = Math.max(cleft, z);
           if (side) cheek = Math.min(cheek, z);
+          if (tx < -0.05 && tx > -0.11) opposite = Math.min(opposite, z);
+        }
+        if (Math.abs(ty - 0.915) < 0.012) {
+          if (Math.abs(tx) < 0.003) sacrum = Math.max(sacrum, z);
+          if (side) upper = Math.min(upper, z);
         }
         if (side && ty > 0.865 && ty < 0.92) {
           top -= z;
@@ -264,7 +272,18 @@ describe("a body", () => {
         }
         if (tx > 0.11 && ty > 0.77 && ty < 0.83) width = Math.max(width, shape.skin[4 * v]!);
       }
-      return { apart: x, height: y, N, cleft: cleft - cheek, top: top / count, width };
+      // Both sides must project beyond the attachment, even on a flat
+      // profile. The groove should fade up the back.
+      expect(cleft - opposite, ass).toBeGreaterThan(0.01);
+      return {
+        apart: x,
+        height: y,
+        N,
+        cleft: cleft - cheek,
+        root: sacrum - upper,
+        top: top / count,
+        width,
+      };
     };
     const lifted = shaped("perky", "high bubble butt");
     const low = shaped("relaxed pendulous", "saggy drooping butt");
@@ -278,6 +297,7 @@ describe("a body", () => {
     expect(outward.N[0]).toBeGreaterThan(wide.N[0] + 0.07);
     expect(lifted.top).toBeGreaterThan(low.top + 0.008);
     expect(lifted.cleft).toBeGreaterThan(outward.cleft + 0.015);
+    expect(lifted.root).toBeLessThan(0.7 * lifted.cleft);
     expect(outward.cleft).toBeGreaterThan(0.01);
     expect(wide.width).toBeGreaterThan(narrow.width + 0.004);
   });

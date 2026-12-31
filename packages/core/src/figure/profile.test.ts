@@ -235,6 +235,37 @@ describe("one person's figure", () => {
     expect(shape({ overrides: { intimate: { vulvaShape: "tulip" } } })).toBe("tulip");
   });
 
+  it("keeps card size and measurements when selecting a seat shape", () => {
+    const input = {
+      entry: { ...entry, anchor: { ...entry.anchor, ass: "small" } },
+      appearance: "She has a round bubblebutt.",
+      extracted: {
+        name: entry.anchor.name,
+        intimate: { butt: { shape: "flat" as const, projection: 0.6 } },
+      },
+    };
+    const { spec } = resolveFigureSubject(input);
+    expect(spec.intimate.butt.shape).toBe("bubble");
+    expect(spec.intimate.butt.projection).toBeGreaterThan(1);
+    expect(spec.proportions.glutes).toBeLessThan(0);
+    expect(spec.girths?.hips).toBe(90);
+    const edited = resolveFigureSubject({
+      ...input,
+      extracted: { name: entry.anchor.name, intimate: { butt: { projection: 0.6 } } },
+      overrides: { intimate: { buttShape: "pear" } },
+    });
+    expect(edited.spec.intimate.butt.shape).toBe("pear");
+    expect(edited.spec.intimate.butt.projection).toBeGreaterThan(0.9);
+    expect(edited.spec.girths).toEqual(spec.girths);
+    const denied = resolveFigureSubject({
+      ...input,
+      appearance: "Her butt is not flat. She has no hip dips and no back dimples.",
+    }).spec.intimate.butt;
+    expect(denied.shape).not.toBe("flat");
+    expect(denied.hipDip).toBeLessThanOrEqual(0.12);
+    expect(denied.dimples).toBeLessThanOrEqual(0.14);
+  });
+
   it("says what is drawn where a reading changes the card's colour", () => {
     const value = (hair: string, rootHex: string) =>
       resolveFigureSubject({

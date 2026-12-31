@@ -231,11 +231,7 @@ abdominal adjustment that prevents growth.
   `ass` can describe a waist, hips or individual body parts. The reader
   resolves regional targets (`shoulders`, `legRatio`, `thighs`, `arms`,
   `glutes`, `hipBreadth`, `belly`) in text order, including negation.
-  The seat has nine distinct
-  gluteal silhouettes (`round`, `bubble`, `heart`, `pear`, `square`, `vShape`,
-  `athletic`, `saggy`, `flat`) selected by explicit pattern priority with upper
-  and lower fullness, projection, width, hip dip, cleft depth, lift, and dimple
-  variations. The reader accepts either word order (`narrow shoulders` or
+  The reader accepts either word order (`narrow shoulders` or
   `shoulders are narrow`). A model can refine the strength of a named
   trait without reversing it. Explicit user edits apply last.
 - Labelled girths work separately (`waist about 62 cm`, `36 inch hips`)
@@ -338,8 +334,32 @@ An explicit left or right side also applies to a named profile.
 The reader honours exclusions and keeps a conflicting automatic estimate
 from replacing a stated shape. A saved shape edit takes precedence.
 
-Shared vocabulary lives in `packages/core/src/figure/words.ts`. The shape
-and exclusion patterns live in `intimate.ts`.
+The seat reader recognises these descriptions in the `ass` field or
+attached to a regional noun in the build or appearance text.
+
+| Shape | Examples on a card |
+| --- | --- |
+| `round` | rounded buttocks, globular glutes, apple bottom |
+| `bubble` | round bubble butt, bubblebutt, upper shelf, high-set booty |
+| `heart` | inverted heart, A-shaped rear, peachy tush |
+| `pear` | pear, bottom-heavy backside |
+| `square` | H-shaped derrière, boxy or rectangular buttocks |
+| `vShape` | V-shaped, inverted triangle, tapered rear |
+| `athletic` | muscular glutes, toned bum, buns of steel |
+| `saggy` | low-hanging, drooping, pendulous or ptotic buttocks |
+| `flat` | flat glutes, pancake butt, almost no ass |
+
+Size and contour can vary independently. A small bubble butt keeps its
+high crown. Words like big, fat and thicc describe local fullness and leave
+whole-body mass alone. A stated hip tape still controls circumference.
+The local reader chooses a named shape before filling in the proportions.
+A saved shape edit takes precedence over the card, and the card takes
+precedence over a conflicting model suggestion. A matching suggestion
+can supply individual details. The seed varies upper and lower fullness,
+projection, width, hip dip, cleft depth, lift and dimples.
+
+Shared vocabulary lives in `packages/core/src/figure/words.ts`. The
+seat reader in `intimate.ts` uses the same patterns for exclusions.
 The `facts` list summarises the main traits and marks estimates and user
 edits. New seeds use the card ID and normalized cast name so namesakes on
 different cards vary even before their first save.
@@ -613,14 +633,23 @@ report still larger amounts of tissue removed per side. Resection mass
 does not give the starting volume. Extreme proportions extrapolate the
 sculpt and support rules beyond measured anatomy.
 
-For the nine gluteal profiles, the rear view supplies relative width and
-the side view supplies projection between waist and fold. The engine applies
-the difference from a neutral contour to the fitted pelvis. It compensates
-for the change in circumference after sculpting. The same adjustment
-follows the strength of the pelvis estimate for an inferred tape.
-Additional lateral relief at the lower fold tapers toward a limit of 9 mm
-per side at 96 cm, scaled with hip size. This keeps the breadth already
-present in the fit from adding to the full change in rear projection.
+For the nine gluteal profiles, `body/sections.ts` supplies rear width and
+side projection from waist to fold. In `body/glutes.ts` each side has its
+own crown, inner wall, lower pad and curved attachment to the thigh. The
+shape sets the height and sideways sweep of the crown, the cross section
+toward the flank and the length and rise of the lower fold. A small seeded
+difference in height and projection stays with the person. The two sides
+turn inward and meet along the sacrum on one continuous skin. Where the
+upper fans merge, a tapered attachment to the sacrum limits how far
+pressure on one side moves the other. The estimated response time at
+the centre is 8 ms.
+
+The engine applies the difference from a neutral contour to the fitted
+pelvis and compensates for circumference after sculpting. The strength of
+an inferred tape follows the pelvis estimate. Additional outward relief
+at the lower fold tapers toward 9 mm per side at a 96 cm hip girth and
+scales with hip size. The positions of internal landmarks and fine folds
+are sculpting estimates.
 
 The nipple close-ups inform the proportions of the papilla and areola.
 The ten profiles in `body/sections.ts` include estimates for shapes without
@@ -1146,12 +1175,13 @@ differently, which breaks the bands up into glints.
 `Studio` (`render/studio.ts`) renders with three.js on WebGPU. Compute passes
 subdivide each skin mesh twice globally and up to five levels around the
 eyes, nose, lips, breast and gluteal folds, midline and groin. A sixth
-level doubles linear sampling along the sternum and gluteal cleft. Regional
-levels three through six are composed once into a single sparse operator from
-level two, and surface positions ping-pong in place across displayed poses.
+level doubles linear sampling along the sternum, gluteal cleft and anal
+margin. Regional levels three through six are composed once into a single
+sparse operator from level two, and surface positions ping-pong in place
+across displayed poses.
 At full-body distances where regional triangles are sub-pixel, visibility-buffer
 rendering uses the conforming level-two mesh (about 508k vertices and 1.02M
-triangles). Close-ups switch to the full 1.86M-vertex, 3.73M-triangle mesh
+triangles). Close-ups switch to the full 1.86M-vertex, 3.71M-triangle mesh
 partitioned into 15 anatomical frustum bands. Each breast has a level-five
 patch across the pole, inner curve and lower fold. The two surfaces form the
 cleft without a carved groove. Local refinement also covers the ear and
@@ -1163,7 +1193,14 @@ grooves, including the shoulders on either side of each groove.
 The renderer caches fixed facial relief in
 template space and updates expression folds with the pose. The passes add
 muscle, areola, mons, labia majora, gluteal, perianal, cloth, seam, and nail
-relief. Closed high-poly individual bare toes with
+relief. In `render/glutes.ts` each fine crease follows the same curved
+attachment as its pad. The recessed anal opening, rolled margin and radial
+folds follow the centre and slope of the subdivided pelvic floor. The
+width scales with the fitted height and hip girth. The transition
+fades before the rising cleft as the legs flex. Pigment and relief use
+the same coordinates. The opening is closed at rest with no interior passage.
+
+Closed high-poly individual bare toes with
 overlapping interdigital web patches (`render/feet.ts`), bilateral high-poly 3D
 nipple papillae anchored to the refined chest limit surface
 (`render/nipples.ts`), and pelvic anatomy (`render/anatomy.ts` and
@@ -1509,7 +1546,8 @@ uv run --no-project scripts/figure/complexion.py
 ## Anatomical shape references
 
 The optional plates in `docs/figure-references/` guide sculpting in
-`body/anatomy.ts` and `render/nipples.ts`. Git and Docker exclude them.
+`body/anatomy.ts`, `body/glutes.ts` and `render/nipples.ts`. Git and Docker
+exclude them.
 The app never reads them. Names follow `packages/core/src/figure/spec.ts`.
 Each neutral pose pairs a right profile (`<shape>_side.png`) with a front
 or rear view (`<shape>_front.png` or `<shape>_rear.png`).

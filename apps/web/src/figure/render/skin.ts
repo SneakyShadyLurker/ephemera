@@ -20,6 +20,7 @@ import { montgomeryField } from "./areola.ts";
 import { FACE_PAINT_ORIGIN, FACE_PAINT_SCALE } from "./complexion.ts";
 import { foreheadY } from "./facial.ts";
 import { garment } from "./garment.ts";
+import { perinealChart, VERGE_Z } from "./glutes.ts";
 import { StudioLighting } from "./light.ts";
 import { motionOutput, type N, tangentBasis, tsl, type Uniform } from "./nodes.ts";
 import { OFF_NAIL } from "./paint.ts";
@@ -807,30 +808,18 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
     const trunk = smoothstep(0.55, 0.45, rest.w).toVar();
     const paZone = float(0).toVar();
     const paCore = float(0).toVar();
-    const paDx = r.x;
-    const paDy = r.y.sub(0.782);
+    const paUV = vec2(0).toVar();
     If(
       bareMask
         .greaterThan(0)
         .and(trunk.greaterThan(0))
-        .and(r.z.lessThan(-0.01))
-        .and(r.y.greaterThan(0.68))
-        .and(r.y.lessThan(0.945)),
+        .and(abs(r.x).lessThan(0.013))
+        .and(abs(r.z.sub(VERGE_Z)).lessThan(0.016)),
       () => {
-        const paDz = r.z.add(0.026);
-        const paRad = sqrt(
-          sq(paDx)
-            .add(sq(paDy))
-            .add(sq(paDz.mul(0.8))),
-        );
-        paZone.assign(
-          smoothstep(0.0115, 0.003, paRad)
-            .mul(smoothstep(-0.041, -0.031, r.z))
-            .mul(smoothstep(-0.012, -0.02, r.z))
-            .mul(trunk)
-            .mul(bareMask),
-        );
-        paCore.assign(exp(sq(paRad.div(0.0046)).negate()).mul(paZone));
+        const { uv, radius, weight } = perinealChart(r);
+        paUV.assign(uv);
+        paZone.assign(weight.mul(trunk).mul(bareMask));
+        paCore.assign(exp(sq(radius.div(0.0032)).negate()).mul(paZone));
       },
     );
 
@@ -1060,7 +1049,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const paTex = vec3(0.5).toVar();
       const paBump = vec3(0).toVar();
       If(paZone.greaterThan(0), () => {
-        const uv = vec2(paDx.div(0.028).add(0.5), paDy.div(0.028).add(0.5)).clamp(0.01, 0.99);
+        const uv = paUV.div(0.028).add(0.5).clamp(0.01, 0.99);
         // Clamp analytic footprint <= 0.015 so mipmaps never cross the 0.5 atlas panel boundary.
         const paG = max(across.length(), down.length()).div(0.028).min(0.015).toVar();
         paTex.assign(
@@ -1069,16 +1058,9 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             vec2(float(0), paG),
           ).xyz,
         );
-        const paTanX = normalize(
-          vec3(1, 0, 0)
-            .sub(n0.mul(n0.x))
-            .add(vec3(1e-6, 0, 0)),
-        );
-        const paTanY = normalize(
-          vec3(0, 1, 0)
-            .sub(n0.mul(n0.y))
-            .add(vec3(0, 1e-6, 0)),
-        );
+        const lateral = look.hipFrame.mul(vec4(1, 0, 0, 0)).xyz;
+        const paTanX = normalize(lateral.sub(n0.mul(dot(n0, lateral))).add(vec3(1e-6, 0, 0)));
+        const paTanY = cross(n0, paTanX);
         paBump.assign(
           paTanX
             .mul(paTex.x.sub(0.5).mul(2))

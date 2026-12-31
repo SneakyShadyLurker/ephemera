@@ -20,7 +20,6 @@ import {
 import {
   breastShapeAsymmetry,
   breastShapePreset,
-  buttShapePreset,
   DEFAULT_BUTT,
   DEFAULT_NIPPLE_EXTRAS,
   nippleShapePreset,
@@ -1325,15 +1324,6 @@ function applyUserOverrides(
           shape: nextBreastShape,
         }
       : spec.intimate.breasts;
-  const nextButtShape = overrides.intimate?.buttShape;
-  const buttBase =
-    nextButtShape !== undefined && nextButtShape !== spec.intimate.butt.shape
-      ? {
-          ...spec.intimate.butt,
-          ...buttShapePreset(nextButtShape),
-          shape: nextButtShape,
-        }
-      : spec.intimate.butt;
   const nextVulvaShape = overrides.intimate?.vulvaShape;
   const vulvaBase =
     nextVulvaShape !== undefined && nextVulvaShape !== spec.intimate.vulva.shape
@@ -1383,7 +1373,6 @@ function applyUserOverrides(
         ? {}
         : { ptosis: overrides.intimate.breastPtosis }),
     },
-    butt: buttBase,
     nipples: nippleBase,
     penis: {
       ...spec.intimate.penis,
@@ -1654,14 +1643,6 @@ export function resolveFigureSubject(input: {
             asymmetry: breastShapeAsymmetry(extractedBreastShape, seed),
           }
         : spec.intimate.breasts;
-    const extractedButtShape = extracted.intimate?.butt?.shape;
-    const buttPresetBase =
-      extractedButtShape !== undefined && extractedButtShape !== spec.intimate.butt.shape
-        ? {
-            ...spec.intimate.butt,
-            ...buttShapePreset(extractedButtShape),
-          }
-        : spec.intimate.butt;
     const lockedNippleShape = effectiveOverrides?.intimate?.nippleShape;
     const extractedNippleShape =
       extracted.intimate?.nipples?.shape ??
@@ -1698,7 +1679,7 @@ export function resolveFigureSubject(input: {
     const intimate: FigureIntimate = {
       anatomy: extracted.intimate?.anatomy ?? spec.intimate.anatomy,
       breasts: { ...breastPresetBase, ...breastDetails },
-      butt: { ...buttPresetBase, ...extracted.intimate?.butt },
+      butt: spec.intimate.butt,
       nipples: { ...nipplePresetBase, ...(extractedNipplesOverlay ?? {}) },
       penis: {
         ...spec.intimate.penis,
