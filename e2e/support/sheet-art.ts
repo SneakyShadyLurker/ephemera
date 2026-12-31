@@ -47,10 +47,6 @@ export const sheetNewArt = (page: Page) =>
 export const newArt = (page: Page) =>
   studio(page).getByRole("button", { name: "New art", exact: true });
 
-/** The footer's Close; the header's icon button carries the same name. */
-export const footerClose = (page: Page) =>
-  studio(page).getByRole("button", { name: "Close", exact: true }).last();
-
 /** The sheet's portrait, as the field shows it. */
 export const sheetPortrait = (page: Page) =>
   page.getByRole("form", { name: "Character sheet" }).locator('img[src*="/portrait/image"]');

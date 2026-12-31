@@ -81,11 +81,11 @@ export const PERSON_SLOTS = {
 } as const;
 
 /** A diptych's two views of its one subject, left to right. */
-export const DIPTYCH_SLOTS = ["left panel", "right panel"] as const;
+const DIPTYCH_SLOTS = ["left panel", "right panel"] as const;
 
 /** Where a poster's title goes. */
-export const TITLE_SLOTS = ["top", "bottom"] as const;
-export type TitleSlot = (typeof TITLE_SLOTS)[number];
+const TITLE_SLOTS = ["top", "bottom"] as const;
+type TitleSlot = (typeof TITLE_SLOTS)[number];
 
 /*
  * Each person's own width, with clear canvas between neighbours so that no
@@ -108,11 +108,11 @@ const ROWS: Readonly<Record<TitleSlot | "none", Span>> = {
 const TITLE_ROWS: Readonly<Record<TitleSlot, Span>> = { top: [30, 160], bottom: [840, 970] };
 const TITLE_COLUMN: Span = [60, 940];
 
-export const isTitleSlot = (slot: string): slot is TitleSlot =>
+const isTitleSlot = (slot: string): slot is TitleSlot =>
   (TITLE_SLOTS as readonly string[]).includes(slot);
 
 /** The slots that many people name on a boxed cover, or null when that many are not boxed on it. */
-export function personSlots(cover: BoxedCover, people: number): readonly string[] | null {
+function personSlots(cover: BoxedCover, people: number): readonly string[] | null {
   if (cover === "diptych") return people === DIPTYCH_SLOTS.length ? DIPTYCH_SLOTS : null;
   return people === 1 || people === 2 || people === 3 ? PERSON_SLOTS[people] : null;
 }
@@ -122,7 +122,7 @@ export function personSlots(cover: BoxedCover, people: number): readonly string[
  * the slots are exactly the cover's set for that many people, each once.
  * `title` is where a poster's title band is, which the people leave clear.
  */
-export function personBoxes(
+function personBoxes(
   cover: BoxedCover,
   slots: readonly string[],
   title: TitleSlot | null = null,
@@ -142,7 +142,7 @@ export function personBoxes(
 }
 
 /** The boxes one written answer asks for: `people` is null where its people name no slot. */
-export interface CoverLayout {
+interface CoverLayout {
   readonly people: readonly GridBox[] | null;
   readonly title: GridBox | null;
 }
@@ -195,7 +195,7 @@ export interface ScenePlace {
   readonly depth: (typeof SCENE_DEPTHS)[number];
 }
 
-export interface ViewerPlace {
+interface ViewerPlace {
   readonly slot: PersonSlot;
   /** How high in the frame it comes. */
   readonly reach: (typeof VIEWER_REACHES)[number];
@@ -252,7 +252,7 @@ export function viewerBox({ slot, reach }: ViewerPlace): GridBox {
 }
 
 /** The band a poster's title is lettered in. */
-export function titleBox(slot: TitleSlot): GridBox {
+function titleBox(slot: TitleSlot): GridBox {
   const [top, bottom] = TITLE_ROWS[slot];
   return [top, TITLE_COLUMN[0], bottom, TITLE_COLUMN[1]];
 }

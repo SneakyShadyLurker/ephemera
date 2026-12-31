@@ -1,434 +1,423 @@
 import { describe, expect, it } from "vitest";
+import type { EphemeraMeta } from "../workflow/graph.ts";
 import { coverRequirements } from "./art-source.ts";
-import { withRealism } from "./composition.ts";
-import { artWorkflowPrompts, SCENE_METAPROMPTS } from "./prompts.ts";
+import { type PictureRequirements, withRealism } from "./composition.ts";
+import { ART_FAMILIES, type ArtFamily } from "./families.ts";
+import { ideogramFormat } from "./ideogram.ts";
+import { SCENE_DEPTHS, SCENE_FRAMINGS, type ScenePlace, sceneBoxes } from "./layout.ts";
+import { mossFormat, mossSceneFormat } from "./moss.ts";
+import {
+  artMetaprompt,
+  artWorkflowPrompts,
+  PERSON_METAPROMPTS,
+  PHOTO_FALLBACK,
+  sceneMetaprompt,
+} from "./prompts.ts";
+import type { CreatorArtComposition, CreatorKind } from "./schema.ts";
 
-const settings = { mossProfile: "phone", mossTrigger: "capture.\n\n" } as const;
-const identity = "Broad shoulders, dark hair, green jumper.";
-const summary = "Two views of one cyclist.";
-const front = { slot: "left panel", caption: "Hands by her sides." };
-const rear = { slot: "right panel", caption: "Facing away." };
-const expected = coverRequirements("subject", "", false);
-const pair = (raw: unknown, directed = false) =>
-  artWorkflowPrompts("moss", "subject", "cover", JSON.stringify(raw), false, "diptych", settings, {
-    ...expected,
-    directed,
-  });
-const caption = (elements: unknown[], extra = {}) =>
-  JSON.stringify({
-    high_level_description: summary,
-    style_description: { aesthetics: "candid", lighting: "daylight", photo: "eye level" },
-    compositional_deconstruction: { background: "Park.", elements },
-    ...extra,
-  });
-const person = (view: string) => ({ type: "obj", person: true, view, desc: "Relaxed arms." });
+const TRIGGER = "capture.\n\n";
+const PROFILED = { mossProfile: "phone", mossTrigger: TRIGGER } as const;
 
-describe("shared composition and dispatch", () => {
-  it("places the exact trigger once inside a profiled layout and repeats only the common identity", () => {
-    const result = pair({ identity, summary, items: [rear, front] });
-    expect(JSON.parse(result?.prompt ?? "")).toMatchObject({
-      summary: { canvas: "multi_panel", caption: settings.mossTrigger + withRealism(summary) },
+interface Options {
+  reference?: boolean;
+  composition?: CreatorArtComposition;
+  settings?: Pick<EphemeraMeta, "mossTrigger" | "mossProfile">;
+  needs?: PictureRequirements;
+}
+/** What the graph gets for a writer's `answer`: prose, or an object written as JSON. */
+function compile(
+  family: ArtFamily,
+  kind: CreatorKind,
+  surface: "cover" | "scene",
+  answer: string | object,
+  { reference = false, composition, settings, needs }: Options = {},
+) {
+  const raw = typeof answer === "string" ? answer : JSON.stringify(answer);
+  return artWorkflowPrompts(family, kind, surface, raw, reference, composition, settings, needs);
+}
+const json = (text: string | undefined) => JSON.parse(text ?? "null");
+
+const person = { type: "obj", person: true, desc: "A sailor in blue." };
+/** An Ideogram caption of these elements. */
+const caption = (elements: object[], extra: object = {}) => ({
+  high_level_description: "A sailor at dusk.",
+  style_description: { aesthetics: "quiet", lighting: "sunset", photo: "eye level" },
+  compositional_deconstruction: { background: "A harbour.", elements },
+  ...extra,
+});
+
+describe("the metaprompts", () => {
+  const PROSE = "Return only the prompt as plain text.";
+
+  it("end on the answer format their family's compiler reads", () => {
+    const covers = [
+      ["subject", "regular", null, "photo"],
+      ["subject", "diptych", "diptych", "diptych"],
+      ["group", "regular", "group", "photo"],
+      ["scenario", "regular", "poster", "poster"],
+    ] as const;
+    for (const [kind, composition, boxed, layout] of covers) {
+      const format = (family: ArtFamily) => artMetaprompt(family, kind, composition);
+      expect(format("moss").endsWith(boxed === null ? PROSE : mossFormat(boxed))).toBe(true);
+      expect(format("ideogram").endsWith(ideogramFormat(layout))).toBe(true);
+      for (const family of ["h3", "general"] as const)
+        expect(format(family).endsWith(PROSE)).toBe(true);
+    }
+    // Only a Subject has a diptych.
+    expect(artMetaprompt("moss", "group", "diptych")).toBe(artMetaprompt("moss", "group"));
+    const layout = sceneMetaprompt("moss", "group", { layout: true });
+    expect(layout.endsWith(mossSceneFormat(true))).toBe(true);
+    const photo = sceneMetaprompt("moss", "group", { layout: true, photo: "selfie" });
+    expect(photo.endsWith(mossSceneFormat(false))).toBe(true);
+  });
+
+  it("name the control words the compiler reads, and only where it reads them", () => {
+    for (const family of ART_FAMILIES) {
+      const [view, portrait] =
+        family === "ideogram"
+          ? ['"viewOnly":true', '"noPortrait":true']
+          : ["VIEW_ONLY", "NO_PORTRAIT"];
+      for (const compact of [false, true])
+        expect(sceneMetaprompt(family, "subject", { compact })).toContain(view);
+      const photo = sceneMetaprompt(family, "subject", { photo: "photo" });
+      expect(photo).toContain(portrait);
+      expect(photo).toContain(PHOTO_FALLBACK);
+      expect(sceneMetaprompt(family, "subject")).not.toContain(PHOTO_FALLBACK);
+      // A Scenario has no portrait to leave out.
+      expect(sceneMetaprompt(family, "scenario", { photo: "photo" })).not.toContain(portrait);
+    }
+  });
+
+  it("keep the moment whole for a chosen passage and for a declined photo", () => {
+    const moment = sceneMetaprompt("general", "subject");
+    for (const option of ["passage", "fallback"]) {
+      const prompt = sceneMetaprompt("general", "subject", { [option]: true });
+      expect(prompt).not.toBe(moment);
+      expect(prompt.endsWith(moment)).toBe(true);
+    }
+  });
+
+  it("never ask for a cover's exposure in a cast member's portrait", () => {
+    for (const prompt of Object.values(PERSON_METAPROMPTS))
+      expect(prompt).not.toMatch(/breast|genital|vulva|nipple|buttock|pubic|expose/i);
+  });
+});
+
+describe("a MOSS cover", () => {
+  const left = { slot: "left", caption: "A keeper." };
+  const right = { slot: "right", caption: "A sailor." };
+  const group = (items: object[], needs?: PictureRequirements) =>
+    compile("moss", "group", "cover", { summary: "Two people.", items }, needs ? { needs } : {});
+
+  it("places a group left to right in pixels, with only the keys the model knows", () => {
+    expect(json(group([{ ...right, note: "stray" }, left])?.prompt)).toEqual({
+      summary: { caption: withRealism("Two people.") },
       items: [
-        { caption: `Left panel, front view. ${identity} ${front.caption}` },
-        { caption: `Right panel, rear view. ${identity} ${rear.caption}` },
+        { label: "character", caption: "A keeper.", bbox: [-707, -451, 707, -30] },
+        { label: "character", caption: "A sailor.", bbox: [-707, 30, 707, 451] },
+      ],
+      bbox_coord_space: "abs_centralized",
+      bbox_format: "yxyx",
+    });
+  });
+
+  it("stays prose for more people than it has places", () => {
+    const crowd = ["One.", "Two.", "Three.", "Four."].map((text) => ({ caption: text }));
+    expect(group(crowd)).toEqual({ prompt: withRealism("Two people. One. Two. Three. Four.") });
+  });
+
+  it.each([
+    ["no JSON", "A plain paragraph."],
+    ["nobody", []],
+    ["a side named twice", [left, left]],
+    ["a person without a side", [left, { caption: "A sailor." }]],
+    ["a side of another cover", [left, { ...right, slot: "right panel" }]],
+    ["a box of the writer's own", [left, { ...right, bbox: [0, 0, 1, 1] }]],
+    ["a title", [left, right, { slot: "top", text: "Pier", caption: "Red." }]],
+  ])("refuses a group with %s", (_, items) => {
+    const answer = typeof items === "string" ? items : { summary: "Two people.", items };
+    expect(compile("moss", "group", "cover", answer)).toBeNull();
+  });
+
+  it("repeats a diptych's one identity in both panels and refuses anything else", () => {
+    const front = { slot: "left panel", caption: "Hands down." };
+    const rear = { slot: "right panel", caption: "Facing away." };
+    const diptych = (answer: object, directed = false) =>
+      compile(
+        "moss",
+        "subject",
+        "cover",
+        { summary: "Two views.", ...answer },
+        { composition: "diptych", settings: PROFILED, needs: { people: 1, directed } },
+      );
+    const identity = "Dark hair, green jumper.";
+    expect(json(diptych({ identity, items: [rear, front] })?.prompt)).toMatchObject({
+      summary: { canvas: "multi_panel", caption: TRIGGER + withRealism("Two views.") },
+      items: [
+        { caption: `Left panel, front view. ${identity} Hands down.` },
+        { caption: `Right panel, rear view. ${identity} Facing away.` },
       ],
     });
-    expect(pair({ summary, items: [rear, front] })).toBeNull();
-    expect(pair({ identity, summary, items: [front] })).toBeNull();
-    expect(pair({ identity, summary, items: [front, front] })).toBeNull();
-    expect(pair({ identity: "室".repeat(1200), summary, items: [front, rear] })).toBeNull();
-    const changed = {
-      summary,
-      changed: ["people"],
-      items: [{ caption: "Two cyclists side by side." }],
-    };
-    expect(pair(changed)).toBeNull();
-    expect(pair(changed, true)?.prompt).toBe(
-      settings.mossTrigger + withRealism(`${summary} Two cyclists side by side.`),
-    );
+    expect(diptych({ items: [rear, front] })).toBeNull();
+    expect(diptych({ identity, items: [front] })).toBeNull();
+    // Past what the model's text encoder takes.
+    expect(diptych({ identity: "室".repeat(1_200), items: [front, rear] })).toBeNull();
+    // Only the owner's direction may ask for other people.
+    const changed = { changed: ["people"], items: [{ caption: "Two cyclists." }] };
+    expect(diptych(changed)).toBeNull();
+    expect(diptych(changed, true)?.prompt).toBe(TRIGGER + withRealism("Two views. Two cyclists."));
   });
 
-  it("keeps MOSS prose unboxed for people without a side and binds a single reference only in its edit", () => {
-    const group = (items: unknown[]) =>
-      artWorkflowPrompts(
-        "moss",
-        "group",
-        "scene",
-        JSON.stringify({ summary, items }),
-        false,
-        "regular",
-        settings,
-      );
-    const left = { caption: "Left holds the handle." };
-    const right = { caption: "Right supports the base." };
-    expect(group([left, right])?.prompt).toBe(
-      settings.mossTrigger + withRealism(`${summary} ${left.caption} ${right.caption}`),
-    );
-    expect(
-      JSON.parse(
-        group([
-          { ...left, slot: "left" },
-          { ...right, slot: "right" },
-        ])?.prompt ?? "",
-      ).summary,
-    ).toEqual({ canvas: "single", caption: settings.mossTrigger + withRealism(summary) });
-    const prose = `${settings.mossTrigger}Portrait.`;
-    expect(
-      artWorkflowPrompts("moss", "subject", "cover", prose, false, "regular", settings)?.prompt,
-    ).toBe(withRealism(prose));
-    const edit = artWorkflowPrompts(
-      "moss",
-      "subject",
-      "scene",
-      "A new scene.",
-      true,
-      "regular",
-      settings,
-    );
-    expect(edit?.prompt).toBe(settings.mossTrigger + withRealism("A new scene."));
-    expect(edit?.referencePrompt).toContain("image 1");
-    expect(edit?.referencePrompt).not.toContain(settings.mossTrigger);
-  });
-
-  it("gives the viewer's hand an object region of its own beside the person, and both to the edit as prose", () => {
-    const run = (
-      items: unknown[],
-      kind: "subject" | "group" = "subject",
-      pov = true,
-      contact = false,
-    ) =>
-      artWorkflowPrompts(
-        "moss",
-        kind,
-        "scene",
-        JSON.stringify({ summary: "A POV snapshot of her.", contact, items }),
-        true,
-        "regular",
-        settings,
-        { pov },
-      );
-    const her = { slot: "centre", framing: "waist", depth: "near", caption: "She smiles." };
-    const hand = {
-      viewer: true,
-      slot: "right",
-      reach: "middle",
-      caption: "The viewer's own hand.",
-    };
-    const placed = run([hand, her]);
-    const scene = JSON.parse(placed?.prompt ?? "{}");
-    expect(scene.summary).toEqual({
-      canvas: "single",
-      caption: settings.mossTrigger + withRealism("A POV snapshot of her."),
-    });
-    expect(
-      scene.items.map((e: { label: string; caption: string }) => [e.label, e.caption]),
-    ).toEqual([
-      ["character", "She smiles."],
-      ["object", "The viewer's own hand."],
-    ]);
-    expect(placed?.prompt).not.toMatch(/"(viewer|slot|reach|framing|depth|contact)"/);
-    // The reference graph takes words, never boxes.
-    expect(placed?.referencePrompt).toContain(
-      withRealism("A POV snapshot of her. She smiles. The viewer's own hand."),
-    );
-    expect(placed?.referencePrompt).not.toContain("bbox");
-    // Nothing to set apart, no side, or an unknown word: prose.
-    const alone = settings.mossTrigger + withRealism("A POV snapshot of her. She smiles.");
-    expect(run([her])?.prompt).toBe(alone);
-    expect(run([{ ...her, slot: "somewhere" }])?.prompt).toBe(alone);
-    expect(run([{ caption: "She smiles." }, hand])?.prompt).not.toContain("bbox");
-    // A writer that answers in prose still gets a picture of one person, never of a group.
-    const paragraph = (kind: "subject" | "scenario" | "group") =>
-      artWorkflowPrompts(
-        "moss",
-        kind,
-        "scene",
-        "She waits.",
-        kind === "subject",
-        "regular",
-        settings,
-        { pov: true },
-      );
-    const opened = withRealism("A POV shot, seen through the viewer's own eyes. She waits.");
-    expect(paragraph("scenario")?.prompt).toBe(settings.mossTrigger + opened);
-    expect(paragraph("subject")?.referencePrompt).toContain(opened);
-    expect(paragraph("group")).toBeNull();
-    // People apart are boxed; people who touch stay in words, the viewer's hand with them.
-    const pair = [{ ...her, slot: "left" }, { ...her, slot: "right" }, hand];
-    expect(run(pair, "group")?.prompt).toContain("bbox");
-    expect(run(pair, "group", true, true)?.prompt).toBe(
-      settings.mossTrigger +
-        withRealism("A POV snapshot of her. She smiles. She smiles. The viewer's own hand."),
-    );
-    // The viewer is no second person, takes up to three visible foreground parts (e.g. two hands and cock), and is in no photo.
-    const cock = {
-      viewer: true,
-      slot: "centre",
-      reach: "low",
-      caption: "The viewer's bare erect cock.",
-    };
-    const threeParts = run([her, hand, { ...hand, slot: "left" }, cock]);
-    expect(JSON.parse(threeParts?.prompt ?? "{}").items).toHaveLength(4);
-    expect(run([her, her])).toBeNull();
-    expect(run([hand])).toBeNull();
-    expect(run([her, hand, hand, hand, hand])).toBeNull();
-    expect(run([her, her, hand], "group", false)).toBeNull();
-    expect(run([{ ...her, bbox: [0, 0, 1, 1] }])).toBeNull();
-  });
-
-  it("keeps the card portrait off photos without card subjects and supports multi-person photos with {{user}}", () => {
-    const run = (
-      family: "moss" | "ideogram" | "h3" | "general",
-      raw: string,
-      kind: "subject" | "group" = "subject",
-      req = { photo: true },
-    ) => artWorkflowPrompts(family, kind, "scene", raw, true, "regular", settings, req);
-
-    // Plain-text NO_PORTRAIT omits referencePrompt, preserves realism, and adds no POV.
-    for (const family of ["h3", "general", "moss"] as const) {
-      const res = run(family, "NO_PORTRAIT\nA mirror selfie of a man.");
-      expect(res?.prompt).toContain("A mirror selfie of a man.");
-      expect(res?.prompt).toContain("Highly realistic anatomy");
-      expect(res?.prompt).not.toMatch(/\bPOV\b|NO_PORTRAIT/);
-      expect(res?.referencePrompt).toBeUndefined();
-      // Rejected on POV scenes or malformed variants.
-      expect(
-        run(family, "NO_PORTRAIT\nA mirror selfie.", "subject", { pov: true } as never),
-      ).toBeNull();
-      expect(run(family, "NO-PORTRAIT\nA mirror selfie.")).toBeNull();
-      expect(run(family, "NO_PORTRAIT:\nA mirror selfie.")).toBeNull();
-    }
-
-    // Profiled MOSS group photo accepts noPortrait JSON (with people or subjectless) without referencePrompt.
-    const mossUserOnly = run(
-      "moss",
-      JSON.stringify({
-        noPortrait: true,
-        summary: "A mirror selfie of a man.",
-        items: [{ slot: "centre", caption: "A tall man in a bathroom mirror." }],
-      }),
-      "group",
-    );
-    expect(mossUserOnly?.prompt).toContain("A mirror selfie of a man.");
-    expect(mossUserOnly?.prompt).toContain("Highly realistic anatomy");
-    expect(mossUserOnly?.referencePrompt).toBeUndefined();
-
-    const mossEmpty = run(
-      "moss",
-      JSON.stringify({ noPortrait: true, summary: "A quiet beach at dusk.", items: [] }),
-      "group",
-    );
-    expect(mossEmpty?.prompt).toBe(`${settings.mossTrigger}A quiet beach at dusk.`);
-    expect(mossEmpty?.referencePrompt).toBeUndefined();
-    expect(
-      run(
-        "moss",
-        JSON.stringify({ NoPortrait: true, summary: "A man.", items: [{ caption: "A man." }] }),
-        "group",
-      ),
-    ).toBeNull();
-
-    // Ideogram noPortrait omits referencePrompt; couple photo binds reference ONLY to card subject.
-    const ideoUserOnly = run(
-      "ideogram",
-      caption([{ type: "obj", desc: "A tall man taking a mirror selfie." }], { noPortrait: true }),
-    );
-    expect(ideoUserOnly?.prompt).toContain("Highly realistic anatomy");
-    expect(ideoUserOnly?.prompt).not.toContain("noPortrait");
-    expect(ideoUserOnly?.referencePrompt).toBeUndefined();
-    expect(
-      run("ideogram", caption([{ type: "obj", desc: "A man." }], { NoPortrait: true })),
-    ).toBeNull();
-
-    const ideoCouple = run(
-      "ideogram",
-      caption([
-        { type: "obj", person: true, desc: "The card subject smiling on the left." },
-        { type: "obj", desc: "A tall man on the right holding the phone." },
-      ]),
-    );
-    expect(ideoCouple?.prompt).toContain("A tall man on the right");
-    const edit = JSON.parse(ideoCouple?.referencePrompt ?? "{}").instruction_caption;
-    expect(edit.content_change_instructions.map((e: { type: string }) => e.type)).toEqual([
-      "background_variation",
-      "character_reference:character_modify",
-      "object_add",
-    ]);
-  });
-
-  it("states the POV keyword once in every family's scene prompt, after a MOSS trigger", () => {
-    const opening = "A POV shot, seen through the viewer's own eyes. ";
-    const scene = (
-      family: "moss" | "h3" | "general",
-      kind: "subject" | "group",
-      raw: string,
-      pov = true,
-    ) => artWorkflowPrompts(family, kind, "scene", raw, true, "regular", settings, { pov })?.prompt;
-    for (const family of ["h3", "general"] as const) {
-      expect(scene(family, "subject", "She waits.")).toBe(withRealism(`${opening}She waits.`));
-      expect(scene(family, "subject", "A POV snapshot.")).toBe(withRealism("A POV snapshot."));
-      expect(scene(family, "subject", "A selfie.", false)).toBe(withRealism("A selfie."));
-    }
-    // A photo of one person stays prose on a profiled MOSS graph; the moment answers in JSON.
-    expect(scene("moss", "subject", "A selfie.", false)).toBe(
-      settings.mossTrigger + withRealism("A selfie."),
-    );
-    for (const kind of ["subject", "group"] as const)
-      expect(
-        scene("moss", kind, JSON.stringify({ summary, items: [{ caption: "She waits." }] })),
-      ).toBe(settings.mossTrigger + withRealism(`${opening}${summary} She waits.`));
-  });
-
-  it("separates a leading POV from a bare MOSS trigger in prose and layout captions", () => {
-    const run = (raw: string, profile = true) =>
-      artWorkflowPrompts(
-        "moss",
-        "subject",
-        "scene",
-        raw,
-        true,
-        "regular",
-        { ...(profile ? settings : {}), mossTrigger: "snapshot" },
-        { pov: true },
-      );
-    const opening = "POV shot of a sailor.";
-    for (const profile of [false, true]) {
-      const result = run(opening, profile);
-      expect(result?.prompt).toBe(`snapshot ${withRealism(opening)}`);
-      expect(result?.referencePrompt).toContain(opening);
-      expect(run("A candid amateur POV snapshot.", profile)?.prompt).toMatch(
-        /^snapshot A candid amateur POV/,
-      );
-      expect(run("A sailor.", profile)?.prompt).toMatch(/^snapshot A POV shot/);
-    }
-    const items = [
-      { slot: "centre", caption: "A sailor." },
-      { viewer: true, caption: "My hand." },
-    ];
-    const boxed = run(JSON.stringify({ summary: opening, items }));
-    expect(JSON.parse(boxed?.prompt ?? "{}").summary.caption).toBe(
-      `snapshot ${withRealism(opening)}`,
-    );
-  });
-
-  it("keeps an obstructed view on the text graph only, without relaxing ordinary head counts", () => {
-    const run = (family: "moss" | "ideogram" | "h3" | "general", raw: string) =>
-      artWorkflowPrompts(family, "subject", "scene", raw, true, "regular", settings, { pov: true });
-    const view = "A closed blue door.";
-    const door = { type: "obj", desc: view };
-    const plan = { viewOnly: true, high_level_description: view };
-    const layout = { viewOnly: true, summary: view, items: [] };
-    for (const result of [
-      run("moss", JSON.stringify(layout)),
-      run("ideogram", caption([door], plan)),
-      run("ideogram", caption([], plan)),
-      run("h3", `VIEW_ONLY\n${view}`),
-      run("general", `VIEW_ONLY\n${view}`),
-    ]) {
-      expect(result?.prompt).toContain(view);
-      expect(result?.prompt).toMatch(/\bPOV\b/);
-      expect(result?.prompt).not.toMatch(/VIEW_ONLY|viewOnly|anatomy/);
-      expect(result?.referencePrompt).toBeUndefined();
-    }
-    expect(
-      run("moss", JSON.stringify({ ...layout, items: [{ caption: "A sailor." }] })),
-    ).toBeNull();
-    expect(run("moss", JSON.stringify({ summary: view, items: [] }))).toBeNull();
-    expect(run("ideogram", caption([{ ...door, person: true }], plan))).toBeNull();
-    for (const key of ["ViewOnly", "view_only", "view-only", "view only"]) {
-      expect(run("ideogram", caption([door], { [key]: true }))).toBeNull();
-      expect(
-        run("moss", JSON.stringify({ [key]: true, summary: view, items: [{ caption: view }] })),
-      ).toBeNull();
-    }
-    expect(run("ideogram", caption([]))).toBeNull();
-  });
-
-  it("keeps the identity in both Ideogram descriptions, rejecting duplicate or missing views", () => {
-    const plan = (views: string[]) =>
-      artWorkflowPrompts(
-        "ideogram",
-        "subject",
-        "cover",
-        caption(views.map(person), { identity }),
-        false,
-        "diptych",
-      );
-    expect(plan(["front", "front"])).toBeNull();
-    expect(plan(["rear"])).toBeNull();
-    const result = JSON.parse(plan(["front", "rear"])?.prompt ?? "{}");
-    expect(result.compositional_deconstruction.elements).toEqual([
-      { type: "obj", desc: `Left panel, front view. ${identity} Relaxed arms.` },
-      { type: "obj", desc: `Right panel, rear view. ${identity} Relaxed arms.` },
-    ]);
-    for (const family of ["ideogram", "moss"] as const) {
-      expect(SCENE_METAPROMPTS[family].group).toContain("which hand touches what");
-      expect(SCENE_METAPROMPTS[family].group).not.toContain("side by side with space between them");
-    }
-  });
-
-  it("counts only complete structured groups and permits only explicit direction overrides", () => {
-    const member =
-      "<a><background>past</background><appearance>tall</appearance><temperament>calm</temperament></a>";
-    for (const source of [
-      "<description><appearance>one</appearance></description>",
-      `${member}<b>`,
-      member.repeat(1000),
-    ]) {
-      expect(coverRequirements("group", source, false).people).toBeUndefined();
-    }
-    const req = coverRequirements("group", member.repeat(2), true);
-    expect(req.people).toBe(2);
-    const one = [{ type: "obj", person: true, desc: "One sailor." }];
-    const render = (changed: string[]) =>
-      artWorkflowPrompts(
-        "ideogram",
-        "group",
-        "cover",
-        caption(one, { changed }),
-        false,
-        "regular",
-        {},
-        req,
-      );
-    expect(render([])).toBeNull();
-    expect(render(["views"])).toBeNull();
-    expect(render(["people"])).not.toBeNull();
-  });
-
-  it("preserves exact poster lettering and counts even when the owner directs a different look", () => {
-    const req = coverRequirements("scenario", "<Title>\nL’été à la mer\n</Title>", true);
+  it("letters a poster with the exact title, in a band clear of its people", () => {
+    const needs = coverRequirements("scenario", "<Title>\nL’été à la mer\n</Title>", true);
     const people = ["left", "centre", "right"].map((slot) => ({ slot, caption: "A sailor." }));
-    const poster = (text?: string) =>
-      artWorkflowPrompts(
-        "moss",
-        "scenario",
-        "cover",
-        JSON.stringify({
-          summary,
-          items: [...people, ...(text ? [{ text, caption: "Blue serif", slot: "top" }] : [])],
-        }),
-        false,
-        "regular",
-        settings,
-        req,
-      );
+    const poster = (text?: string) => {
+      const title = { slot: "top", text, caption: "Blue serif" };
+      const items = [...people, ...(text === undefined ? [] : [title])];
+      return compile("moss", "scenario", "cover", { summary: "A poster.", items }, { needs });
+    };
+    // Long titles may break onto a second line.
+    const { items } = json(poster("L’été à\nla mer")?.prompt);
+    expect(items[3]).toMatchObject({ label: "text", text: "L’été à\nla mer" });
+    expect(items[0].bbox[0]).toBeGreaterThan(items[3].bbox[2]);
     expect(poster()).toBeNull();
-    expect(poster("L’été à la mer!")).toBeNull();
-    expect(JSON.parse(poster("L’été à\nla mer")?.prompt ?? "").summary.canvas).toBe("single");
-    const entries = people.map(({ caption }) => ({ type: "obj", person: true, desc: caption }));
-    const ideogram = (text: string) =>
-      artWorkflowPrompts(
+    expect(poster("Summer")).toBeNull();
+  });
+});
+
+describe("a MOSS scene", () => {
+  const her = { slot: "centre", framing: "waist", depth: "near", caption: "She smiles." };
+  const hand = { viewer: true, slot: "right", reach: "middle", caption: "The viewer's own hand." };
+  const summary = "A POV snapshot.";
+  const scene = (items: object[], kind: CreatorKind = "subject", extra: object = {}, pov = true) =>
+    compile(
+      "moss",
+      kind,
+      "scene",
+      { summary, items, ...extra },
+      { reference: true, settings: PROFILED, needs: { pov } },
+    );
+
+  it("gives the viewer's hand a region of its own, and the reference graph words alone", () => {
+    const placed = scene([hand, her]);
+    const layout = json(placed?.prompt);
+    expect(layout.summary).toEqual({ canvas: "single", caption: TRIGGER + withRealism(summary) });
+    expect(layout.items).toEqual([
+      { label: "character", caption: "She smiles.", bbox: expect.any(Array) },
+      { label: "object", caption: "The viewer's own hand.", bbox: expect.any(Array) },
+    ]);
+    const prose = withRealism(`${summary} She smiles. The viewer's own hand.`);
+    expect(placed?.referencePrompt?.endsWith(prose)).toBe(true);
+    expect(placed?.referencePrompt).not.toContain(TRIGGER);
+  });
+
+  it("stays prose where boxes help nothing: one person, no known side, people who touch", () => {
+    const alone = TRIGGER + withRealism(`${summary} She smiles.`);
+    expect(scene([her])?.prompt).toBe(alone);
+    expect(scene([{ ...her, slot: "somewhere" }])?.prompt).toBe(alone);
+    const pair = [
+      { ...her, slot: "left" },
+      { ...her, slot: "right" },
+    ];
+    expect(scene(pair, "group")?.prompt).toContain("bbox");
+    expect(scene(pair, "group", { contact: true })?.prompt).not.toContain("bbox");
+  });
+
+  it("refuses the wrong people, a viewer in a photo and a written box", () => {
+    expect(scene([her, her])).toBeNull();
+    expect(scene([hand])).toBeNull();
+    expect(scene([her, hand], "group", {}, false)).toBeNull();
+    expect(scene([{ ...her, bbox: [0, 0, 1, 1] }])).toBeNull();
+  });
+
+  it("keeps every pair on the canvas, in order and apart", () => {
+    const places = (slot: ScenePlace["slot"]): ScenePlace[] =>
+      SCENE_FRAMINGS.flatMap((framing) => SCENE_DEPTHS.map((depth) => ({ slot, framing, depth })));
+    for (const left of places("left"))
+      for (const right of places("right")) {
+        const [a, b] = sceneBoxes([left, right]) ?? [];
+        if (a === undefined || b === undefined) throw new Error("not placed");
+        expect(a[1]).toBeGreaterThanOrEqual(0);
+        expect(a[3]).toBeLessThanOrEqual(b[1]);
+        expect(b[3]).toBeLessThanOrEqual(1000);
+      }
+  });
+});
+
+describe("an Ideogram caption", () => {
+  const photo = (answer: string | object) => compile("ideogram", "group", "cover", answer);
+  const trained = {
+    high_level_description: withRealism("A sailor at dusk."),
+    style_description: {
+      aesthetics: "quiet",
+      lighting: "sunset",
+      photo: "eye level",
+      medium: "photograph",
+    },
+    compositional_deconstruction: {
+      background: "A harbour.",
+      elements: [
+        { type: "obj", desc: "A sailor in blue." },
+        { type: "obj", desc: "A coil of rope." },
+      ],
+    },
+  };
+  const rope = { type: "obj", desc: "A coil of rope." };
+
+  it("reaches the graph in the trained key order, without the writer's own marks", () => {
+    const { compositional_deconstruction, ...rest } = caption([person, rope], { extra: "stray" });
+    const raw = JSON.stringify({ compositional_deconstruction, ...rest });
+    const expected = { prompt: JSON.stringify(trained) };
+    expect(photo(raw)).toEqual(expected);
+    expect(photo(`\`\`\`json\n${raw.slice(0, -1)}\n\`\`\``)).toEqual(expected);
+  });
+
+  it.each([
+    ["prose", "A sailor."],
+    ["a blank description", caption([person], { high_level_description: " " })],
+    ["nobody", caption([])],
+    ["lettering on a photo", caption([person, { type: "text", text: "Pier", desc: "Red." }])],
+  ])("is refused with %s", (_, answer) => expect(photo(answer)).toBeNull());
+
+  it("binds the portrait to the marked person alone in an edit", () => {
+    const scene = compile("ideogram", "subject", "scene", caption([rope, person]), {
+      reference: true,
+      needs: { pov: true },
+    });
+    expect(scene?.prompt).not.toContain("image 1");
+    const edit = json(scene?.referencePrompt).instruction_caption;
+    expect(edit.content_change_instructions.map(({ type }: { type: string }) => type)).toEqual([
+      "background_variation",
+      "perspective_shift",
+      "object_add",
+      "character_reference:character_modify",
+    ]);
+    // Nobody is marked: the portrait could land on a thing.
+    expect(
+      compile("ideogram", "group", "scene", caption([rope, rope]), { reference: true }),
+    ).toBeNull();
+  });
+
+  it("needs a front and a rear view on a diptych", () => {
+    const diptych = (...views: string[]) =>
+      compile(
         "ideogram",
-        "scenario",
+        "subject",
         "cover",
-        caption([...entries, { type: "text", text, desc: "Blue serif" }]),
-        false,
-        "regular",
-        {},
-        req,
+        caption(
+          views.map((view) => ({ ...person, view })),
+          { identity: "Dark hair." },
+        ),
+        { composition: "diptych" },
       );
-    expect(ideogram("L’été à\nla mer")).not.toBeNull();
-    expect(ideogram("A different title")).toBeNull();
+    expect(json(diptych("front", "rear")?.prompt).compositional_deconstruction.elements).toEqual([
+      { type: "obj", desc: "Left panel, front view. Dark hair. A sailor in blue." },
+      { type: "obj", desc: "Right panel, rear view. Dark hair. A sailor in blue." },
+    ]);
+    expect(diptych("front", "front")).toBeNull();
+    expect(diptych("rear")).toBeNull();
+  });
+});
+
+it("counts a group's people from its source, which only a direction may change", () => {
+  const member =
+    "<a><background>past</background><appearance>tall</appearance><temperament>calm</temperament></a>";
+  // Prose of a saved card, or a source cut at its limit, counts no one.
+  expect(coverRequirements("group", `${member}<b>`, false)).toEqual({ directed: false });
+  const cover = (directed: boolean, changed: string[]) =>
+    compile("ideogram", "group", "cover", caption([person], { changed }), {
+      needs: coverRequirements("group", member.repeat(2), directed),
+    });
+  expect(cover(true, [])).toBeNull();
+  expect(cover(false, ["people"])).toBeNull();
+  expect(cover(true, ["people"])).not.toBeNull();
+});
+
+describe("a scene in every family", () => {
+  const POV = "A POV shot, seen through the viewer's own eyes.";
+  const prose = ["h3", "general", "moss"] as const;
+  const scene = (family: ArtFamily, answer: string | object, needs: PictureRequirements) =>
+    compile(family, "subject", "scene", answer, { reference: true, settings: PROFILED, needs });
+
+  it("states the point of view and the realism line once, after a MOSS trigger", () => {
+    for (const family of prose) {
+      const start = family === "moss" ? TRIGGER : "";
+      expect(scene(family, "She waits.", { pov: true })?.prompt).toBe(
+        start + withRealism(`${POV} She waits.`),
+      );
+      expect(scene(family, "A POV snapshot", { pov: true })?.prompt).toBe(
+        start + withRealism("A POV snapshot"),
+      );
+      expect(scene(family, "A selfie.", { photo: true })?.prompt).toBe(
+        start + withRealism("A selfie."),
+      );
+    }
+    const summary = json(scene("ideogram", caption([person]), { pov: true })?.prompt);
+    expect(summary.high_level_description).toBe(withRealism(`${POV} A sailor at dusk.`));
+    // A one-word trigger does not run into the prompt.
+    const bare = { settings: { mossTrigger: "snapshot" }, needs: { pov: true } };
+    expect(compile("moss", "subject", "scene", "POV shot.", bare)?.prompt).toMatch(/^snapshot POV/);
+  });
+
+  it("sends a reference prompt only where the family's graph can bind the card's portrait", () => {
+    const bound = ART_FAMILIES.filter((family) => family !== "ideogram").flatMap((family) =>
+      (["subject", "group", "scenario"] as const).flatMap((kind) => {
+        const sent = compile(family, kind, "scene", "She waits.", { reference: true });
+        return sent?.referencePrompt === undefined ? [] : [`${family} ${kind}`];
+      }),
+    );
+    expect(bound).toEqual([
+      "moss subject",
+      "h3 subject",
+      "h3 group",
+      "general subject",
+      "general group",
+    ]);
+    expect(compile("h3", "subject", "cover", "She waits.", { reference: true })).toEqual({
+      prompt: withRealism("She waits."),
+    });
+  });
+
+  const views = [
+    ...prose.map((family) => [family, "VIEW_ONLY\nA closed blue door."] as const),
+    ["moss", { viewOnly: true, summary: "A closed blue door.", items: [] }] as const,
+    [
+      "ideogram",
+      caption([], { viewOnly: true, high_level_description: "A closed blue door." }),
+    ] as const,
+  ];
+  it.each(views)("shows an empty view on %s without the portrait or anatomy", (family, answer) => {
+    const sent = scene(family, answer, { pov: true });
+    expect(sent?.prompt).toContain(`${POV} A closed blue door.`);
+    expect(sent?.prompt).not.toMatch(/VIEW_ONLY|viewOnly|anatomy/);
+    expect(sent?.referencePrompt).toBeUndefined();
+  });
+
+  const photos = [
+    ...prose.map((family) => [family, "NO_PORTRAIT\nA selfie of a man."] as const),
+    [
+      "ideogram",
+      caption([{ type: "obj", desc: "A man." }], {
+        noPortrait: true,
+        high_level_description: "A selfie of a man.",
+      }),
+    ] as const,
+  ];
+  it.each(photos)("keeps the portrait off a photo of someone else on %s", (family, answer) => {
+    const sent = scene(family, answer, { photo: true });
+    expect(sent?.prompt).toContain(withRealism("A selfie of a man."));
+    expect(sent?.prompt).not.toMatch(/NO_PORTRAIT|noPortrait|POV/);
+    expect(sent?.referencePrompt).toBeUndefined();
+    expect(scene(family, answer, { pov: true })).toBeNull();
+  });
+
+  it("refuses a misspelt control word instead of painting it", () => {
+    for (const word of ["VIEW-ONLY", "NO PORTRAIT", PHOTO_FALLBACK, "Current moment"])
+      expect(scene("general", `${word}\nA door.`, { pov: true })).toBeNull();
+    const door = { type: "obj", desc: "A door." };
+    expect(scene("ideogram", caption([door], { view_only: true }), { pov: true })).toBeNull();
+    expect(scene("ideogram", caption([door], { NoPortrait: true }), { photo: true })).toBeNull();
+    const items = [{ caption: "A door." }];
+    expect(scene("moss", { view_only: true, summary: "A door.", items }, { pov: true })).toBeNull();
   });
 });

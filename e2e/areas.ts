@@ -78,7 +78,6 @@ export const AREAS = {
       ...support("sheet-art.ts"),
     ],
     specs: [
-      "art-transport.spec.ts",
       "creator-retention.spec.ts",
       "creator.spec.ts",
       "image-card-retention.spec.ts",

@@ -171,7 +171,7 @@ const blockTokensSchema = z.strictObject({
 export type BlockTokens = z.infer<typeof blockTokensSchema>;
 
 /** Why an art request stopped; content-free, the web app explains each one. */
-export const creatorErrorCodeSchema = z.enum([
+const creatorErrorCodeSchema = z.enum([
   "too_large",
   /** The model call failed. */
   "upstream",

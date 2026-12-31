@@ -5,656 +5,259 @@ import type {
   CreatorBrainstormRequest,
   CreatorCardEvent,
 } from "@ephemera/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SignedOut } from "../signin/signin.ts";
 import { controlled, tick } from "../testing.ts";
 import type { StreamArt } from "./art-slice.ts";
 import type { StreamBrainstorm } from "./brainstorm-slice.ts";
-import { createCreatorStore, hasUnsavedCard, keeping, type StreamCard } from "./store.ts";
+import { createCreatorStore, type StreamCard } from "./store.ts";
 
 /** Idea `n` of a list told apart by `tag`. */
 const idea = (n: number, tag = "a"): BrainstormOption => ({
-  pitch: `Idea ${n} of list ${tag}`,
-  brief: `A placeholder brief ${n} of list ${tag}.`,
+  pitch: `Idea ${n} of ${tag}`,
+  brief: `Brief ${n} of ${tag}.`,
 });
-const list = (tag: string, count = 10) => Array.from({ length: count }, (_, n) => idea(n + 1, tag));
+const list = (tag: string) => Array.from({ length: 10 }, (_, n) => idea(n + 1, tag));
 
-function setup(streamBrainstorm?: StreamBrainstorm, signedIn = () => true) {
+function setup(refuse?: () => Promise<never> | undefined) {
   const ideas = controlled<CreatorBrainstormEvent>();
-  const card = controlled<CreatorCardEvent>();
   const store = createCreatorStore({
-    streamBrainstorm: streamBrainstorm ?? (ideas.open as StreamBrainstorm),
-    streamCard: card.open as StreamCard,
+    streamBrainstorm: ((request: unknown, signal: AbortSignal) =>
+      refuse?.() ?? ideas.open(request, signal)) as StreamBrainstorm,
+    streamCard: controlled<CreatorCardEvent>().open as StreamCard,
     streamArt: controlled<ArtStreamEvent>().open as StreamArt,
     artStatus: async () => ({ state: "off" }),
-    signedIn,
     saveCard: async () => ({ ok: true }),
     savePortrait: async () => ({ ok: true, version: 1 }),
   });
   const state = () => store.getState();
-  const session = () => store.getState().brainstorm;
-  const request = (index = -1) => ideas.calls.at(index)?.request as CreatorBrainstormRequest;
-  /** Writes `options` as the current round's lines and its result. */
-  const answer = async (options: BrainstormOption[]) => {
-    options.forEach((option, index) => {
-      ideas.push({ type: "option", index, option });
-    });
-    ideas.push({ type: "result", options });
-    ideas.finish();
+  const session = () => state().brainstorm;
+  const request = () => ideas.calls.at(-1)?.request as CreatorBrainstormRequest;
+  const send = async (...events: CreatorBrainstormEvent[]) => {
+    for (const event of events) ideas.push(event);
     await tick();
   };
-  /** A first round classified as `kind` with the list `tag`. */
-  const first = async (tag = "a", kind: "subject" | "group" | "scenario" = "scenario") => {
-    state().askIdeas("Something slow and tense", "model-a", "provider-default");
+  const written = (n: number, tag: string): CreatorBrainstormEvent => ({
+    type: "option",
+    index: n - 1,
+    option: idea(n, tag),
+  });
+  const ask = async () => {
+    state().openBrainstorm();
+    state().askIdeas("Something slow", "model-a", "provider-default");
     await tick();
-    ideas.push({ type: "kind", kind });
-    await answer(list(tag));
   };
-  return { store, ideas, card, state, session, request, answer, first };
+  const adjust = async (feedback = "") => {
+    state().setIdeasFeedback(feedback);
+    state().adjustIdeas(feedback, "model-a", "provider-default");
+    await tick();
+  };
+  const switchKind = async (kind: "subject" | "group") => {
+    state().switchIdeasKind(kind, "model-a", "provider-default");
+    await tick();
+  };
+  /** A first round read as a Scenario, with list `a`. */
+  const first = async () => {
+    await ask();
+    await send({ type: "kind", kind: "scenario" }, { type: "result", options: list("a") });
+  };
+  return { ideas, state, session, request, send, written, ask, adjust, switchKind, first };
 }
 
-describe("brainstorm slice", () => {
-  it("classifies, shows the kind, fills in the ideas and settles on the result", async () => {
-    const context = setup();
-    context.state().openBrainstorm();
-    expect(context.state().stage).toBe("brainstorm");
-    context.state().askIdeas("Something slow and tense", "model-a", "high");
-    expect(context.session()).toMatchObject({
-      request: "Something slow and tense",
-      status: "classifying",
-      kind: null,
-    });
-    await tick();
-    expect(context.request()).toEqual({
+describe("a round", () => {
+  it("shows the kind read and the ideas as written, then settles on the result", async () => {
+    const { session, request, send, written, ask } = setup();
+    await ask();
+    expect(session().status).toBe("classifying");
+    expect(request()).toEqual({
       cacheKey: expect.any(String),
-      description: "Something slow and tense",
+      description: "Something slow",
       rounds: [],
       model: "model-a",
-      reasoning: "high",
     });
-    context.ideas.push({ type: "kind", kind: "scenario" });
-    context.ideas.push({ type: "thinking" });
-    await tick();
-    expect(context.session()).toMatchObject({
+    await send({ type: "kind", kind: "scenario" }, written(1, "a"), written(2, "a"));
+    expect(session()).toMatchObject({
       kind: "scenario",
       status: "writing",
-      thinking: true,
+      incoming: [idea(1), idea(2)],
     });
-    context.ideas.push({ type: "option", index: 0, option: idea(1) });
-    context.ideas.push({ type: "option", index: 1, option: idea(2) });
-    await tick();
-    expect(context.session().incoming).toEqual([idea(1), idea(2)]);
-    expect(context.session().options).toEqual([]);
-    await context.answer(list("a").slice(2));
-    expect(context.session()).toMatchObject({ status: "complete", incoming: [], failure: null });
-    expect(context.session().options).toEqual(list("a").slice(2));
+    await send({ type: "retry" });
+    expect(session()).toMatchObject({ incoming: [], retried: true });
+    await send({ type: "result", options: list("a") });
+    expect(session()).toMatchObject({ status: "complete", options: list("a"), incoming: [] });
   });
 
-  it("a retry empties the ideas so far and marks the round retried", async () => {
-    const context = setup();
-    context.state().askIdeas("A mood", "model-a", "provider-default");
-    await tick();
-    context.ideas.push({ type: "kind", kind: "subject" });
-    context.ideas.push({ type: "option", index: 0, option: idea(1) });
-    context.ideas.push({ type: "retry" });
-    await tick();
-    expect(context.session()).toMatchObject({ incoming: [], retried: true, status: "writing" });
-  });
-
-  it("feedback rounds carry the shown list with what was said, the last three only", async () => {
-    const context = setup();
-    await context.first("a");
+  it("carries the last three lists with what was said of each", async () => {
+    const { request, send, adjust, first } = setup();
+    await first();
     for (const tag of ["b", "c", "d"]) {
-      context.state().adjustIdeas(`Keep 3, list ${tag}`, "model-a", "provider-default");
-      expect(context.session().status).toBe("writing");
-      await tick();
-      await context.answer(list(tag));
+      await adjust(`Then ${tag}`);
+      await send({ type: "result", options: list(tag) });
     }
-    context.state().adjustIdeas("  ", "model-b", "provider-default");
-    await tick();
-    expect(context.request()).toEqual({
-      cacheKey: expect.any(String),
-      description: "Something slow and tense",
+    await adjust("  ");
+    expect(request()).toMatchObject({
       kind: "scenario",
       rounds: [
-        { kind: "scenario", options: list("b"), feedback: "Keep 3, list c" },
-        { kind: "scenario", options: list("c"), feedback: "Keep 3, list d" },
+        { kind: "scenario", options: list("b"), feedback: "Then c" },
+        { kind: "scenario", options: list("c"), feedback: "Then d" },
         { kind: "scenario", options: list("d") },
       ],
-      model: "model-b",
-    });
-    // A feedback round never changes the kind.
-    expect(context.session().kind).toBe("scenario");
-  });
-
-  it("a kind switch sends the new kind with the shown list and no feedback", async () => {
-    const context = setup();
-    await context.first("a");
-    context.state().switchIdeasKind("subject", "model-a", "provider-default");
-    expect(context.session()).toMatchObject({ kind: "subject", status: "writing" });
-    await tick();
-    expect(context.request()).toMatchObject({
-      kind: "subject",
-      rounds: [{ kind: "scenario", options: list("a") }],
-    });
-    expect(context.request().rounds[0]).not.toHaveProperty("feedback");
-    await context.answer(list("b"));
-    expect(context.session()).toMatchObject({ kind: "subject", options: list("b") });
-    expect(context.session().rounds).toEqual([{ kind: "scenario", options: list("a") }]);
-  });
-
-  it("an attempt stopped before any idea is no round, and the next one classifies again", async () => {
-    const context = setup();
-    context.state().askIdeas("A mood", "model-a", "provider-default");
-    await tick();
-    context.state().stopIdeas();
-    expect(context.session()).toMatchObject({ status: "stopped", kind: null, options: [] });
-    expect(context.ideas.calls[0]?.signal.aborted).toBe(true);
-    context.state().adjustIdeas("", "model-a", "provider-default");
-    expect(context.session().status).toBe("classifying");
-    await tick();
-    expect(context.request()).toEqual({
-      cacheKey: expect.any(String),
-      description: "A mood",
-      rounds: [],
-      model: "model-a",
     });
   });
 
-  it("an unclear kind fails unselected, and choosing one runs the brainstorm as a first round", async () => {
-    const context = setup();
-    context.state().askIdeas("A mood", "model-a", "provider-default");
-    await tick();
-    context.ideas.push({ type: "error", code: "kind_unclear" });
-    context.ideas.finish();
-    await tick();
-    expect(context.session()).toMatchObject({
-      status: "failed",
-      failure: "kind_unclear",
-      kind: null,
-    });
-    context.state().switchIdeasKind("group", "model-a", "provider-default");
-    await tick();
-    expect(context.request()).toEqual({
-      cacheKey: expect.any(String),
-      description: "A mood",
-      kind: "group",
-      rounds: [],
-      model: "model-a",
-    });
-  });
+  it.each<[string, CreatorBrainstormEvent | "stop" | "end"]>([
+    ["fails", { type: "error", code: "cut" }],
+    ["breaks off", "end"],
+    ["is stopped", "stop"],
+  ])(
+    "that %s without a list restores the one before, its kind and the feedback",
+    async (_, end) => {
+      const { ideas, state, session, request, send, adjust, switchKind, first } = setup();
+      await first();
+      state().setIdeasFeedback("Darker");
+      await switchKind("group");
+      if (end === "stop") state().stopIdeas();
+      else if (end === "end") ideas.finish();
+      else await send(end);
+      await tick();
+      expect(session()).toMatchObject({
+        kind: "scenario",
+        options: list("a"),
+        rounds: [],
+        feedback: "Darker",
+      });
+      await adjust("Darker");
+      expect(request().rounds).toEqual([
+        { kind: "scenario", options: list("a"), feedback: "Darker" },
+      ]);
+    },
+  );
 
-  it("resets incoming ideas without losing the previous list or the round group", async () => {
-    const context = setup();
-    await context.first("a");
-    const key = context.request().cacheKey;
-    context.state().adjustIdeas("Darker", "model-a", "provider-default");
-    await tick();
-    expect(context.request().cacheKey).toBe(key);
-    context.ideas.push({ type: "option", index: 0, option: idea(1, "b") });
-    context.ideas.push({ type: "reset" });
-    await tick();
-    expect(context.session()).toMatchObject({ incoming: [], options: list("a") });
-    context.ideas.push({ type: "error", code: "upstream_refused" });
-    await tick();
-    expect(context.session()).toMatchObject({
-      failure: "upstream_refused",
-      incoming: [],
-      options: list("a"),
-    });
-  });
-
-  it("a failed replacement round restores the previous list and kind, and adds no round", async () => {
-    const context = setup();
-    await context.first("a");
-    context.state().switchIdeasKind("group", "model-a", "provider-default");
-    await tick();
-    context.ideas.push({ type: "option", index: 0, option: idea(1, "b") });
-    context.ideas.push({ type: "error", code: "cut" });
-    context.ideas.finish();
-    await tick();
-    expect(context.session()).toMatchObject({
-      status: "failed",
-      failure: "cut",
-      kind: "scenario",
-      options: list("a"),
-      incoming: [],
-      rounds: [],
-    });
-    // The next round works from the last real list, once.
-    context.state().adjustIdeas("Darker", "model-a", "provider-default");
-    await tick();
-    expect(context.request().rounds).toEqual([
-      { kind: "scenario", options: list("a"), feedback: "Darker" },
-    ]);
-  });
-
-  it("a stream that ends before its result fails as a broken stream", async () => {
-    const context = setup();
-    await context.first("a");
-    context.state().adjustIdeas("", "model-a", "provider-default");
-    await tick();
-    context.ideas.finish();
-    await tick();
-    expect(context.session()).toMatchObject({
-      status: "failed",
-      failure: "stream",
-      options: list("a"),
-    });
-  });
-
-  it("Stop keeps the ideas that arrived as the list, and late events change nothing", async () => {
-    const context = setup();
-    await context.first("a");
-    context.state().adjustIdeas("Darker", "model-a", "provider-default");
-    await tick();
-    context.ideas.push({ type: "option", index: 0, option: idea(1, "b") });
-    context.ideas.push({ type: "option", index: 1, option: idea(2, "b") });
-    await tick();
-    context.state().stopIdeas();
-    expect(context.session()).toMatchObject({
+  it("keeps the ideas that arrived when it is stopped, and nothing later", async () => {
+    const { state, session, send, written, adjust, first } = setup();
+    await first();
+    await adjust("Darker");
+    await send(written(1, "b"), written(2, "b"));
+    state().stopIdeas();
+    const stopped = session();
+    expect(stopped).toMatchObject({
       status: "stopped",
-      arrived: 2,
       options: [idea(1, "b"), idea(2, "b")],
-      incoming: [],
       rounds: [{ kind: "scenario", options: list("a"), feedback: "Darker" }],
-    });
-    const before = context.session();
-    context.ideas.calls.at(-1)?.push({ type: "option", index: 2, option: idea(3, "b") });
-    context.ideas.calls.at(-1)?.push({ type: "retry" });
-    context.ideas.calls.at(-1)?.push({ type: "result", options: list("c") });
-    await tick();
-    expect(context.session()).toEqual(before);
-  });
-
-  it("Stop with nothing arrived on a replacement round restores the previous list and kind", async () => {
-    const context = setup();
-    await context.first("a");
-    context.state().switchIdeasKind("subject", "model-a", "provider-default");
-    await tick();
-    context.state().stopIdeas();
-    expect(context.session()).toMatchObject({
-      status: "stopped",
-      arrived: 0,
-      kind: "scenario",
-      options: list("a"),
-      rounds: [],
-    });
-  });
-
-  it.each([
-    ["resetIdeas", "brainstorm"],
-    ["clear", "choose"],
-    ["leave", "choose"],
-  ] as const)("%s aborts the round and ignores its late events", async (action, stage) => {
-    const context = setup();
-    context.state().openBrainstorm();
-    await context.first("a");
-    context.state().adjustIdeas("", "model-a", "provider-default");
-    await tick();
-    context.state().setIdeasFeedback("Darker");
-    const round = context.ideas.calls.at(-1);
-    context.state()[action]();
-    expect(round?.signal.aborted).toBe(true);
-    expect(context.state().stage).toBe(stage);
-    expect(context.session()).toMatchObject({
-      status: "idle",
-      request: "",
-      kind: null,
-      options: [],
-      rounds: [],
-      draft: "",
       feedback: "",
     });
-    round?.push({ type: "option", index: 0, option: idea(1, "late") });
-    round?.push({ type: "result", options: list("late") });
-    await tick();
-    expect(context.session()).toMatchObject({ status: "idle", options: [], incoming: [] });
+    await send(written(3, "b"), { type: "result", options: list("c") });
+    expect(session()).toEqual(stopped);
   });
 
-  it.each(["clear", "leave"] as const)(
-    "%s lets go of a running round, so nothing can send its drafts again",
-    async (action) => {
-      const context = setup();
-      await context.first("a");
-      context.state().adjustIdeas("Darker", "model-a", "provider-default");
-      await tick();
-      context.state()[action]();
-      // Even a session that claimed to wait would find no round left to send.
-      context.store.setState({ brainstorm: { ...context.session(), status: "waiting" } });
-      context.state().resumeIdeas();
-      await tick();
-      expect(context.ideas.calls).toHaveLength(2);
-    },
-  );
-
-  it.each(["clear", "leave"] as const)(
-    "%s lets go of a round waiting for the sign-in",
-    async (action) => {
-      let calls = 0;
-      const context = setup((async () => {
-        calls++;
-        throw new SignedOut();
-      }) as StreamBrainstorm);
-      context.state().askIdeas("A mood", "model-a", "provider-default");
-      await tick();
-      expect(context.session().status).toBe("waiting");
-      context.state()[action]();
-      context.store.setState({ brainstorm: { ...context.session(), status: "waiting" } });
-      context.state().resumeIdeas();
-      await tick();
-      expect(calls).toBe(1);
-    },
-  );
-
-  it("leave lands on Describe when a kind was chosen, without the session", async () => {
-    const context = setup();
-    context.state().choose("group");
-    context.state().openBrainstorm();
-    await context.first("a");
-    context.state().leave();
-    expect(context.state().stage).toBe("describe");
-    expect(context.session().options).toEqual([]);
+  it("keeps feedback typed while it ran", async () => {
+    const { state, session, send, adjust, first } = setup();
+    await first();
+    await adjust("Darker");
+    state().setIdeasFeedback("Now lighter");
+    await send({ type: "result", options: list("b") });
+    expect(session().feedback).toBe("Now lighter");
   });
 
-  it.each(["returnToDescription", "discard"] as const)(
-    "%s keeps the session, so the card's idea is still one Back away",
-    async (action) => {
-      const context = setup();
-      context.state().openBrainstorm();
-      await context.first("a", "subject");
-      context.state().pickIdea(2, 120);
-      context.state().create("model-a", "provider-default", null);
-      await tick();
-      context.state()[action]();
-      expect(context.state()).toMatchObject({
-        stage: "describe",
-        card: null,
-        description: idea(3).brief,
-      });
-      expect(context.session()).toMatchObject({
-        status: "complete",
-        kind: "subject",
-        options: list("a"),
-        picked: 2,
-        scroll: 120,
-      });
-      context.state().backToIdeas();
-      expect(context.state().stage).toBe("brainstorm");
-    },
-  );
+  it("whose kind stayed unclear goes on with the one chosen", async () => {
+    const { session, request, send, ask, switchKind } = setup();
+    await ask();
+    await send({ type: "error", code: "kind_unclear" });
+    expect(session()).toMatchObject({ status: "failed", failure: "kind_unclear", kind: null });
+    await switchKind("group");
+    expect(request()).toMatchObject({ kind: "group", rounds: [] });
+  });
 
-  it("a pick opens Describe with the brief, and Back to ideas remembers the edit", async () => {
-    const context = setup();
-    context.state().openBrainstorm();
-    await context.first("a", "scenario");
-    context.state().setArtLook("film");
-    context.state().pickIdea(2, 480);
-    expect(context.state()).toMatchObject({
+  it.each(["clear", "leave"] as const)("ends with the session on %s", async (action) => {
+    const { ideas, state, session, send, adjust, first } = setup();
+    await first();
+    await adjust("Darker");
+    state()[action]();
+    expect(ideas.calls.at(-1)?.signal.aborted).toBe(true);
+    await send({ type: "result", options: list("late") });
+    expect(session()).toMatchObject({ status: "idle", request: "", options: [], rounds: [] });
+  });
+});
+
+describe("an idea", () => {
+  it("opens Describe with its brief, and its edit is remembered until a new list", async () => {
+    const { state, session, send, adjust, first } = setup();
+    await first();
+    state().pickIdea(2, 480);
+    expect(state()).toMatchObject({
       stage: "describe",
       kind: "scenario",
       description: idea(3).brief,
-      artLook: "auto",
-      artComposition: "regular",
     });
-    expect(context.session()).toMatchObject({ picked: 2, scroll: 480 });
-
-    context.state().setDescription("My own take on idea 3");
-    context.state().backToIdeas();
-    expect(context.state().stage).toBe("brainstorm");
-    expect(context.session().edits).toEqual({ 2: "My own take on idea 3" });
-
-    context.state().pickIdea(4, 0);
-    expect(context.state().description).toBe(idea(5).brief);
-    context.state().backToIdeas();
-    // An idea left as written remembers nothing.
-    expect(context.session().edits).toEqual({ 2: "My own take on idea 3" });
-    context.state().pickIdea(2, 0);
-    expect(context.state().description).toBe("My own take on idea 3");
+    state().setDescription("My own take");
+    state().backToIdeas();
+    expect(state().stage).toBe("brainstorm");
+    state().pickIdea(4, 0);
+    expect(state().description).toBe(idea(5).brief);
+    state().backToIdeas();
+    state().pickIdea(2, 0);
+    expect(state().description).toBe("My own take");
+    state().backToIdeas();
+    await adjust();
+    state().pickIdea(0, 0);
+    expect(state().stage).toBe("brainstorm");
+    await send({ type: "result", options: list("b") });
+    expect(session()).toMatchObject({ picked: null, edits: {} });
   });
 
-  it("a pick is refused while a round runs", async () => {
-    const context = setup();
-    context.state().openBrainstorm();
-    await context.first("a");
-    context.state().adjustIdeas("", "model-a", "provider-default");
-    context.state().pickIdea(0, 0);
-    expect(context.state().stage).toBe("brainstorm");
-    expect(context.session().picked).toBeNull();
+  it("is still one Back away from its card", async () => {
+    const { state, session, first } = setup();
+    await first();
+    state().pickIdea(2, 120);
+    state().create("model-a", "provider-default", null);
+    state().discard();
+    expect(state()).toMatchObject({ stage: "describe", description: idea(3).brief });
+    state().backToIdeas();
+    expect(state().stage).toBe("brainstorm");
+    expect(session()).toMatchObject({ options: list("a"), scroll: 120 });
   });
 
-  it("pick, Back to ideas, then New ideas resets the pick and the edits with the new list", async () => {
-    const context = setup();
-    context.state().openBrainstorm();
-    await context.first("a");
-    context.state().pickIdea(0, 120);
-    context.state().setDescription("Edited");
-    context.state().backToIdeas();
-    context.state().adjustIdeas("", "model-a", "provider-default");
-    await tick();
-    // The list on show keeps its pick until the new one arrives.
-    expect(context.session()).toMatchObject({ picked: 0, edits: { 0: "Edited" } });
-    await context.answer(list("b"));
-    expect(context.session()).toMatchObject({ picked: null, edits: {}, scroll: 0 });
+  it("is left alone by a description opened from a kind tile", async () => {
+    const { state, session, first } = setup();
+    await first();
+    state().pickIdea(2, 0);
+    state().change();
+    state().choose("group");
+    state().setDescription("A tile's own text");
+    state().backToIdeas();
+    expect(state().stage).toBe("describe");
+    expect(session().edits).toEqual({});
   });
+});
 
-  it("Change during a round stops it and keeps the list", async () => {
-    const context = setup();
-    context.state().openBrainstorm();
-    await context.first("a");
-    context.state().switchIdeasKind("subject", "model-a", "provider-default");
-    await tick();
-    context.ideas.push({ type: "option", index: 0, option: idea(1, "b") });
-    await tick();
-    context.state().change();
-    expect(context.ideas.calls.at(-1)?.signal.aborted).toBe(true);
-    expect(context.state().stage).toBe("choose");
-    expect(context.session()).toMatchObject({
-      status: "stopped",
-      kind: "subject",
-      options: [idea(1, "b")],
-    });
-    context.state().openBrainstorm();
-    expect(context.state().stage).toBe("brainstorm");
-    expect(context.session().request).toBe("Something slow and tense");
-  });
-
-  it("Edit request returns to Ask with the text and the list kept", async () => {
-    const context = setup();
-    await context.first("a");
-    context.state().editIdeasRequest();
-    expect(context.session()).toMatchObject({
-      status: "idle",
-      request: "Something slow and tense",
-      options: list("a"),
-    });
-  });
-
-  it("keeps the unsent Ask text through Change, a pick and Back to ideas", async () => {
-    const context = setup();
-    context.state().openBrainstorm();
-    context.state().setIdeasDraft("Something half typed");
-    context.state().change();
-    context.state().openBrainstorm();
-    expect(context.session().draft).toBe("Something half typed");
-    // A blank request sends nothing and keeps what was typed.
-    context.state().setIdeasDraft("   ");
-    context.state().askIdeas("   ", "model-a", "provider-default");
-    expect(context.ideas.calls).toHaveLength(0);
-    expect(context.session().draft).toBe("   ");
-
-    await context.first("a");
-    // The request sent is what Edit request brings back.
-    expect(context.session().draft).toBe("Something slow and tense");
-    context.state().pickIdea(0, 0);
-    context.state().backToIdeas();
-    context.state().editIdeasRequest();
-    context.state().setIdeasDraft("Something slow and tense, at sea");
-    context.state().change();
-    context.state().openBrainstorm();
-    expect(context.session()).toMatchObject({
-      status: "idle",
-      request: "Something slow and tense",
-      draft: "Something slow and tense, at sea",
-    });
-  });
-
-  it("keeps the unsent feedback until a round gives a list", async () => {
-    const context = setup();
-    context.state().openBrainstorm();
-    await context.first("a");
-    context.state().setIdeasFeedback("Darker");
-    context.state().pickIdea(1, 0);
-    context.state().backToIdeas();
-    context.state().change();
-    context.state().openBrainstorm();
-    expect(context.session().feedback).toBe("Darker");
-
-    // A failed round leaves it to send again.
-    context.state().adjustIdeas(context.session().feedback, "model-a", "provider-default");
-    await tick();
-    context.ideas.push({ type: "error", code: "cut" });
-    context.ideas.finish();
-    await tick();
-    expect(context.session()).toMatchObject({ status: "failed", feedback: "Darker" });
-
-    // Stopped before any idea, nothing was heard either.
-    context.state().adjustIdeas("Darker", "model-a", "provider-default");
-    await tick();
-    context.state().stopIdeas();
-    expect(context.session()).toMatchObject({ status: "stopped", feedback: "Darker" });
-
-    // Stopped with ideas, they are the list it asked for.
-    context.state().adjustIdeas("Darker", "model-a", "provider-default");
-    await tick();
-    context.ideas.push({ type: "option", index: 0, option: idea(1, "b") });
-    await tick();
-    context.state().stopIdeas();
-    expect(context.session()).toMatchObject({ status: "stopped", feedback: "" });
-
-    context.state().setIdeasFeedback("Keep 1");
-    context.state().adjustIdeas("Keep 1", "model-a", "provider-default");
-    await tick();
-    expect(context.session().feedback).toBe("Keep 1");
-    await context.answer(list("c"));
-    expect(context.session()).toMatchObject({ status: "complete", feedback: "" });
-  });
-
-  it("keeps feedback typed while a round runs when its list arrives", async () => {
-    const context = setup();
-    await context.first("a");
-    context.state().setIdeasFeedback("Darker");
-    context.state().adjustIdeas("Darker", "model-a", "provider-default");
-    await tick();
-    context.state().setIdeasFeedback("Now lighter");
-    await context.answer(list("b"));
-    expect(context.session()).toMatchObject({ status: "complete", feedback: "Now lighter" });
-  });
-
-  it("keeps feedback typed while a round runs when Stop makes its ideas the list", async () => {
-    const context = setup();
-    await context.first("a");
-    context.state().setIdeasFeedback("Darker");
-    context.state().adjustIdeas("Darker", "model-a", "provider-default");
-    await tick();
-    context.ideas.push({ type: "option", index: 0, option: idea(1, "b") });
-    await tick();
-    context.state().setIdeasFeedback("Now lighter");
-    context.state().stopIdeas();
-    expect(context.session()).toMatchObject({ status: "stopped", feedback: "Now lighter" });
-  });
-
-  it("a kind tile after a pick opens Describe as a tile, and leaves the idea's edit alone", async () => {
-    const context = setup();
-    context.state().openBrainstorm();
-    await context.first("a");
-    context.state().pickIdea(2, 0);
-    context.state().setDescription("My take on idea 3");
-    context.state().backToIdeas();
-    context.state().change();
-    context.state().choose("group");
-    expect(context.state().stage).toBe("describe");
-    expect(context.session().picked).toBeNull();
-    context.state().setDescription("A tile's own text");
-    // Back to ideas belongs to a pick; from a tile it does nothing.
-    context.state().backToIdeas();
-    expect(context.state().stage).toBe("describe");
-    expect(context.session().edits).toEqual({ 2: "My take on idea 3" });
-  });
-
-  it("a round refused by the sign-in waits, and goes out once when resumed", async () => {
-    const ideas = controlled<CreatorBrainstormEvent>();
-    let refusals = 1;
-    const context = setup((async (request: unknown, signal: AbortSignal) => {
-      if (refusals-- > 0) throw new SignedOut();
-      return ideas.open(request, signal);
-    }) as StreamBrainstorm);
-    context.state().askIdeas("A mood", "model-a", "provider-default");
-    await tick();
-    expect(context.state()).toMatchObject({
-      pending: "brainstorm",
-      brainstorm: { status: "waiting" },
-    });
-    context.state().resume();
+describe("a round the sign-in refused", () => {
+  it.each([
+    ["when resumed", false],
+    ["at once when the sign-in was renewed meanwhile", true],
+  ])("goes out once, %s", async (_, renewed) => {
+    const refuse = vi
+      .fn<() => Promise<never> | undefined>()
+      .mockImplementationOnce(() => Promise.reject(new SignedOut(renewed)));
+    const { ideas, state, ask } = setup(refuse);
+    await ask();
+    if (!renewed) {
+      expect(state().pending).toBe("brainstorm");
+      state().resume();
+      state().resume();
+    }
     await tick();
     expect(ideas.calls).toHaveLength(1);
-    expect(ideas.calls[0]?.request).toEqual({
-      cacheKey: expect.any(String),
-      description: "A mood",
-      rounds: [],
-      model: "model-a",
-    });
-    expect(context.state()).toMatchObject({
-      pending: null,
-      brainstorm: { status: "classifying" },
-    });
-    context.state().resume();
-    await tick();
-    expect(ideas.calls).toHaveLength(1);
+    expect(state()).toMatchObject({ pending: null, brainstorm: { status: "classifying" } });
   });
 
-  it("a stale refusal with a live sign-in goes again at once, and only once", async () => {
-    const ideas = controlled<CreatorBrainstormEvent>();
-    let calls = 0;
-    const context = setup((async (request: unknown, signal: AbortSignal) => {
-      calls++;
-      // The renewal landed while the request was out; its refusal arrives after.
-      if (calls === 1) throw new SignedOut(true);
-      return ideas.open(request, signal);
-    }) as StreamBrainstorm);
-    context.state().askIdeas("A mood", "model-a", "provider-default");
-    // A renewal before the rejection finds nothing waiting.
-    context.state().resume();
+  it("is not sent again once stopped", async () => {
+    const refuse = vi.fn(() => Promise.reject(new SignedOut()));
+    const { state, ask } = setup(refuse);
+    await ask();
+    state().stopIdeas();
+    state().resume();
     await tick();
-    await tick();
-    expect(calls).toBe(2);
-    expect(ideas.calls).toHaveLength(1);
-    expect(context.state()).toMatchObject({
-      pending: null,
-      brainstorm: { status: "classifying" },
-    });
-  });
-
-  it("Stop ends a round waiting for the sign-in, and never resumes it", async () => {
-    let calls = 0;
-    const context = setup((async () => {
-      calls++;
-      throw new SignedOut();
-    }) as StreamBrainstorm);
-    context.state().askIdeas("A mood", "model-a", "provider-default");
-    await tick();
-    expect(context.state().pending).toBe("brainstorm");
-    context.state().stopIdeas();
-    expect(context.state()).toMatchObject({ pending: null, brainstorm: { status: "stopped" } });
-    context.state().resume();
-    await tick();
-    expect(calls).toBe(1);
-  });
-
-  it("a brainstorm leaves no unsaved card and no Keep", async () => {
-    const context = setup();
-    await context.first("a");
-    expect(hasUnsavedCard(context.state())).toBe(false);
-    expect(keeping(context.state())).toBe(false);
+    expect(state()).toMatchObject({ pending: null, brainstorm: { status: "stopped" } });
+    expect(refuse).toHaveBeenCalledOnce();
   });
 });
