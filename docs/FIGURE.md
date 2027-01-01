@@ -1010,9 +1010,12 @@ frame before subdivision.
   The solver fits each step to the legs and soles. Only the lifted foot
   turns, with the heel rising first and the toes flexing through the step.
   With reduced motion on, everyone shifts weight between planted feet.
-- **Standing.** Selecting it in the viewer frames the row from the front once. Both
-  soles stay planted as the pelvis sways gently. After 30 seconds and
-  every 30 seconds after that, the pelvis shifts across the stance.
+- **Standing.** Selecting it in the viewer frames the group from the front once.
+  Both soles stay planted as the pelvis sways gently. Weight shifts every
+  30 seconds. A solo starts with a full hold. In a group the holds start
+  at different points, the outer stances turn slightly inward and the eyes
+  lead a glance between neighbours. A small nod and smile answer it.
+  Reduced motion keeps the formation and uses the solo movement.
   The loaded hip rises, the other knee softens and the spine counters
   the tilt. The ribs and hands follow a little later. The transfer eases
   in and out with zero speed and acceleration. Breathing, gaze, hair
@@ -1594,8 +1597,12 @@ most of the work is in not shading what nobody sees:
 
 The page's current theme colours (`render/tone.ts`) tint the room finishes
 and the backdrop beyond the cutaway. The camera faces the row from the
-front and can tilt, pan and zoom. People stay side by side at true relative
-heights, with space for a sideways stride even in profile. The solo Face
+front and can tilt, pan and zoom. People keep their fitted heights and cast
+order. In Standing the shorter of two alternating lines comes forward.
+Spacing follows the radius of the fitted body through a turn, with room
+for the weight shift. The camera fits each person at their own depth
+and holds that distance through the movement. Other clips leave space for
+a sideways stride even in profile. The solo Face
 view frames the fitted chin, crown and ears once, then follows the live
 head without zooming as the person moves.
 

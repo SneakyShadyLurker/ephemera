@@ -1,6 +1,12 @@
 import type { CharacterSummary } from "@ephemera/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ChevronDownIcon, FigureIcon, TurnLeftIcon, TurnRightIcon } from "@/components/icons";
+import {
+  ChevronDownIcon,
+  FigureIcon,
+  GroupIcon,
+  TurnLeftIcon,
+  TurnRightIcon,
+} from "@/components/icons";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Menu,
@@ -28,7 +34,7 @@ import { useChat } from "./session.ts";
 const TURN = Math.PI / 6;
 /** Shows everyone at once. */
 const TOGETHER = "together";
-/** A column has room for this many people side by side; of more, the first is shown until asked. */
+/** Wider motions need a stride each. Standing has its own close formation. */
 const ROW = 3;
 
 export function Stage({
@@ -55,7 +61,7 @@ export function Stage({
       data-stage={place}
       data-lit={lit ? "" : undefined}
       data-writing={writing ? "" : undefined}
-      className="stage group/stage"
+      className="stage group/stage @container/stage"
     >
       {/* Who is on the way, as no more than light and colour. */}
       {character.portrait !== null && (
@@ -113,11 +119,15 @@ function Figures({
   const [freeDrag, setFreeDrag] = useState(false);
   const one =
     sitters.find(({ id }) => id === chosen) ??
-    (chosen === null && sitters.length > ROW ? sitters[0] : undefined);
+    (chosen === null && figureMotion !== "standing" && sitters.length > ROW
+      ? sitters[0]
+      : undefined);
   const shown = one === undefined ? sitters : [one];
   const canvas = useRef<HTMLCanvasElement>(null);
+  const controls = useRef<HTMLDivElement>(null);
   const { studio, failure, visible, status } = useStudio({
     canvas,
+    controls,
     sitters: shown,
     motion: figureMotion,
     defaultView: figureView,
@@ -145,6 +155,7 @@ function Figures({
         role="img"
         aria-label={`Figure of ${names}`}
         aria-description={FIGURE_GESTURES}
+        data-standing-group={figureMotion === "standing" && shown.length > 1 ? "" : undefined}
         data-story-scroll={freeDrag ? undefined : ""}
         className={cn("data-over-figure:cursor-pointer!", freeDrag && "touch-none!")}
         // Out of view it takes no room, and the studio draws no frames for it.
@@ -153,9 +164,11 @@ function Figures({
       {visible && near && <Touch studio={studio} />}
       {!visible && <Waiting>{status}</Waiting>}
       <div
+        ref={controls}
         role="toolbar"
         aria-label={`${character.name}’s figure`}
         data-stage-bar=""
+        data-multiple={sitters.length > 1 ? "" : undefined}
         inert={!arrived}
       >
         {sitters.length > 1 && (
@@ -164,12 +177,15 @@ function Figures({
               render={
                 <Button
                   size="text"
-                  className="max-w-32 gap-1 px-2 no-underline touch:min-w-11 touch:shrink"
+                  className="min-w-0 max-w-32 shrink gap-1 px-2 no-underline @max-[13.5rem]/stage:px-0 touch:min-w-11"
                 />
               }
               aria-label="Who is shown"
             >
-              <span className="truncate">{one?.name ?? "Together"}</span>
+              <span className="truncate @max-[13.5rem]/stage:hidden">
+                {one?.name ?? "Together"}
+              </span>
+              <GroupIcon size={16} className="hidden @max-[13.5rem]/stage:block" />
               <ChevronDownIcon size={16} />
             </MenuTrigger>
             <MenuContent label="Who is shown" align="center">
@@ -213,7 +229,7 @@ function Figures({
           aria-description="Drag in all directions over the figure. Turn off to scroll the story here."
           aria-pressed={freeDrag}
           disabled={!visible}
-          className="hidden rounded-sm px-2.5 aria-pressed:bg-surface-selected aria-pressed:text-ink touch:inline-flex"
+          className="col-span-2 hidden rounded-sm px-2.5 aria-pressed:bg-surface-selected aria-pressed:text-ink touch:inline-flex"
           onClick={() => setFreeDrag((value) => !value)}
         >
           Free drag
@@ -223,11 +239,11 @@ function Figures({
           aria-label="Open figure"
           className={cn(
             buttonVariants(),
-            "h-8 gap-1.5 rounded-sm px-2.5 text-note touch:w-11 touch:px-0",
+            "h-8 gap-1.5 rounded-sm px-2.5 text-note @max-[22rem]/stage:w-8 @max-[22rem]/stage:px-0 touch:min-w-11 touch:w-11 touch:px-0",
           )}
         >
           <FigureIcon size={16} />
-          <span className="touch:hidden">Open figure</span>
+          <span className="@max-[22rem]/stage:hidden touch:hidden">Open figure</span>
         </ChatFigureLink>
       </div>
     </>

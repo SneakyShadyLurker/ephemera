@@ -198,7 +198,7 @@ export class Response {
     return this.lock && this.free === 0 ? this.lock : null;
   }
 
-  track(pose: EvaluatedPose, x: number) {
+  track(pose: EvaluatedPose, position: Vector3) {
     const hand = this.hand!;
     if (hand.cancelled || hand.released) return;
     if (this.attachment)
@@ -213,7 +213,7 @@ export class Response {
           .addScaledVector(this.load.drag, 0.016)
           .addScaledVector(this.load.inward, 0.008 * this.load.pressure);
     }
-    hand.anchor.x += x;
+    hand.anchor.add(position);
   }
 
   step(pose: EvaluatedPose, dt: number) {

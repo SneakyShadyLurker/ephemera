@@ -384,6 +384,7 @@ export class Figure {
   private body: Shape | null = null;
   private reach = 0;
   private armReach = 0;
+  private planted = 0;
   readonly faceFrame = { halfHeight: 0.18, halfWidth: 0.15 };
   private readonly chest = new THREE.Box3();
   private load?: ReturnType<typeof forwardLoad>;
@@ -522,11 +523,11 @@ export class Figure {
   hit(ray: THREE.Ray): Promise<Hit | null> {
     if (!this.lastPose || !this.gpuDynamics) return Promise.resolve(null);
     const local = ray.clone();
-    local.origin.x -= this.group.position.x;
+    local.origin.sub(this.group.position);
     const { origin: p, direction: d } = local;
     const guides = this.hairDynamics?.guides ?? null;
     const intervals: (readonly [number, number])[] = [];
-    this.clearanceIntervals(ray.origin.x, p.y, p.z, d.x, d.y, d.z, 0.24, intervals);
+    this.clearanceIntervals(ray.origin.x, p.y, ray.origin.z, d.x, d.y, d.z, 0.24, intervals);
     if (!intervals.length) {
       // Wind or a stroke can take a long lock well outside the body.
       // Reuse the draw bounds, including the solver's maximum excursion.
@@ -567,8 +568,7 @@ export class Figure {
     if (!this.gpuDynamics) return;
     this.response ??= new Response(this.shared.model, this.spec.weight, reduced);
     this.response.take(hit, hand);
-    hand.anchor.copy(hit.point);
-    hand.anchor.x += this.group.position.x;
+    hand.anchor.copy(hit.point).add(this.group.position);
     this.gpuDynamics.pressure.take(hit);
   }
 
@@ -841,7 +841,7 @@ export class Figure {
         this.shared.model.jointNames,
         this.liveJoints,
         this.shape.rig.radii,
-        this.group.position.x,
+        this.group.position,
         this.look,
         this.clay,
       );
@@ -940,13 +940,17 @@ export class Figure {
     // Reserve a stride and the radius swept by the settled surface in a
     // turn. A projecting chest can travel farther than either shoulder.
     const { rig, skin, traits } = shape;
-    let reach2 = (0.5 * rig.legLength) ** 2;
+    let reach2 = 0;
     this.chest.makeEmpty();
     for (let i = 0; i < skin.length; i += 4) {
       reach2 = Math.max(reach2, skin[i]! ** 2 + skin[i + 2]! ** 2);
       if (traits[i + 2]! > 0) this.chest.expandByPoint(this.scratchVecC.fromArray(skin, i));
     }
-    this.reach = Math.sqrt(reach2);
+    const radius = Math.sqrt(reach2);
+    this.reach = Math.max(radius, 0.5 * rig.legLength);
+    // Standing sweeps the fitted skin plus the weight shift and trailing
+    // hand, without a stride. Keep a little air even on the loaded side.
+    this.planted = radius + 0.08 * rig.legLength + 0.01;
     // Fit the solo close-up to this head once. A moving target may turn,
     // blink or smile without changing magnification. Leave space above
     // the crown for hair and beside the ears for oblique views.
@@ -969,7 +973,7 @@ export class Figure {
     );
     this.faceFrame.halfWidth = clamp(side + 0.055, 0.14, 0.16);
     this.load = forwardLoad(model, rig, spec.weight);
-    // Keep the row fixed across clips. At the bottom of the squat the
+    // Keep the wider row fixed across travelling clips. At the bottom of the squat the
     // hands can reach well beyond the standing silhouette.
     const bend = sampleMotion("bend", BEND_SECONDS * 0.5, 0, rig.legLength, "relaxed", this.load);
     const { worldJoints } = this.poser.evaluate(
@@ -1454,20 +1458,15 @@ export class Figure {
     this.liveNippleBox = this.transformBounds(this.nippleBox, dSpine3);
   }
 
-  /** Live world-space face target (`x` includes figure X placement) for Face preset camera tracking during motion. */
+  /** Live world-space face target for Face preset camera tracking during motion. */
   liveHeadPoint(): THREE.Vector3 {
-    return this.scratchVecA.set(
-      this.group.position.x + this.liveHead.x,
-      this.liveHead.y,
-      this.liveHead.z,
-    );
+    return this.scratchVecA.copy(this.liveHead).add(this.group.position);
   }
 
   liveTrunkPoint(): THREE.Vector3 {
     const p = new THREE.Vector3();
     if (this.lastPose) p.fromArray(this.lastPose.worldJoints, 3 * this.jointIdx.spine3);
-    p.x += this.group.position.x;
-    return p;
+    return p.add(this.group.position);
   }
 
   /** Computes relative toe-base transform inside a foot mount's local space: `M_foot_stand * M_foot_live⁻¹ * M_toe_live * M_toe_stand⁻¹`. */
@@ -1539,7 +1538,7 @@ export class Figure {
       body.rig.legLength,
       style,
       this.load,
-      playback === "idle" ? this.part : undefined,
+      playback === "idle" || playback === "standing" ? this.part : undefined,
       heading,
       time,
     );
@@ -1695,7 +1694,7 @@ export class Figure {
     }
 
     if (display) {
-      this.response?.track(pose, this.group.position.x);
+      this.response?.track(pose, this.group.position);
       this.liveJoints = pose.worldJoints;
     }
     if (display || phase === "rebase") {
@@ -1722,14 +1721,14 @@ export class Figure {
     const { body, lastPose } = this;
     if (body === null || lastPose === null) return false;
     const { weave, counting } = this.shared;
-    const fx = this.group.position.x;
+    const offset = this.group.position;
     const boxes = this.motionActive ? this.liveBoxes : this.bodyBoxes;
     let minDistSq = Infinity;
-    const cx = camera.position.x;
+    const cx = camera.position.x - offset.x;
     const cy = camera.position.y;
-    const cz = camera.position.z;
+    const cz = camera.position.z - offset.z;
     for (const box of boxes) {
-      const dx = Math.max(box.minX + fx - cx, 0, cx - (box.maxX + fx));
+      const dx = Math.max(box.minX - cx, 0, cx - box.maxX);
       const dy = Math.max(box.minY - cy, 0, cy - box.maxY);
       const dz = Math.max(box.minZ - cz, 0, cz - box.maxZ);
       const d2 = dx * dx + dy * dy + dz * dz;
@@ -1784,8 +1783,7 @@ export class Figure {
           this.scratchBox.copy(box).applyMatrix4(mat);
           union.union(this.scratchBox);
         }
-        union.min.x += fx;
-        union.max.x += fx;
+        union.translate(offset);
         // Conservative padding: rigid limbs/head/upper-chest need 2.5 cm (4 cm surf lookahead),
         // soft breasts/pelvis need 4.5 cm (6 cm surf); mid/lower chest bands keep enough upward
         // clearance for breathing, emboss lift, and vertical breast rebound (and lift caps during grabs).
@@ -1850,9 +1848,9 @@ export class Figure {
       const extra = this.response !== undefined ? 0.08 : 0;
       this.scratchBox.min.set(this.nippleBox.minX, this.nippleBox.minY, this.nippleBox.minZ);
       this.scratchBox.max.set(this.nippleBox.maxX, this.nippleBox.maxY, this.nippleBox.maxZ);
-      this.scratchBox.applyMatrix4(dChest);
-      this.scratchBox.min.x += fx - (0.12 + extra);
-      this.scratchBox.max.x += fx + (0.12 + extra);
+      this.scratchBox.applyMatrix4(dChest).translate(offset);
+      this.scratchBox.min.x -= 0.12 + extra;
+      this.scratchBox.max.x += 0.12 + extra;
       this.scratchBox.min.y -= 0.18 + extra;
       this.scratchBox.max.y += 0.08 + extra;
       this.scratchBox.min.z -= 0.12 + extra;
@@ -1907,21 +1905,22 @@ export class Figure {
   }
 
   /** Puts the figure in the row; its skin and hairs mark their pixels with numbers from `mark` on, and the next free one is returned. */
-  stand(x: number, mark: number, part?: EnsemblePart): number {
+  stand(x: number, z: number, mark: number, part?: EnsemblePart): number {
     // A row change can put the same rig in a different pose on the very
     // next tick. Never carry the velocity of that cut into the solver.
     const prior = this.part;
     if (
-      this.activeMotion === "idle" &&
+      (this.activeMotion === "idle" || this.activeMotion === "standing") &&
       (prior?.index !== part?.index ||
         prior?.dancer !== part?.dancer ||
+        prior?.depthAngle !== part?.depthAngle ||
         prior?.previous !== part?.previous ||
         prior?.next !== part?.next)
     )
       this.rebase = true;
     this.part = part;
     for (const group of [this.group, this.counted]) {
-      group.position.x = x;
+      group.position.set(x, 0, z);
       group.updateMatrixWorld(true);
     }
     this.pairs.forEach(({ shown, counted }, i) => {
@@ -2067,8 +2066,9 @@ export class Figure {
     out: (readonly [number, number])[],
   ): void {
     const lx = ox - this.group.position.x;
+    const lz = oz - this.group.position.z;
     const push = (box: BoundsBox) => {
-      const iv = rayBoxInterval(lx, oy, oz, dx, dy, dz, box, margin);
+      const iv = rayBoxInterval(lx, oy, lz, dx, dy, dz, box, margin);
       if (iv !== null) out.push(iv);
     };
     const boxes = this.motionActive ? this.liveBoxes : this.bodyBoxes;
@@ -2080,14 +2080,15 @@ export class Figure {
 
   /** Metres from a place in the studio to the figure's body; hair may hang a little nearer. */
   away({ x, y, z }: THREE.Vector3): number {
-    const own = x - this.group.position.x;
+    const lx = x - this.group.position.x;
+    const lz = z - this.group.position.z;
     const boxes = this.motionActive ? this.liveBoxes : this.bodyBoxes;
     let best = Infinity;
     for (let i = 0; i < boxes.length; i++) {
       const box = boxes[i]!;
-      const dx = Math.max(box.minX - own, 0, own - box.maxX);
+      const dx = Math.max(box.minX - lx, 0, lx - box.maxX);
       const dy = Math.max(box.minY - y, 0, y - box.maxY);
-      const dz = Math.max(box.minZ - z, 0, z - box.maxZ);
+      const dz = Math.max(box.minZ - lz, 0, lz - box.maxZ);
       const d = Math.hypot(dx, dy, dz);
       if (d < best) best = d;
     }
@@ -2105,6 +2106,10 @@ export class Figure {
 
   get rowHalf(): number {
     return this.armReach;
+  }
+
+  get standingHalf(): number {
+    return this.planted;
   }
 
   dispose(shared: Weave): void {

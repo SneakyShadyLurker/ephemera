@@ -49,6 +49,36 @@ const ROOM = 0.1;
 /** Approximate standing eye line as a fraction of height. */
 const EYE_LINE = 0.925;
 
+/** Keep cast order. Alternate the depth of the footprints, bringing the
+ * shorter line forward. A pair needs less overlap than a longer group.
+ * The discs swept in a turn meet on the diagonal, never across an arm. */
+function floorMarks(row: readonly Figure[], standing: boolean) {
+  if (row.length < 2) return row.map(() => ({ x: 0, z: 0 }));
+  const radius = row.map((figure) => (standing ? figure.standingHalf : figure.rowHalf));
+  const depth = standing ? (row.length === 2 ? 0.56 : 0.74) : 0;
+  const across = Math.sqrt(1 - depth * depth);
+  const mean = (parity: number) => {
+    const line = row.filter((_, i) => i % 2 === parity);
+    return line.reduce((sum, figure) => sum + figure.shape.height, 0) / line.length;
+  };
+  const front = standing && mean(1) < mean(0) ? 1 : 0;
+  const places = radius.map((r, i) => ({
+    x: 0,
+    z: (depth === 0 || i % 2 === front ? depth : -depth) * r,
+  }));
+  for (let i = 1; i < row.length; i++) {
+    const gap = across * (radius[i - 1]! + radius[i]!) + (standing ? 0 : ROOM);
+    const next = places[i]!;
+    next.x = places[i - 1]!.x + gap;
+    // Two broad neighbours can flank a much narrower person.
+    if (standing && i > 1)
+      next.x = Math.max(next.x, places[i - 2]!.x + radius[i - 2]! + radius[i]!);
+  }
+  const centre = (places.at(-1)!.x + radius.at(-1)! - radius[0]!) / 2;
+  for (const place of places) place.x -= centre;
+  return places;
+}
+
 /** The browser gives no graphics device to draw with. */
 export class NoGraphics extends Error {
   override name = "NoGraphics";
@@ -154,7 +184,7 @@ export class Studio {
   /** What each figure was built from, as text: the same words need no second body. */
   private readonly built = new Map<string, string>();
   private shown: readonly string[] = [];
-  private heldView: { id: string; x: number } | undefined;
+  private heldView: { id: string; x: number; z: number } | undefined;
   private presented: (() => void) | undefined;
   private clothed = false;
   private state: FigureState = "relaxed";
@@ -486,45 +516,58 @@ export class Studio {
     this.shown = ids.filter((id) => this.figures.has(id));
     const row = this.shown.map((id) => this.figures.get(id)!);
     this.orbit.clay = row.length > 0 && row.every((figure) => figure.clay);
-    const halves = row.map((figure) => figure.rowHalf);
-    let x = -halves.reduce((sum, half) => sum + 2 * half, ROOM * (row.length - 1)) / 2;
     for (const [id, figure] of this.figures) figure.visible = this.shown.includes(id);
-    let mark = 1;
-    let dancer = 0;
-    row.forEach((figure, i) => {
-      figure.sync(this.renderer, this.clothed, this.state);
-      // Aim across the actual gap between standing eye heights. Assign
-      // turns among dancers, even when a quiet companion stands between.
-      const pitchTo = (other: Figure | undefined) =>
-        other &&
-        Math.atan2(
-          (EYE_LINE * (figure.shape.height - other.shape.height)) / 100,
-          figure.rowHalf + ROOM + other.rowHalf,
-        );
-      const part =
-        row.length > 1
-          ? { index: i, dancer, previous: pitchTo(row[i - 1]), next: pitchTo(row[i + 1]) }
-          : undefined;
-      mark = figure.stand(x + halves[i]!, mark, part);
-      if (figure.dancesInIdle) dancer++;
-      x += 2 * halves[i]! + ROOM;
-    });
-    this.orbit.reach = Math.max(0.4, this.half);
-    this.room.arrange(
-      this.orbit.reach,
-      row.map(({ group, rowHalf, shape }) =>
-        stageOf(group.position.x, rowHalf, shape.height / 100),
-      ),
-    );
+    for (const figure of row) figure.sync(this.renderer, this.clothed, this.state);
+    this.arrange(row);
     if (anew) this.look(this.pose, false);
     else if (this.orbit.framed) this.frameView(false);
     else {
-      if (watched && this.shown.includes(watched.id)) {
-        this.orbit.follow(this.figures.get(watched.id)!.group.position.x - watched.x);
-      }
-      this.orbit.clampDistance();
+      this.follow(watched);
       this.wake();
     }
+  }
+
+  private arrange(row: readonly Figure[]): void {
+    const standing = this.motion === "standing" && row.length > 1;
+    const spots = floorMarks(row, standing);
+    let mark = 1;
+    let dancer = 0;
+    row.forEach((figure, i) => {
+      const { x, z } = spots[i]!;
+      // Aim across the actual gap between standing eye heights. Assign
+      // turns among dancers, even when a quiet companion stands between.
+      const pitchTo = (j: number) =>
+        row[j] &&
+        Math.atan2(
+          (EYE_LINE * (figure.shape.height - row[j].shape.height)) / 100,
+          Math.hypot(x - spots[j]!.x, z - spots[j]!.z),
+        );
+      const part =
+        row.length > 1 && !(standing && this.reduced)
+          ? {
+              index: i,
+              dancer,
+              previous: pitchTo(i - 1),
+              next: pitchTo(i + 1),
+              // Adjacent discs share a diagonal, even at different sizes.
+              depthAngle: standing ? Math.asin(z / figure.standingHalf) : 0,
+            }
+          : undefined;
+      mark = figure.stand(x, z, mark, part);
+      if (figure.dancesInIdle) dancer++;
+    });
+    this.orbit.reach = Math.max(0.4, this.half);
+    this.orbit.subjectDepth = standing ? () => this.watched()?.z : undefined;
+    this.room.arrange(
+      this.orbit.reach,
+      row.map(({ group, rowHalf, standingHalf, shape }) =>
+        stageOf(
+          group.position.x,
+          standing ? standingHalf + Math.abs(group.position.z) : rowHalf,
+          shape.height / 100,
+        ),
+      ),
+    );
   }
 
   /** Safe distance along `view`'s ray that places the near plane outside every blocking figure. */
@@ -554,14 +597,24 @@ export class Studio {
     return Math.max(NEAR, Math.min(0.5 * Math.min(8, ...away), 0.9 * position.y));
   }
 
-  private watched(): { id: string; x: number } | undefined {
+  private watched() {
     const centre = this.orbit.goal.x;
-    let nearest: { id: string; x: number } | undefined;
+    let nearest: typeof this.heldView;
     for (const id of this.shown) {
-      const x = this.figures.get(id)!.group.position.x;
-      if (!nearest || Math.abs(x - centre) < Math.abs(nearest.x - centre)) nearest = { id, x };
+      const { x, z } = this.figures.get(id)!.group.position;
+      if (!nearest || Math.abs(x - centre) < Math.abs(nearest.x - centre)) nearest = { id, x, z };
     }
     return nearest;
+  }
+
+  private follow(watched: typeof this.heldView): void {
+    if (watched && this.shown.includes(watched.id)) {
+      const { x, z } = this.figures.get(watched.id)!.group.position;
+      this.orbit.follow(x - watched.x, z === watched.z ? this.orbit.goal.z : z);
+    } else {
+      this.orbit.follow(0, this.watched()?.z ?? 0);
+    }
+    this.orbit.clampDistance();
   }
 
   /** Half the width of everyone shown. */
@@ -602,11 +655,12 @@ export class Studio {
     const tallest = Math.max(1, ...heights);
     const shortest = Math.min(tallest, ...heights);
     const h = Math.max(1, this.canvas.clientHeight);
-    const aspect = Math.max(0.2, this.canvas.clientWidth / h);
+    const alone = row.length < 2;
+    const standing = this.motion === "standing" && !alone;
+    const aspect = Math.max(standing ? 1 / h : 0.2, this.canvas.clientWidth / h);
     const tangent = viewSpan(this.camera, 1) / 2;
     const reserved = Math.min(this.bar, Math.max(0, h - 96));
     const free = Math.max(0.25, 1 - reserved / h);
-    const alone = this.shown.length < 2;
     const dancing = this.motion === "idle" && row.some((figure) => figure.dancesInIdle);
     const view: View = { rise: 0.035, distance: 0, x: 0, y: tallest * 0.485, z: 0 };
     if (pose === "face") {
@@ -616,10 +670,13 @@ export class Studio {
       // Standing can move each head about 4% of body height either way.
       // Frame around the same mean as live tracking. One sitter can shift
       // against all the others, moving their head farther from that mean.
-      const shifting = this.motion === "standing" && !alone;
       const centres = row.map((figure) => figure.group.position.x);
-      if (shifting) view.x = centres.reduce((sum, x) => sum + x, 0) / row.length;
-      const sway = shifting ? 2 * 0.04 * tallest * (1 - 1 / row.length) : 0;
+      if (standing) {
+        view.x = centres.reduce((sum, x) => sum + x, 0) / row.length;
+        view.z = row.reduce((sum, figure) => sum + figure.group.position.z, 0) / row.length;
+      }
+      const nearest = standing ? Math.max(...row.map(({ group }) => group.position.z - view.z)) : 0;
+      const sway = standing ? 2 * 0.04 * tallest * (1 - 1 / row.length) : 0;
       const outer = Math.max(0, ...centres.map((x) => Math.abs(x - view.x))) + sway;
       const frame = alone ? row[0]?.faceFrame : undefined;
       // When one person dips, tracking the row leaves half that travel
@@ -631,24 +688,10 @@ export class Studio {
         Math.max(
           ((frame?.halfHeight ?? 0.18) + span + travel) / (tangent * free),
           (outer + (frame?.halfWidth ?? 0.15) + travel) / (tangent * aspect),
-        ) + travel;
+        ) +
+        travel +
+        nearest;
     } else {
-      // The outside hand sweeps a circle as the player turns the row.
-      // Fit its tangent to the edge of the frustum, including the depth
-      // of the reach, so a rear three-quarter turn keeps the fingertips.
-      const slope = tangent * aspect;
-      const ensemble = dancing && !alone;
-      const reach = ensemble
-        ? 0.48 * Math.hypot(1, slope)
-        : this.motion === "bend"
-          ? 0.44
-          : this.motion === "walk" || this.motion === "turn" || dancing
-            ? 0.36
-            : 0.29;
-      const wide = Math.max(
-        this.half + (alone ? (dancing ? 0.05 : 0) : 0.2),
-        ...row.map((figure, i) => Math.abs(figure.group.position.x) + heights[i]! * reach),
-      );
       // The upright crown can reach the top on a short, wide canvas.
       // Add room for tall hair above it without lowering the feet into the bar.
       let headroom = this.motion === "standing" ? 0.025 * tallest : 0;
@@ -660,10 +703,37 @@ export class Studio {
         headroom = Math.max(headroom, (crown - tallest * 1.045) / 2);
       }
       view.y += headroom;
-      view.distance = Math.max(
-        (tallest * 0.545 + headroom) / (tangent * free) + 0.2,
-        wide / slope + (ensemble ? 0 : 0.2),
-      );
+      const slope = tangent * aspect;
+      const vertical = (tallest * 0.545 + headroom) / (tangent * free) + 0.2;
+      if (standing) {
+        // Fit a tangent to each planted footprint at its own depth. Leave
+        // a slim border for hair and the chat's fade, fixed through turns.
+        const edge = slope * 0.91;
+        view.distance = Math.max(
+          ...row.map(({ group, standingHalf }) => {
+            const { x, z } = group.position;
+            const horizontal = (Math.abs(x) + standingHalf * Math.hypot(1, edge)) / edge;
+            return z + Math.max(horizontal + 0.04, vertical);
+          }),
+        );
+      } else {
+        // The outside hand sweeps a circle as the player turns the row.
+        // Fit its tangent to the edge of the frustum, including the depth
+        // of the reach, so a rear three-quarter turn keeps the fingertips.
+        const ensemble = dancing && !alone;
+        const reach = ensemble
+          ? 0.48 * Math.hypot(1, slope)
+          : this.motion === "bend"
+            ? 0.44
+            : this.motion === "walk" || this.motion === "turn" || dancing
+              ? 0.36
+              : 0.29;
+        const wide = Math.max(
+          this.half + (alone ? (dancing ? 0.05 : 0) : 0.2),
+          ...row.map((figure, i) => Math.abs(figure.group.position.x) + heights[i]! * reach),
+        );
+        view.distance = Math.max(vertical, wide / slope + (ensemble ? 0 : 0.2));
+      }
     }
     this.orbit.go(view, glide);
   }
@@ -692,21 +762,35 @@ export class Studio {
   /** Rebase only when the clip changes. Speed changes keep the current pose and momentum. */
   setMotion(clip: FigureMotion, reducedMotion = false, slow = false): void {
     this.slow = slow;
+    const preferenceChanged = this.reduced !== reducedMotion;
     this.reduced = reducedMotion;
     const motion = clip === "idle" && reducedMotion ? "relaxedIdle" : clip;
-    if (this.motion === motion) return;
+    const regroup = this.shown.length > 1 && (this.motion === "standing" || motion === "standing");
+    if (this.motion === motion) {
+      if (regroup && preferenceChanged) {
+        this.arrange(this.shown.map((id) => this.figures.get(id)!));
+        this.wake();
+      }
+      return;
+    }
     this.orbit.cancelGesture();
     const refitFaces =
       this.shown.length > 1 &&
       (this.motion === "idle" || motion === "idle" || this.motion === "standing");
+    const watched =
+      regroup && motion !== "standing" && !this.orbit.framed ? this.watched() : undefined;
     this.motion = motion;
+    if (regroup) this.arrange(this.shown.map((id) => this.figures.get(id)!));
     this.motionTime = 0;
     this.motionAccum = 0;
     this.motionPrimed = false;
     // Standing starts head-on, then leaves the view in the player's hands.
     if (motion === "standing") this.look("front", !reducedMotion);
+    else if (watched) this.follow(watched);
+    // Cut out to the wider row with the clip. Gliding out would crop
+    // the outer people for the first few frames of a stride.
     else if (this.shown.length && this.orbit.framed && (this.pose !== "face" || refitFaces))
-      this.frameView(!reducedMotion);
+      this.frameView(!reducedMotion && !regroup);
     this.wake();
   }
 

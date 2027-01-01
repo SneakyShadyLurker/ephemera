@@ -164,6 +164,8 @@ export class Orbit {
   }
   /** Half the width around the centre that may be looked at. */
   reach = 0.4;
+  /** Depth of the person under the centre of a staggered group view. */
+  subjectDepth: (() => number | undefined) | undefined;
   /** Resolves safe camera distance along the viewing ray so the near plane never clips shown geometry. */
   clearance: (view: View, direction?: "out" | "in", floor?: number) => number = (
     view,
@@ -303,6 +305,19 @@ export class Orbit {
     this.now.distance = this.minSafe(this.now, this.now.distance).distance;
   }
 
+  /** Slide the pivot along the viewing ray without moving the camera.
+   * Distance and tilt then refer to the person on this line of sight. */
+  private refocus(): void {
+    const { goal } = this;
+    const z = this.subjectDepth?.();
+    if (z === undefined || z === goal.z) return;
+    const rise = clampFloorRise(goal.y, goal.distance, goal.rise);
+    const shift = (z - goal.z) / Math.cos(rise);
+    goal.z = z;
+    goal.y = clamp(goal.y + shift * Math.sin(rise), FLOOR_Y, 2);
+    goal.distance = Math.max(NEAREST, goal.distance - shift);
+  }
+
   rotate(yaw: number, rise: number): void {
     // Take over a preset glide at the visible heading. Keep subsequent
     // pointer deltas and button taps additive between simulation ticks.
@@ -313,6 +328,7 @@ export class Orbit {
     }
     this.targetYaw += yaw;
     if (rise) {
+      this.refocus();
       this.goal.rise = clamp(this.goal.rise + rise, this.clay ? -1.3 : MIN_RISE, 1.3);
       this.goal.distance = this.minSafe(this.goal, this.goal.distance).distance;
       this.moved();
@@ -349,15 +365,18 @@ export class Orbit {
 
   private pan(dx: number, dy: number): void {
     const { goal, camera, canvas } = this;
+    if (this.framed) this.refocus();
     const scale = (goal.distance * viewSpan(camera, this.lens)) / Math.max(1, canvas.clientHeight);
     goal.x = clamp(goal.x - dx * scale, -this.reach, this.reach);
     goal.y = Math.min(2, Math.max(FLOOR_Y, goal.y + dy * scale));
+    this.refocus();
     goal.distance = this.minSafe(goal, goal.distance).distance;
     this.moved();
   }
 
   /** Nearer below 1, keeping the point under `at` where it is. */
   zoom(factor: number, at?: { clientX: number; clientY: number }): void {
+    this.refocus();
     const distance = this.goal.distance;
     const before = distance / this.lens;
     const maxD = Math.max(FARTHEST, this.reach * 14, distance);
@@ -390,9 +409,11 @@ export class Orbit {
   }
 
   /** Goes along with someone who steps aside, so that a close view stays on them. */
-  follow(dx: number): void {
+  follow(dx: number, z: number): void {
     this.goal.x += dx;
     this.now.x += dx;
+    this.now.z += z - this.goal.z;
+    this.goal.z = z;
   }
 
   /** Smoothly tracks a moving look-at target (e.g. Face preset following head during Bend) only while still framed. */

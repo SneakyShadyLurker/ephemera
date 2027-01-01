@@ -15,6 +15,8 @@ export interface EnsemblePart {
   readonly dancer: number;
   readonly previous: number | undefined;
   readonly next: number | undefined;
+  /** Angle back from the row to either neighbour, negative in the rear line. */
+  readonly depthAngle?: number;
 }
 
 const wrap = (time: number) => ((time % ENSEMBLE_SECONDS) + ENSEMBLE_SECONDS) % ENSEMBLE_SECONDS;
@@ -30,11 +32,12 @@ export function exchange(time: number, part: EnsemblePart, heading: number) {
   const right = paired ? prefersNext : !prefersNext;
   // The player turns each person in place. Project the fixed row into
   // their frame so the invitation changes hands smoothly through profile.
-  const across = Math.cos(heading);
+  const bearing = heading + (right ? -1 : 1) * (part.depthAngle ?? 0);
+  const across = Math.cos(bearing);
   const direction = right ? across : -across;
   // A partner already in front needs less head turn than one behind
   // the shoulder. Keep the nod and smile even when looking straight on.
-  const ahead = (right ? 1 : -1) * Math.sin(heading);
+  const ahead = (right ? 1 : -1) * Math.sin(bearing);
   const behind = Math.min(0, ahead) ** 2;
   const look = direction * (1 - 0.39 * ahead + behind * (1.5 - behind));
   const watchNext =

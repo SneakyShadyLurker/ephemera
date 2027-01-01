@@ -518,6 +518,20 @@ describe("the clips", () => {
     const hips = 3 * joint("hips");
     const side = (t: number) => Math.sign(poseOf(shape, standing(t)).worldJoints[hips]!);
     expect(side(15)).toBe(-side(45));
+
+    // Even two identical people take their weight at different times.
+    const beside = (index: number) => (t: number) =>
+      sampleMotion("standing", t, 0, shape.rig.legLength, "relaxed", undefined, {
+        index,
+        dancer: index,
+        previous: index === 1 ? 0 : undefined,
+        next: index === 0 ? 0 : undefined,
+        depthAngle: index === 0 ? 0.6 : -0.6,
+      });
+    expect(slip(shape, beside(0), 60)).toBeLessThan(0.00005);
+    expect(beside(0)(22).rootOffset[0] * beside(1)(22).rootOffset[0]).toBeLessThan(0);
+    expect(beside(0)(1).gazeYaw).toBeGreaterThan(0);
+    expect(beside(1)(1).gazeYaw).toBeLessThan(0);
   });
 
   const at = (pose: EvaluatedPose, name: string) =>
