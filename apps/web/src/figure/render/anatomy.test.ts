@@ -20,7 +20,7 @@ import {
   NIPPLE_SEGS,
   nippleSideDimensions,
 } from "./nipples.ts";
-import { buildMeshTopology, type MeshTopology, OFFSET_MASK } from "./surface.ts";
+import { buildMeshTopology, type MeshTopology, OFFSET_MASK, unpackLevelPair } from "./surface.ts";
 import { createFemalePelvis, joinVulvaPoint, VULVA_UV_SCALE, vulvaBed } from "./vulva.ts";
 
 let model: BodyModel;
@@ -39,16 +39,19 @@ beforeAll(() => {
 function refined({ levels }: MeshTopology, points: Float32Array, stride: 3 | 4) {
   let from = points;
   let step: number = stride;
-  for (const { count, offset, pairs } of levels) {
-    const weights = new Float32Array(pairs.buffer, pairs.byteOffset, pairs.length);
+  for (const level of levels) {
+    const { count, offset } = level;
     const to = new Float32Array(3 * count);
     for (let v = 0; v < count; v++) {
       const start = offset[v]! & OFFSET_MASK;
       const end = offset[v + 1]! & OFFSET_MASK;
-      for (let k = 0; k < 3; k++) {
-        if (start === end) to[3 * v + k] = from[step * v + k]!;
-        for (let i = start; i < end; i++)
-          to[3 * v + k]! += weights[2 * i + 1]! * from[step * pairs[2 * i]! + k]!;
+      if (start === end) {
+        for (let k = 0; k < 3; k++) to[3 * v + k] = from[step * v + k]!;
+      } else {
+        for (let i = start; i < end; i++) {
+          const [idx, w] = unpackLevelPair(level, i);
+          for (let k = 0; k < 3; k++) to[3 * v + k]! += w * from[step * idx + k]!;
+        }
       }
     }
     from = to;

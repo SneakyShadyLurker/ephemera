@@ -49,77 +49,165 @@ const {
   uint,
   uintBitsToFloat,
   uniform,
+  uniformArray,
   vec3,
   vec4,
 } = tsl;
 
 const SURFACE_WG: [number] = [128];
+const SURFACE_KERNEL: [number, number, number] = [128, 1, 1];
 const buffer = (count: number) => new THREE.StorageBufferAttribute(new Float32Array(4 * count), 4);
 const four = (attribute: THREE.StorageBufferAttribute): N => storage(attribute, "vec4");
+
+/** 19-bit parent index + 13-bit exact float32 weight LUT index packed into one uint32 pair. */
+const PACKED_INDEX_BITS = 19;
+const PACKED_INDEX_MASK = (1 << PACKED_INDEX_BITS) - 1;
+const PACKED_MAX_WEIGHTS = 1 << (32 - PACKED_INDEX_BITS);
 
 interface Matrix {
   count: number;
   offset: N;
   pairs: N;
+  /** Exact float32 weight dictionary packed as vec4 uniform array (null when uncompressed uvec2). */
+  weights: N | null;
   buffers: readonly THREE.StorageBufferAttribute[];
 }
+
+/** Mesh refinement tier: 0 = full L6 (2.52M verts), 1 = conforming L3 (1.20M verts), 2 = conforming L2 (508k verts). */
+export type MeshTier = 0 | 1 | 2;
 
 /** Number of anatomical frustum bands (0..14); band 15 is reserved for always-active L0..L2 vertices. */
 export const SKIN_BAND_COUNT = 15;
 
-/** Maps a canonical template rest coordinate `(x, y)` to one of 15 tight anatomical bands for close-up frustum culling. */
-export function bandOfRest(x: number, y: number): number {
+/** Maps a canonical template rest coordinate `(x, y, z)` to one of 15 tight anatomical bands for close-up frustum culling. */
+export function bandOfRest(x: number, y: number, z: number): number {
   const ax = Math.abs(x);
   if (y > 1.45) return 0; // head
-  if (y > 1.36 && ax < 0.14) return 1; // neck
-  if (x > 0.21 && y > 0.68) return x > 0.42 ? 9 : 8; // left forearm/hand, left upper arm
-  if (x < -0.21 && y > 0.68) return x < -0.42 ? 11 : 10; // right forearm/hand, right upper arm
-  if (y > 1.24) return 2; // upper chest / shoulders
-  if (y > 1.12) return 3; // mid chest / breasts
-  if (y > 1.03) return 4; // lower chest / IMF
-  if (y > 0.95) return 5; // mid torso
-  if (y > 0.81) return 6; // upper pelvis / upper buttocks
-  if (y > 0.65) return 7; // lower pelvis / lower buttocks
-  if (x >= 0) return y > 0.36 ? 12 : 13; // left thigh, left calf/foot
-  return 14; // right leg
+  if (y > 1.34) return 1; // neck + clavicles / upper shoulders
+  if (ax > 0.42 && y > 0.68) return 10; // distal forearms & hands (0 L6 verts)
+  if (x > 0.21 && y > 0.68) return 9; // left upper arm
+  if (x < -0.21 && y > 0.68) return 11; // right upper arm
+  if (y > 1.295) return 2; // sub-clavicular collar
+  if (y > 1.252) return 3; // upper chest strip
+  if (y > 1.208) return 4; // mid-upper chest strip
+  if (y > 1.15 && z <= 0.045) return 12; // posterior/posterolateral upper back (isolated from breasts & band 6)
+  if (z > 0.068 && ax < 0.175 && y > 1.12 && y <= 1.192) return 5; // core front breasts / L5-L6 areolas
+  if (y > 1.12) return 14; // thin chest seam buffer (strictly below face frustum at all z)
+  if (y > 0.95) return 6; // lower chest / IMF / mid torso
+  if (y > 0.81) return 7; // upper pelvis / upper buttocks
+  if (y > 0.65) return 8; // lower pelvis / lower buttocks
+  return 13; // legs
 }
 
-/** Contiguous triangle range and 1-ring band adjacency for one anatomical band in `fineIndex`. */
+/**
+ * Spatial vertex ordering for L3 (`[mediumCount..midCount)`) and L4..L6 (`[midCount..finalCount)`):
+ * places head, neck, clavicles, collar, upper arms, upper-mid chest, upper back and the thin seam
+ * buffer in a tight contiguous prefix ahead of core front breasts (band 5), lower torso, pelvis and
+ * legs so face close-ups exclude >300k off-screen breast and torso L6 vertices.
+ */
+const BAND_VERT_ORDER = [0, 1, 2, 3, 9, 11, 4, 12, 14, 10, 5, 6, 7, 8, 13, 15] as const;
+
+/** Contiguous triangle range, L3/L4-L6 vertex ranges, and 1-ring band adjacency for one anatomical band in `fineIndex`. */
 interface SkinBand {
   readonly start: number;
   readonly count: number;
+  readonly l3Start: number;
+  readonly l3End: number;
+  readonly l6Start: number;
+  readonly l6End: number;
   /** Bitmask of bands sharing vertices with this band (always includes self and bit 15). */
   readonly adjMask: number;
 }
 
-/** Packed sparse subdivision level stored directly in GPU layout (`uvec2` pairs, optional 4-bit band tags). */
-interface PackedLevel {
+/**
+ * Packed sparse subdivision level stored directly in GPU layout (optional 4-bit band tags).
+ * When `weightLut !== null`, each entry in `pairs` packs `(index | (lutIdx << 19))` into a
+ * single uint32 (halving memory and bandwidth with bit-exact float32 weights); otherwise
+ * `pairs` stores interleaved `(index, floatBitsToUint(weight))` uvec2 entries.
+ */
+export interface PackedLevel {
   readonly count: number;
   readonly offset: Uint32Array<ArrayBuffer>;
   readonly pairs: Uint32Array<ArrayBuffer>;
+  readonly weightLut: Float32Array<ArrayBuffer> | null;
+}
+
+/** Unpacks one `(index, weight)` entry of a `PackedLevel` on the CPU (used by topology tests). */
+export function unpackLevelPair(
+  level: PackedLevel,
+  i: number,
+): readonly [index: number, weight: number] {
+  if (level.weightLut !== null) {
+    const raw = level.pairs[i]!;
+    return [raw & PACKED_INDEX_MASK, level.weightLut[raw >>> PACKED_INDEX_BITS]!];
+  }
+  const bits = level.pairs;
+  const f32 = new Float32Array(bits.buffer, bits.byteOffset + 4 * (2 * i + 1), 1);
+  return [bits[2 * i]!, f32[0]!];
 }
 
 /**
- * Packs a sparse subdivision level into `(offset, pairs)` where `pairs` interleaves
- * `(index, floatBitsToUint(weight))` as `uvec2` (halving cache misses and keeping
- * 3-attribute fused kernels within WebGPU's 8-storage-buffer limit). Exact identity
- * rows (`index[s] === v && weight[s] === 1`) are encoded as empty ranges (`start === end`).
+ * Packs a sparse subdivision level into `(offset, pairs, weightLut)` with exact 32-bit
+ * dictionary compression when parent indices fit in 19 bits and unique float32 weights fit
+ * in 13 bits (halving matrix VRAM and bandwidth with zero storage-binding increase).
+ * Exact identity rows (`index[s] === v && weight[s] === 1`) are encoded as empty ranges (`start === end`).
  * When `vertBand` is supplied, bits 28..31 of `offset[v]` carry the 4-bit band ID.
  */
 function* packLevelWork(level: Level, vertBand?: Uint8Array): Work<PackedLevel> {
   const { count, offset: rawOff, index, weight } = level;
   let packedNnz = 0;
+  let maxIdx = 0;
+  const weightBits = new Uint32Array(weight.buffer, weight.byteOffset, weight.length);
+  const lutMap = new Map<number, number>();
+  const lutVals: number[] = [];
+  let canCompress = true;
+
   for (let v = 0; v < count; v++) {
     if (v > 0 && v % 96000 === 0) yield;
     const s = rawOff[v]!;
     const e = rawOff[v + 1]!;
     if (e === s + 1 && index[s] === v && weight[s] === 1) continue;
     packedNnz += e - s;
+    for (let i = s; i < e; i++) {
+      const idx = index[i]!;
+      if (idx > maxIdx) maxIdx = idx;
+      if (canCompress) {
+        const wb = weightBits[i]!;
+        if (!lutMap.has(wb)) {
+          if (lutVals.length >= PACKED_MAX_WEIGHTS) canCompress = false;
+          else {
+            lutMap.set(wb, lutVals.length);
+            lutVals.push(weight[i]!);
+          }
+        }
+      }
+    }
   }
+  if (maxIdx > PACKED_INDEX_MASK) canCompress = false;
   yield;
+
   const offset = new Uint32Array(count + 1);
+  if (canCompress) {
+    const pairs = new Uint32Array(packedNnz);
+    const weightLut = new Float32Array(lutVals);
+    let out = 0;
+    for (let v = 0; v < count; v++) {
+      if (v > 0 && v % 64000 === 0) yield;
+      const tag = vertBand !== undefined ? (vertBand[v]! & 15) << 28 : 0;
+      offset[v] = (out | tag) >>> 0;
+      const s = rawOff[v]!;
+      const e = rawOff[v + 1]!;
+      if (e === s + 1 && index[s] === v && weight[s] === 1) continue;
+      for (let i = s; i < e; i++) {
+        const wIdx = lutMap.get(weightBits[i]!)!;
+        pairs[out++] = (index[i]! | (wIdx << PACKED_INDEX_BITS)) >>> 0;
+      }
+    }
+    offset[count] = out;
+    return { count, offset, pairs, weightLut };
+  }
+
   const pairs = new Uint32Array(2 * packedNnz);
-  const weightBits = new Uint32Array(weight.buffer, weight.byteOffset, weight.length);
   let out = 0;
   for (let v = 0; v < count; v++) {
     if (v > 0 && v % 64000 === 0) yield;
@@ -135,23 +223,75 @@ function* packLevelWork(level: Level, vertBand?: Uint8Array): Work<PackedLevel> 
     }
   }
   offset[count] = out;
-  return { count, offset, pairs };
+  return { count, offset, pairs, weightLut: null };
 }
 
 /** Wraps a pre-packed CPU level directly into GPU storage buffers without copying. */
 function wrapMatrix(packed: PackedLevel): Matrix {
   const offsetAttr = new THREE.StorageBufferAttribute(packed.offset, 1);
+  if (packed.weightLut !== null) {
+    const pairsAttr = new THREE.StorageBufferAttribute(packed.pairs, 1);
+    const vecCount = Math.max(1, Math.ceil(packed.weightLut.length / 4));
+    const vecs = Array.from({ length: vecCount }, (_, i) => {
+      const b = 4 * i;
+      return new THREE.Vector4(
+        packed.weightLut![b] ?? 0,
+        packed.weightLut![b + 1] ?? 0,
+        packed.weightLut![b + 2] ?? 0,
+        packed.weightLut![b + 3] ?? 0,
+      );
+    });
+    return {
+      count: packed.count,
+      offset: storage(offsetAttr, "uint").toReadOnly(),
+      pairs: storage(pairsAttr, "uint").toReadOnly(),
+      weights: uniformArray(vecs, "vec4"),
+      buffers: [offsetAttr, pairsAttr],
+    };
+  }
   const pairsAttr = new THREE.StorageBufferAttribute(packed.pairs, 2);
   return {
     count: packed.count,
     offset: storage(offsetAttr, "uint").toReadOnly(),
     pairs: storage(pairsAttr, "uvec2").toReadOnly(),
+    weights: null,
     buffers: [offsetAttr, pairsAttr],
   };
 }
 
+/** Decodes one `(index, weight)` pair from a `Matrix` in TSL. */
+function readPair(by: Matrix, i: N): { u: N; w: N } {
+  if (by.weights !== null) {
+    const raw = by.pairs.element(i).toVar();
+    const u = raw.bitAnd(uint(PACKED_INDEX_MASK));
+    const wi = raw.shiftRight(uint(PACKED_INDEX_BITS)).toVar();
+    const w = by.weights
+      .element(wi.shiftRight(uint(2)))
+      .element(wi.bitAnd(uint(3)))
+      .toVar();
+    return { u, w };
+  }
+  const pair = by.pairs.element(i).toVar();
+  return { u: pair.x, w: uintBitsToFloat(pair.y).toVar() };
+}
+
 /** Low bits of a packed row offset; the high ones carry flags. */
 export const OFFSET_MASK = 0x0fffffff;
+
+/** Maps a compact dispatch thread index across `[0..mediumCount) U [l3Start..l3Start+l3Count) U [l6Start..l6End)`. */
+function mapActiveVertex(tid: N, mediumCount: number, range: N): N {
+  const medEnd = uint(mediumCount);
+  const l3End = medEnd.add(uint(range.y));
+  return tid
+    .lessThan(medEnd)
+    .select(
+      tid,
+      tid
+        .lessThan(l3End)
+        .select(uint(range.x).add(tid.sub(medEnd)), uint(range.z).add(tid.sub(l3End))),
+    )
+    .toVar();
+}
 
 /** Multiplies a single vec4 buffer by a level's packed matrix: one step of refinement. */
 function refine(
@@ -160,38 +300,52 @@ function refine(
   to: THREE.StorageBufferAttribute,
   bandMask?: N,
   casterCount = 0,
+  fineRange?: N,
 ): N {
   const source = four(from).toReadOnly();
   const target = four(to);
-  return Fn(() => {
-    const rawStart = by.offset.element(instanceIndex).toVar();
-    const run = () => {
-      const start = rawStart.bitAnd(uint(OFFSET_MASK)).toVar();
-      const end = by.offset.element(instanceIndex.add(1)).bitAnd(uint(OFFSET_MASK)).toVar();
-      const sum = vec4(0).toVar();
-      If(start.equal(end), () => {
-        sum.assign(source.element(instanceIndex));
-      }).Else(() => {
-        Loop({ start, end, type: "uint", condition: "<" }, ({ i }: { i: N }) => {
-          const pair = by.pairs.element(i).toVar();
-          sum.addAssign(source.element(pair.x).mul(uintBitsToFloat(pair.y)));
-        });
-      });
-      target.element(instanceIndex).assign(sum);
-    };
-    if (bandMask) {
-      const band = rawStart.shiftRight(uint(28));
-      If(bandMask.bitAnd(uint(1).shiftLeft(band)).notEqual(uint(0)), run).Else(() => {
-        if (casterCount > 0) {
-          // Off-screen L0..L2 vertices only feed shadow casters: copy L2 directly without L3..L6 smoothing.
-          If(instanceIndex.lessThan(uint(casterCount)), () => {
-            target.element(instanceIndex).assign(source.element(instanceIndex));
+  const body = Fn(() => {
+    const exec = (v: N) => {
+      const rawStart = by.offset.element(v).toVar();
+      const run = () => {
+        const start = rawStart.bitAnd(uint(OFFSET_MASK)).toVar();
+        const end = by.offset.element(v.add(1)).bitAnd(uint(OFFSET_MASK)).toVar();
+        const sum = vec4(0).toVar();
+        If(start.equal(end), () => {
+          sum.assign(source.element(v));
+        }).Else(() => {
+          Loop({ start, end, type: "uint", condition: "<" }, ({ i }: { i: N }) => {
+            const { u, w } = readPair(by, i);
+            sum.addAssign(source.element(u).mul(w));
           });
-        }
+        });
+        target.element(v).assign(sum);
+      };
+      if (bandMask) {
+        const band = rawStart.shiftRight(uint(28));
+        If(bandMask.bitAnd(uint(1).shiftLeft(band)).notEqual(uint(0)), run).Else(() => {
+          if (casterCount > 0) {
+            // Off-screen L0..L2 vertices only feed shadow casters: copy L2 directly without L3..L6 smoothing.
+            If(v.lessThan(uint(casterCount)), () => {
+              target.element(v).assign(source.element(v));
+            });
+          }
+        });
+      } else run();
+    };
+    if (fineRange) {
+      If(instanceIndex.lessThan(uint(fineRange.w)), () => {
+        exec(mapActiveVertex(instanceIndex, casterCount, fineRange));
       });
-    } else run();
+    } else exec(instanceIndex);
     return undefined;
-  })().compute(by.count, SURFACE_WG);
+  })();
+  if (fineRange) {
+    const node = body.computeKernel(SURFACE_KERNEL) as unknown as THREE.ComputeNode;
+    node.dispatchSize = [Math.ceil(by.count / 128), 1, 1];
+    return node as unknown as N;
+  }
+  return body.compute(by.count, SURFACE_WG);
 }
 
 /** Refines three vec4 buffers simultaneously while reading the sparse matrix once (8 storage buffers). */
@@ -222,9 +376,7 @@ function refine3(
       sumC.assign(srcC.element(instanceIndex));
     }).Else(() => {
       Loop({ start, end, type: "uint", condition: "<" }, ({ i }: { i: N }) => {
-        const pair = by.pairs.element(i).toVar();
-        const u = pair.x;
-        const w = uintBitsToFloat(pair.y).toVar();
+        const { u, w } = readPair(by, i);
         sumA.addAssign(srcA.element(u).mul(w));
         sumB.addAssign(srcB.element(u).mul(w));
         sumC.addAssign(srcC.element(u).mul(w));
@@ -239,8 +391,8 @@ function refine3(
 
 /**
  * Final refinement step for bare skin: evaluates skin, strain and strainDir in one matrix pass,
- * writes the smooth skin position, and packs strain into `traits.w` without writing intermediate
- * full-resolution strain buffers (exactly 8 storage buffers).
+ * writes the smooth skin position, and packs strain directly into `traits.w` with zero RMW read
+ * of `traits.xyz` (exactly 8 storage buffers).
  */
 function refine3AndPackStrain(
   by: Matrix,
@@ -252,6 +404,7 @@ function refine3AndPackStrain(
   traits: THREE.StorageBufferAttribute,
   bandMask?: N,
   casterCount = 0,
+  fineRange?: N,
 ): N {
   const srcSkin = four(fromSkin).toReadOnly();
   const srcStrain = four(fromStrain).toReadOnly();
@@ -259,92 +412,157 @@ function refine3AndPackStrain(
   const dstSkin = four(toSkin);
   const restNormBuf = four(restNormal).toReadOnly();
   const traitsBuf = four(traits);
-  return Fn(() => {
-    const rawStart = by.offset.element(instanceIndex).toVar();
-    const run = () => {
-      const start = rawStart.bitAnd(uint(OFFSET_MASK)).toVar();
-      const end = by.offset.element(instanceIndex.add(1)).bitAnd(uint(OFFSET_MASK)).toVar();
-      const skin = vec4(0).toVar();
-      const sA = vec4(0).toVar();
-      const sB = vec4(0).toVar();
-      If(start.equal(end), () => {
-        skin.assign(srcSkin.element(instanceIndex));
-        sA.assign(srcStrain.element(instanceIndex));
-        sB.assign(srcDir.element(instanceIndex));
-      }).Else(() => {
-        Loop({ start, end, type: "uint", condition: "<" }, ({ i }: { i: N }) => {
-          const pair = by.pairs.element(i).toVar();
-          const u = pair.x;
-          const w = uintBitsToFloat(pair.y).toVar();
-          skin.addAssign(srcSkin.element(u).mul(w));
-          sA.addAssign(srcStrain.element(u).mul(w));
-          sB.addAssign(srcDir.element(u).mul(w));
-        });
-      });
-      dstSkin.element(instanceIndex).assign(skin);
-      const t = traitsBuf.element(instanceIndex).toVar();
-      const openByte = sB.w.clamp(0, 1).mul(255).add(0.5).toUint().toFloat();
-      const strU = sA.x.clamp(0, 1).mul(63).add(0.5).toUint().toVar();
-      const cmpQ = sA.y.clamp(0, 1).mul(63).add(0.5).toUint().toFloat();
-      const angQ = float(0).toVar();
-      // Skip rest tangent frame & atan projection only when the directional tensor itself is zero.
-      If(
-        sA.z
-          .notEqual(0)
-          .or(sA.w.notEqual(0))
-          .or(sB.x.notEqual(0))
-          .or(sB.y.notEqual(0))
-          .or(sB.z.notEqual(0)),
-        () => {
-          const nRest = normalize(restNormBuf.element(instanceIndex).xyz).toVar();
-          const { tU, tV } = tangentBasis(nRest);
-          const ang = projectNematicTensor(vec3(sA.z, sA.w, 0), sB.xyz, tU, tV);
-          angQ.assign(ang.div(Math.PI).mul(16).add(0.5).toUint().mod(16).toFloat());
-        },
-      );
-      traitsBuf
-        .element(instanceIndex)
-        .assign(
-          vec4(
-            t.xyz,
-            openByte.add(strU.toFloat().mul(256)).add(cmpQ.mul(16384)).add(angQ.mul(1048576)),
-          ),
-        );
-    };
-    if (bandMask) {
-      const band = rawStart.shiftRight(uint(28));
-      If(bandMask.bitAnd(uint(1).shiftLeft(band)).notEqual(uint(0)), run).Else(() => {
-        if (casterCount > 0) {
-          If(instanceIndex.lessThan(uint(casterCount)), () => {
-            dstSkin.element(instanceIndex).assign(srcSkin.element(instanceIndex));
+  const body = Fn(() => {
+    const exec = (v: N) => {
+      const rawStart = by.offset.element(v).toVar();
+      const run = () => {
+        const start = rawStart.bitAnd(uint(OFFSET_MASK)).toVar();
+        const end = by.offset.element(v.add(1)).bitAnd(uint(OFFSET_MASK)).toVar();
+        const skin = vec4(0).toVar();
+        const sA = vec4(0).toVar();
+        const sB = vec4(0).toVar();
+        If(start.equal(end), () => {
+          skin.assign(srcSkin.element(v));
+          sA.assign(srcStrain.element(v));
+          sB.assign(srcDir.element(v));
+        }).Else(() => {
+          Loop({ start, end, type: "uint", condition: "<" }, ({ i }: { i: N }) => {
+            const { u, w } = readPair(by, i);
+            skin.addAssign(srcSkin.element(u).mul(w));
+            sA.addAssign(srcStrain.element(u).mul(w));
+            sB.addAssign(srcDir.element(u).mul(w));
           });
-        }
+        });
+        dstSkin.element(v).assign(skin);
+        const openByte = sB.w.clamp(0, 1).mul(255).add(0.5).toUint().toFloat();
+        const strU = sA.x.clamp(0, 1).mul(63).add(0.5).toUint().toVar();
+        const cmpQ = sA.y.clamp(0, 1).mul(63).add(0.5).toUint().toFloat();
+        const angQ = float(0).toVar();
+        // Skip rest tangent frame & atan projection only when the directional tensor itself is zero.
+        If(
+          sA.z
+            .notEqual(0)
+            .or(sA.w.notEqual(0))
+            .or(sB.x.notEqual(0))
+            .or(sB.y.notEqual(0))
+            .or(sB.z.notEqual(0)),
+          () => {
+            const nRest = normalize(restNormBuf.element(v).xyz).toVar();
+            const { tU, tV } = tangentBasis(nRest);
+            const ang = projectNematicTensor(vec3(sA.z, sA.w, 0), sB.xyz, tU, tV);
+            angQ.assign(ang.div(Math.PI).mul(16).add(0.5).toUint().mod(16).toFloat());
+          },
+        );
+        traitsBuf
+          .element(v)
+          .w.assign(
+            openByte.add(strU.toFloat().mul(256)).add(cmpQ.mul(16384)).add(angQ.mul(1048576)),
+          );
+      };
+      if (bandMask) {
+        const band = rawStart.shiftRight(uint(28));
+        If(bandMask.bitAnd(uint(1).shiftLeft(band)).notEqual(uint(0)), run).Else(() => {
+          if (casterCount > 0) {
+            If(v.lessThan(uint(casterCount)), () => {
+              dstSkin.element(v).assign(srcSkin.element(v));
+            });
+          }
+        });
+      } else run();
+    };
+    if (fineRange) {
+      If(instanceIndex.lessThan(uint(fineRange.w)), () => {
+        exec(mapActiveVertex(instanceIndex, casterCount, fineRange));
       });
-    } else run();
+    } else exec(instanceIndex);
     return undefined;
-  })().compute(by.count, SURFACE_WG);
+  })();
+  if (fineRange) {
+    const node = body.computeKernel(SURFACE_KERNEL) as unknown as THREE.ComputeNode;
+    node.dispatchSize = [Math.ceil(by.count / 128), 1, 1];
+    return node as unknown as N;
+  }
+  return body.compute(by.count, SURFACE_WG);
 }
 
-/** Exact area-weighted smooth vertex normal from an ordered 1-ring of neighbours. */
-function ringNormal(P: N, v: N, pv: N, ringOffset: N, ringVert: N, baseOffset?: N): N {
+/**
+ * Area-weighted smooth vertex normal from an ordered 1-ring of neighbours.
+ * Uses exact unrolled closed-ring algebraic identities for valence 4 (1 cross, 0 loop) and
+ * valence 8 (4 crosses, 0 loop; or 4-tap cardinal cross when `fastSmooth` is set for pre-emboss
+ * displacement along smooth surfaces), covering >97% of all subdivided vertices without reading `P[v]`.
+ */
+function ringNormal(
+  P: N,
+  v: N,
+  pvOpt: N | undefined,
+  ringOffset: N,
+  ringVert: N,
+  baseOffset?: N,
+  fastSmooth = false,
+): N {
   const at = (u: N) => (baseOffset ? u.add(baseOffset) : u);
   const start = ringOffset.element(v).bitAnd(uint(OFFSET_MASK)).toVar();
   const end = ringOffset.element(v.add(1)).bitAnd(uint(OFFSET_MASK)).toVar();
+  const deg = end.sub(start).toVar();
   const sum = vec3(0).toVar();
-  If(end.greaterThan(start.add(1)), () => {
+  If(deg.greaterThan(uint(1)), () => {
     const raw0 = ringVert.element(start).toVar();
-    const u0 = raw0.bitAnd(uint(0x7fffffff));
-    const first = P.element(at(u0)).xyz.sub(pv).toVar();
-    const prev = first.toVar();
-    Loop({ start: start.add(1), end, type: "uint", condition: "<" }, ({ i }: { i: N }) => {
-      const curr = P.element(at(ringVert.element(i)))
-        .xyz.sub(pv)
-        .toVar();
-      sum.addAssign(prev.cross(curr));
-      prev.assign(curr);
-    });
-    If(raw0.bitAnd(uint(0x80000000)).equal(0), () => {
-      sum.addAssign(prev.cross(first));
+    const closed = raw0.bitAnd(uint(0x80000000)).equal(uint(0));
+    const u0 = raw0.bitAnd(uint(0x7fffffff)).toVar();
+    If(closed.and(deg.equal(uint(4))), () => {
+      // Exact identity: sum_{k=0..3} (v_k - p) x (v_{k+1} - p) === (v2 - v0) x (v3 - v1).
+      const v0 = P.element(at(u0)).xyz;
+      const v1 = P.element(at(ringVert.element(start.add(uint(1))))).xyz;
+      const v2 = P.element(at(ringVert.element(start.add(uint(2))))).xyz;
+      const v3 = P.element(at(ringVert.element(start.add(uint(3))))).xyz;
+      sum.assign(v2.sub(v0).cross(v3.sub(v1)));
+    }).Else(() => {
+      If(closed.and(deg.equal(uint(8))), () => {
+        const v0 = P.element(at(u0)).xyz.toVar();
+        if (fastSmooth) {
+          // Smooth subdivided quad-grid 8-ring: cardinal opposite chords (4 reads, 1 cross).
+          const v2 = P.element(at(ringVert.element(start.add(uint(2))))).xyz;
+          const v4 = P.element(at(ringVert.element(start.add(uint(4))))).xyz;
+          const v6 = P.element(at(ringVert.element(start.add(uint(6))))).xyz;
+          sum.assign(v4.sub(v0).cross(v6.sub(v2)));
+        } else {
+          // Exact 8-ring identity shifted to v0 (4 crosses instead of 8, bit-exact with full fan).
+          const d1 = P.element(at(ringVert.element(start.add(uint(1))))).xyz.sub(v0);
+          const d2 = P.element(at(ringVert.element(start.add(uint(2)))))
+            .xyz.sub(v0)
+            .toVar();
+          const d3 = P.element(at(ringVert.element(start.add(uint(3))))).xyz.sub(v0);
+          const d4 = P.element(at(ringVert.element(start.add(uint(4)))))
+            .xyz.sub(v0)
+            .toVar();
+          const d5 = P.element(at(ringVert.element(start.add(uint(5))))).xyz.sub(v0);
+          const d6 = P.element(at(ringVert.element(start.add(uint(6)))))
+            .xyz.sub(v0)
+            .toVar();
+          const d7 = P.element(at(ringVert.element(start.add(uint(7))))).xyz.sub(v0);
+          sum.assign(
+            d1
+              .cross(d2)
+              .add(d3.cross(d4.sub(d2)))
+              .add(d5.cross(d6.sub(d4)))
+              .sub(d7.cross(d6)),
+          );
+        }
+      }).Else(() => {
+        const pv = pvOpt ?? P.element(at(v)).xyz.toVar();
+        const first = P.element(at(u0)).xyz.sub(pv).toVar();
+        const prev = first.toVar();
+        Loop({ start: start.add(1), end, type: "uint", condition: "<" }, ({ i }: { i: N }) => {
+          const curr = P.element(at(ringVert.element(i)))
+            .xyz.sub(pv)
+            .toVar();
+          sum.addAssign(prev.cross(curr));
+          prev.assign(curr);
+        });
+        If(closed, () => {
+          sum.addAssign(prev.cross(first));
+        });
+      });
     });
   });
   return normalize(sum.add(vec3(0, 1e-12, 0)));
@@ -363,10 +581,18 @@ function ringComplete(v: N, ringOffset: N, ringVert: N, bandMask: N): N {
   return nbMask.bitAnd(bandMask).equal(nbMask);
 }
 
-function mesh(position: THREE.BufferAttribute, indices: Uint32Array): THREE.BufferGeometry {
+function mesh(
+  position: THREE.BufferAttribute,
+  indices: THREE.BufferAttribute | Uint32Array,
+  drawStart = 0,
+  drawCount?: number,
+): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", position);
-  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+  geometry.setIndex(
+    indices instanceof THREE.BufferAttribute ? indices : new THREE.BufferAttribute(indices, 1),
+  );
+  if (drawCount !== undefined) geometry.setDrawRange(drawStart, drawCount);
   geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 3);
   return geometry;
 }
@@ -378,12 +604,17 @@ export interface MeshTopology {
   readonly finalCount: number;
   /** Fine 1-rings with per-vertex 4-bit band IDs already packed into bits 28..31 of `offset`. */
   readonly ring: VertexRings;
-  /** Unified triangle indices `[fineIndex, mediumIndex]` in one backing buffer. */
+  /** Unified triangle indices `[fineIndex, midIndex, mediumIndex]` in one backing buffer. */
   readonly combinedTris: Uint32Array<ArrayBuffer>;
   /** Zero-copy view of the fine L6 triangle indices inside `combinedTris`. */
   readonly fineIndex: Uint32Array<ArrayBuffer>;
   readonly coarseIndex: Uint32Array<ArrayBuffer>;
-  /** Conforming uniform L2 mesh (508k verts, 1.02M tris) for full-body views where L3..L6 is strictly sub-pixel. */
+  /** Conforming mid-resolution L3 mesh (`1.20M` verts, `2.41M` tris) for full-body views. */
+  readonly midCount: number;
+  readonly midLevel: PackedLevel | null;
+  readonly midIndex: Uint32Array<ArrayBuffer> | null;
+  readonly midRing: VertexRings | null;
+  /** Conforming uniform L2 mesh (`508k` verts, `1.02M` tris) for far ensemble views & fallback. */
   readonly mediumCount: number;
   /** Zero-copy view of the L2 medium triangle indices inside `combinedTris`, or null without template. */
   readonly mediumIndex: Uint32Array<ArrayBuffer> | null;
@@ -465,12 +696,20 @@ export function* buildMeshTopology(
   let combinedTris: Uint32Array<ArrayBuffer>;
   let fineIndex: Uint32Array<ArrayBuffer>;
   let coarseIndex: Uint32Array<ArrayBuffer>;
+  let midCount = 0;
+  let midLevel: PackedLevel | null = null;
+  let midIndex: Uint32Array<ArrayBuffer> | null = null;
+  let midRing: VertexRings | null = null;
   let mediumCount = 0;
   let mediumIndex: Uint32Array<ArrayBuffer> | null = null;
   let mediumRing: VertexRings | null = null;
   let bands: SkinBand[] | null = null;
   let bandStarts: Uint32Array | null = null;
   let bandCounts: Uint32Array | null = null;
+  let bandL3Starts: Uint32Array | null = null;
+  let bandL3Ends: Uint32Array | null = null;
+  let bandL6Starts: Uint32Array | null = null;
+  let bandL6Ends: Uint32Array | null = null;
   let vertBand: Uint8Array<ArrayBuffer> | null = null;
 
   if (template !== undefined) {
@@ -495,6 +734,9 @@ export function* buildMeshTopology(
     });
     const three = yield* subdivideRegion(two.quads, two.count, mask3);
     const t3 = applyLevel3(three, t2);
+    midCount = three.count;
+    const rawMidQuads = triangles(three.quads);
+    const rawMidLen = three.frozenTris.length + rawMidQuads.length;
     yield;
 
     // L3 -> L4 (16x L2 = 256x L0): full breasts + upper chest/anterior shoulder + sternum + IMF,
@@ -600,7 +842,8 @@ export function* buildMeshTopology(
       const p2 = 3 * l4Of(rawFine[t3 + 2]!);
       const cx = (t4[p0]! + t4[p1]! + t4[p2]!) * (1 / 3);
       const cy = (t4[p0 + 1]! + t4[p1 + 1]! + t4[p2 + 1]!) * (1 / 3);
-      const b = bandOfRest(cx, cy);
+      const cz = (t4[p0 + 2]! + t4[p1 + 2]! + t4[p2 + 2]!) * (1 / 3);
+      const b = bandOfRest(cx, cy, cz);
       triBand[t] = b;
       bandCounts[b]!++;
     }
@@ -611,15 +854,18 @@ export function* buildMeshTopology(
       cursor += bandCounts[b]!;
     }
     const write = bandStarts.slice();
-    // Single backing buffer for `[fineIndex, mediumIndex]` so device setup wraps zero-copy views.
-    combinedTris = new Uint32Array(fineLen + rawMedium.length);
+    // Single backing buffer for `[fineIndex, midIndex, mediumIndex]` shared directly as INDEX | STORAGE.
+    combinedTris = new Uint32Array(fineLen + rawMidLen + rawMedium.length);
     fineIndex = combinedTris.subarray(0, fineLen);
-    mediumIndex = combinedTris.subarray(fineLen);
+    midIndex = combinedTris.subarray(fineLen, fineLen + rawMidLen);
+    midIndex.set(three.frozenTris, 0);
+    midIndex.set(rawMidQuads, three.frozenTris.length);
+    mediumIndex = combinedTris.subarray(fineLen + rawMidLen);
     mediumIndex.set(rawMedium);
-    // Assign every vertex (including L0..L2) its true anatomical band 0..14 so off-screen
-    // L0..L2 vertices skip expensive emboss/normal work and only copy positions for shadows.
-    vertBand = new Uint8Array(finalCount);
-    vertBand.fill(15);
+    // Assign every vertex (including L0..L3) its true anatomical band 0..14 so off-screen
+    // vertices skip expensive emboss/normal work and only copy positions for shadows.
+    const rawVertBand = new Uint8Array(finalCount);
+    rawVertBand.fill(15);
     for (let t = 0; t < triCount; t++) {
       if (t % 96000 === 0) yield;
       const b = triBand[t]!;
@@ -631,11 +877,100 @@ export function* buildMeshTopology(
       fineIndex[dst3] = i0;
       fineIndex[dst3 + 1] = i1;
       fineIndex[dst3 + 2] = i2;
-      if (vertBand[i0] === 15) vertBand[i0] = b;
-      if (vertBand[i1] === 15) vertBand[i1] = b;
-      if (vertBand[i2] === 15) vertBand[i2] = b;
+      if (rawVertBand[i0] === 15) rawVertBand[i0] = b;
+      if (rawVertBand[i1] === 15) rawVertBand[i1] = b;
+      if (rawVertBand[i2] === 15) rawVertBand[i2] = b;
     }
-    levels.push(yield* packLevelWork(l3456, vertBand));
+
+    // Reorder both L3 (`[mediumCount..midCount)`) and L4..L6 (`[midCount..finalCount)`) contiguously
+    // in `BAND_VERT_ORDER` while keeping L0..L2 (`[0..mediumCount)`) fixed so close-up dispatches
+    // cover only active bands with 3x fewer workgroups and high spatial cache locality.
+    const l3Counts = new Uint32Array(16);
+    for (let v = mediumCount; v < midCount; v++) l3Counts[rawVertBand[v]!]!++;
+    const l3Write = new Uint32Array(16);
+    bandL3Starts = new Uint32Array(SKIN_BAND_COUNT);
+    bandL3Ends = new Uint32Array(SKIN_BAND_COUNT);
+    let vCur = mediumCount;
+    for (const b of BAND_VERT_ORDER) {
+      l3Write[b] = vCur;
+      if (b < SKIN_BAND_COUNT) bandL3Starts[b] = vCur;
+      vCur += l3Counts[b]!;
+      if (b < SKIN_BAND_COUNT) bandL3Ends[b] = vCur;
+    }
+
+    const l6Counts = new Uint32Array(16);
+    for (let v = midCount; v < finalCount; v++) l6Counts[rawVertBand[v]!]!++;
+    const l6Write = new Uint32Array(16);
+    bandL6Starts = new Uint32Array(SKIN_BAND_COUNT);
+    bandL6Ends = new Uint32Array(SKIN_BAND_COUNT);
+    vCur = midCount;
+    for (const b of BAND_VERT_ORDER) {
+      l6Write[b] = vCur;
+      if (b < SKIN_BAND_COUNT) bandL6Starts[b] = vCur;
+      vCur += l6Counts[b]!;
+      if (b < SKIN_BAND_COUNT) bandL6Ends[b] = vCur;
+    }
+
+    const oldToNew = new Uint32Array(finalCount);
+    const newToOld = new Uint32Array(finalCount);
+    for (let v = 0; v < mediumCount; v++) {
+      oldToNew[v] = v;
+      newToOld[v] = v;
+    }
+    for (let v = mediumCount; v < midCount; v++) {
+      const nv = l3Write[rawVertBand[v]!]!++;
+      oldToNew[v] = nv;
+      newToOld[nv] = v;
+    }
+    for (let v = midCount; v < finalCount; v++) {
+      const nv = l6Write[rawVertBand[v]!]!++;
+      oldToNew[v] = nv;
+      newToOld[nv] = v;
+    }
+    yield;
+    for (let i = 0; i < fineLen; i++) {
+      if (i > 0 && i % 288000 === 0) yield;
+      fineIndex[i] = oldToNew[fineIndex[i]!]!;
+    }
+    for (let i = 0; i < rawMidLen; i++) {
+      if (i > 0 && i % 288000 === 0) yield;
+      midIndex[i] = oldToNew[midIndex[i]!]!;
+    }
+    vertBand = new Uint8Array(finalCount);
+    for (let v = 0; v < finalCount; v++) vertBand[v] = rawVertBand[newToOld[v]!]!;
+
+    const permuteLevel = function* (src: Level): Work<Level> {
+      const count = src.count;
+      const permOff = new Uint32Array(count + 1);
+      let totalNnz = 0;
+      for (let nv = 0; nv < count; nv++) {
+        const ov = newToOld[nv]!;
+        permOff[nv] = totalNnz;
+        totalNnz += src.offset[ov + 1]! - src.offset[ov]!;
+      }
+      permOff[count] = totalNnz;
+      const permIdx = new Uint32Array(totalNnz);
+      const permWt = new Float32Array(totalNnz);
+      for (let nv = 0; nv < count; nv++) {
+        if (nv > 0 && nv % 96000 === 0) yield;
+        const ov = newToOld[nv]!;
+        const os = src.offset[ov]!;
+        const oe = src.offset[ov + 1]!;
+        const dst = permOff[nv]!;
+        for (let k = 0; k < oe - os; k++) {
+          permIdx[dst + k] = src.index[os + k]!;
+          permWt[dst + k] = src.weight[os + k]!;
+        }
+      }
+      return { count, offset: permOff, index: permIdx, weight: permWt, quads: src.quads };
+    };
+    const permL3456 = yield* permuteLevel(l3456);
+    levels.push(yield* packLevelWork(permL3456, vertBand));
+    yield;
+    const permThree = yield* permuteLevel(three);
+    midLevel = yield* packLevelWork(permThree);
+    yield;
+    midRing = yield* vertexRingsWork(midIndex, midCount);
     yield;
     mediumRing = yield* vertexRingsWork(mediumIndex, mediumCount);
   } else {
@@ -683,6 +1018,10 @@ export function* buildMeshTopology(
     bands = Array.from({ length: SKIN_BAND_COUNT }, (_, b) => ({
       start: bandStarts[b]!,
       count: bandCounts[b]!,
+      l3Start: bandL3Starts![b]!,
+      l3End: bandL3Ends![b]!,
+      l6Start: bandL6Starts![b]!,
+      l6End: bandL6Ends![b]!,
       adjMask: adjMasks[b]!,
     }));
     for (let v = 0; v < finalCount; v++) {
@@ -704,6 +1043,10 @@ export function* buildMeshTopology(
     combinedTris,
     fineIndex,
     coarseIndex,
+    midCount,
+    midLevel,
+    midIndex,
+    midRing,
     mediumCount,
     mediumIndex,
     mediumRing,
@@ -787,6 +1130,9 @@ function shadowTriangles(
  */
 export class Weave {
   readonly fine: THREE.BufferGeometry;
+  readonly mid: THREE.BufferGeometry | null;
+  readonly midCount: number;
+  readonly midTrisOffset: number;
   readonly medium: THREE.BufferGeometry | null;
   readonly mediumCount: number;
   readonly mediumTrisOffset: number;
@@ -802,10 +1148,13 @@ export class Weave {
   readonly paint: THREE.StorageBufferAttribute;
   readonly finger: THREE.StorageBufferAttribute;
   private readonly levels: readonly Matrix[];
-  /** Unified triangle indices `[fineIndex, mediumIndex]` for visibility-buffer shading (zero extra bindings). */
+  private readonly midLevel: Matrix | null;
+  /** Unified triangle indices `[fineIndex, midIndex, mediumIndex]` shared as INDEX | STORAGE (zero duplication). */
   readonly tris: THREE.StorageBufferAttribute;
   readonly ringOffset: N;
   readonly ringVert: N;
+  readonly midRingOffset: N | null;
+  readonly midRingVert: N | null;
   readonly mediumRingOffset: N | null;
   readonly mediumRingVert: N | null;
   private readonly ownedBuffers: readonly THREE.StorageBufferAttribute[];
@@ -834,6 +1183,10 @@ export class Weave {
       combinedTris,
       fineIndex,
       coarseIndex,
+      midCount,
+      midLevel,
+      midIndex,
+      midRing,
       mediumCount,
       mediumIndex,
       mediumRing,
@@ -852,23 +1205,42 @@ export class Weave {
     const activeFineIndex = exceedFine ? mediumIndex : fineIndex;
     const activeRing = exceedFine ? mediumRing : ring;
     const activeBands = exceedFine ? null : bands;
+    const activeMidLevel =
+      !exceedFine &&
+      midLevel !== null &&
+      midIndex !== null &&
+      midRing !== null &&
+      midLevel.pairs.byteLength <= maxBinding
+        ? midLevel
+        : null;
+    const activeMidIndex = activeMidLevel !== null ? midIndex : null;
+    const activeMidRing = activeMidLevel !== null ? midRing : null;
     const activeMediumIndex = exceedFine ? null : mediumIndex;
     const activeMediumRing = exceedFine ? null : mediumRing;
     const activeCombinedTris = exceedFine ? mediumIndex : combinedTris;
 
     this.baseCount = baseCount;
     this.count = activeCount;
+    this.midCount = activeMidIndex !== null ? midCount : 0;
     this.mediumCount = mediumCount;
     this.bands = activeBands;
-    // Both draws fetch live positions by vertex ID. The template already
-    // spans every ID, so neither geometry needs a placeholder buffer.
-    this.rest = blank(renderer, activeCount);
-    this.fine = mesh(this.rest, activeFineIndex);
-    this.medium = activeMediumIndex !== null ? mesh(this.rest, activeMediumIndex) : null;
-    this.caster = mesh(this.rest, coarseIndex);
     this.levels = activeLevels.map(wrapMatrix);
-    this.mediumTrisOffset = activeFineIndex.length;
+    this.midLevel = activeMidLevel !== null ? wrapMatrix(activeMidLevel) : null;
+    this.midTrisOffset = activeFineIndex.length;
+    this.mediumTrisOffset = activeFineIndex.length + (activeMidIndex?.length ?? 0);
+    // Single INDEX | STORAGE buffer shared by fine, mid, and medium draws via setDrawRange (saves ~100 MB VRAM).
     this.tris = new THREE.StorageBufferAttribute(activeCombinedTris, 1);
+    this.rest = blank(renderer, activeCount);
+    this.fine = mesh(this.rest, this.tris, 0, activeFineIndex.length);
+    this.mid =
+      activeMidIndex !== null
+        ? mesh(this.rest, this.tris, this.midTrisOffset, activeMidIndex.length)
+        : null;
+    this.medium =
+      activeMediumIndex !== null
+        ? mesh(this.rest, this.tris, this.mediumTrisOffset, activeMediumIndex.length)
+        : null;
+    this.caster = mesh(this.rest, coarseIndex);
 
     const hasFirstInstance = backend?.device?.features.has("indirect-first-instance") ?? false;
     this.canBandCull = hasFirstInstance && activeBands !== null;
@@ -894,6 +1266,17 @@ export class Weave {
     this.ringVert = storage(ringVertAttr, "uint").toReadOnly();
 
     const extraOwned: THREE.StorageBufferAttribute[] = [];
+    if (this.midLevel !== null) extraOwned.push(...this.midLevel.buffers);
+    if (activeMidRing !== null) {
+      const midOffAttr = new THREE.StorageBufferAttribute(activeMidRing.offset, 1);
+      const midVertAttr = new THREE.StorageBufferAttribute(activeMidRing.vert, 1);
+      this.midRingOffset = storage(midOffAttr, "uint").toReadOnly();
+      this.midRingVert = storage(midVertAttr, "uint").toReadOnly();
+      extraOwned.push(midOffAttr, midVertAttr);
+    } else {
+      this.midRingOffset = null;
+      this.midRingVert = null;
+    }
     if (activeMediumRing !== null) {
       const mOffAttr = new THREE.StorageBufferAttribute(activeMediumRing.offset, 1);
       const mVertAttr = new THREE.StorageBufferAttribute(activeMediumRing.vert, 1);
@@ -958,7 +1341,12 @@ export class Weave {
   }
 
   /** The passes that refine a single vec4 control attribute to the fine adaptive mesh. */
-  refined(from: THREE.StorageBufferAttribute, to: THREE.StorageBufferAttribute, bandMask?: N): N[] {
+  refined(
+    from: THREE.StorageBufferAttribute,
+    to: THREE.StorageBufferAttribute,
+    bandMask?: N,
+    fineRange?: N,
+  ): N[] {
     const passes: N[] = [];
     let src = from;
     const effectiveMask = this.bands !== null ? bandMask : undefined;
@@ -972,6 +1360,7 @@ export class Weave {
           dst,
           isLast ? effectiveMask : undefined,
           isLast && this.bands !== null ? this.mediumCount : 0,
+          isLast ? fineRange : undefined,
         ),
       );
       src = dst;
@@ -979,10 +1368,26 @@ export class Weave {
     return passes;
   }
 
+  /** Refines a single vec4 control attribute to the conforming L3 mid mesh (`0..midCount-1`). */
+  refinedMid(
+    from: THREE.StorageBufferAttribute,
+    to: THREE.StorageBufferAttribute,
+    reuseL1?: N,
+    reuseL2?: N,
+  ): N[] {
+    const l1 = reuseL1 ?? refine(this.levels[0]!, from, this.scratchEven[0]);
+    const l2 = reuseL2 ?? refine(this.levels[1]!, this.scratchEven[0], this.scratchOdd![0]);
+    return [l1, l2, refine(this.midLevel!, this.scratchOdd![0], to)];
+  }
+
   /** Refines a single vec4 control attribute to the L2 medium mesh (`0..mediumCount-1`). */
-  refinedMedium(from: THREE.StorageBufferAttribute, to: THREE.StorageBufferAttribute): N[] {
+  refinedMedium(
+    from: THREE.StorageBufferAttribute,
+    to: THREE.StorageBufferAttribute,
+    reuseL1?: N,
+  ): N[] {
     return [
-      refine(this.levels[0]!, from, this.scratchEven[0]),
+      reuseL1 ?? refine(this.levels[0]!, from, this.scratchEven[0]),
       refine(this.levels[1]!, this.scratchEven[0], to),
     ];
   }
@@ -1023,6 +1428,7 @@ export class Weave {
     toSkin: THREE.StorageBufferAttribute,
     traits: THREE.StorageBufferAttribute,
     bandMask?: N,
+    fineRange?: N,
   ): N[] {
     const passes: N[] = [];
     let src: readonly [
@@ -1047,9 +1453,57 @@ export class Weave {
         traits,
         effectiveMask,
         this.bands !== null ? this.mediumCount : 0,
+        fineRange,
       ),
     );
     return passes;
+  }
+
+  /** Refines skin, strain and strainDir to conforming L3 (`1.20M` verts) and packs strain into `traits.w`. */
+  refined3AndPackStrainMid(
+    fromSkin: THREE.StorageBufferAttribute,
+    fromStrain: THREE.StorageBufferAttribute,
+    fromDir: THREE.StorageBufferAttribute,
+    toSkin: THREE.StorageBufferAttribute,
+    traits: THREE.StorageBufferAttribute,
+    reuseL1Pass?: N,
+    reuseL2Pass?: N,
+  ): N[] {
+    const l1 =
+      reuseL1Pass ??
+      refine3(
+        this.levels[0]!,
+        fromSkin,
+        fromStrain,
+        fromDir,
+        this.scratchEven[0],
+        this.scratchEven[1],
+        this.scratchEven[2],
+      );
+    const l2 =
+      reuseL2Pass ??
+      refine3(
+        this.levels[1]!,
+        this.scratchEven[0],
+        this.scratchEven[1],
+        this.scratchEven[2],
+        this.scratchOdd![0],
+        this.scratchOdd![1],
+        this.scratchOdd![2],
+      );
+    return [
+      l1,
+      l2,
+      refine3AndPackStrain(
+        this.midLevel!,
+        this.scratchOdd![0],
+        this.scratchOdd![1],
+        this.scratchOdd![2],
+        toSkin,
+        this.restNormal,
+        traits,
+      ),
+    ];
   }
 
   /** Refines skin, strain and strainDir directly to L2 medium (`508k` verts) and packs strain into `traits.w`. */
@@ -1086,73 +1540,93 @@ export class Weave {
     ];
   }
 
-  /** The pass that finds smooth area-weighted normals from ordered 1-rings, optionally preserving `.w` or filtering by band. */
+  /** The pass that finds smooth area-weighted normals from ordered 1-rings with zero RMW when preserving `.w`. */
   normals(
     of: THREE.StorageBufferAttribute,
     to: THREE.StorageBufferAttribute,
     preserveW = false,
     baseOffset?: N,
     bandMask?: N,
-    medium = false,
+    tier: MeshTier = 0,
     fullRingMask?: N,
+    fineRange?: N,
   ): N {
     const P = four(of).toReadOnly();
     const out = four(to);
-    const ringOffset = medium ? this.mediumRingOffset! : this.ringOffset;
-    const ringVert = medium ? this.mediumRingVert! : this.ringVert;
-    const count = medium ? this.mediumCount : this.count;
-    return Fn(() => {
-      const runFine = () => {
-        const pv = P.element(
-          baseOffset ? instanceIndex.add(baseOffset) : instanceIndex,
-        ).xyz.toVar();
-        const n = ringNormal(P, instanceIndex, pv, ringOffset, ringVert, baseOffset);
-        const keep = preserveW ? out.element(instanceIndex).w : float(0);
-        out.element(instanceIndex).assign(vec4(n, keep));
-      };
-      const runContactMedium = () => {
-        if (this.mediumRingOffset && this.mediumRingVert) {
-          // L0 vertices whose fine 1-ring reaches an inactive band still feed HairDynamics
-          // contacts; evaluate their refreshed L2 1-ring instead of stale fine neighbours.
-          If(instanceIndex.lessThan(uint(this.baseCount)), () => {
-            const pv = P.element(
-              baseOffset ? instanceIndex.add(baseOffset) : instanceIndex,
-            ).xyz.toVar();
-            const n = ringNormal(
-              P,
-              instanceIndex,
-              pv,
-              this.mediumRingOffset!,
-              this.mediumRingVert!,
-              baseOffset,
-            );
-            const keep = preserveW ? out.element(instanceIndex).w : float(0);
-            out.element(instanceIndex).assign(vec4(n, keep));
-          });
-        }
-      };
-      if (bandMask) {
-        const band = ringOffset.element(instanceIndex).shiftRight(uint(28)).toVar();
-        const bit = uint(1).shiftLeft(band).toVar();
-        if (fullRingMask) {
-          If(fullRingMask.bitAnd(bit).notEqual(uint(0)), runFine).Else(() => {
-            If(bandMask.bitAnd(bit).notEqual(uint(0)), () => {
-              If(ringComplete(instanceIndex, ringOffset, ringVert, bandMask), runFine).Else(
-                runContactMedium,
+    const ringOffset =
+      tier === 2 ? this.mediumRingOffset! : tier === 1 ? this.midRingOffset! : this.ringOffset;
+    const ringVert =
+      tier === 2 ? this.mediumRingVert! : tier === 1 ? this.midRingVert! : this.ringVert;
+    const count = tier === 2 ? this.mediumCount : tier === 1 ? this.midCount : this.count;
+    const writeNormal = (v: N, n: N) => {
+      if (preserveW) {
+        const dst = out.element(v);
+        dst.x.assign(n.x);
+        dst.y.assign(n.y);
+        dst.z.assign(n.z);
+      } else {
+        out.element(v).assign(vec4(n, 0));
+      }
+    };
+    const body = Fn(() => {
+      const exec = (v: N) => {
+        const runFine = () => {
+          const n = ringNormal(P, v, undefined, ringOffset, ringVert, baseOffset);
+          writeNormal(v, n);
+        };
+        const runContactMedium = () => {
+          if (this.mediumRingOffset && this.mediumRingVert) {
+            // L0 vertices whose fine 1-ring reaches an inactive band still feed HairDynamics
+            // contacts; evaluate their refreshed L2 1-ring instead of stale fine neighbours.
+            If(v.lessThan(uint(this.baseCount)), () => {
+              const n = ringNormal(
+                P,
+                v,
+                undefined,
+                this.mediumRingOffset!,
+                this.mediumRingVert!,
+                baseOffset,
               );
-            }).Else(runContactMedium);
-          });
-        } else {
-          If(bandMask.bitAnd(bit).notEqual(uint(0)), runFine).Else(runContactMedium);
-        }
-      } else runFine();
+              writeNormal(v, n);
+            });
+          }
+        };
+        if (bandMask) {
+          const band = ringOffset.element(v).shiftRight(uint(28)).toVar();
+          const bit = uint(1).shiftLeft(band).toVar();
+          if (fullRingMask) {
+            If(fullRingMask.bitAnd(bit).notEqual(uint(0)), runFine).Else(() => {
+              If(bandMask.bitAnd(bit).notEqual(uint(0)), () => {
+                If(ringComplete(v, ringOffset, ringVert, bandMask), runFine).Else(runContactMedium);
+              }).Else(runContactMedium);
+            });
+          } else {
+            If(bandMask.bitAnd(bit).notEqual(uint(0)), runFine).Else(runContactMedium);
+          }
+        } else runFine();
+      };
+      if (fineRange) {
+        If(instanceIndex.lessThan(uint(fineRange.w)), () => {
+          exec(mapActiveVertex(instanceIndex, this.mediumCount, fineRange));
+        });
+      } else exec(instanceIndex);
       return undefined;
-    })().compute(count, SURFACE_WG);
+    })();
+    if (fineRange) {
+      const node = body.computeKernel(SURFACE_KERNEL) as unknown as THREE.ComputeNode;
+      node.dispatchSize = [Math.ceil(count / 128), 1, 1];
+      return node as unknown as N;
+    }
+    return body.compute(count, SURFACE_WG);
   }
 
   dispose(): void {
-    this.fine.dispose();
-    this.medium?.dispose();
+    for (const g of [this.fine, this.mid, this.medium]) {
+      if (g !== null) {
+        g.setIndex(null);
+        g.dispose();
+      }
+    }
     this.caster.dispose();
     for (const attr of this.ownedBuffers) attr.dispose();
   }
@@ -1291,13 +1765,22 @@ export class Surface {
   >;
   private readonly traitPasses: readonly N[];
   private readonly barePasses: readonly N[];
+  private readonly barePassesFull: readonly N[];
+  private readonly midBarePasses: readonly N[];
   private readonly mediumBarePasses: readonly N[];
   private readonly mottlePass: N | null;
   private readonly shapePasses: readonly N[];
+  private readonly shapePassesFull: readonly N[];
+  private readonly midShapePasses: readonly N[];
   private readonly mediumShapePasses: readonly N[];
+  private readonly fineSizedPasses: readonly THREE.ComputeNode[];
   private readonly uniquePasses: readonly N[];
   private readonly bandMask = uniform(0xffff, "uint");
   private readonly fullRingMask = uniform(0xffff, "uint");
+  private readonly fineRange: Uniform<THREE.Vector4>;
+  private readonly fineCount: number;
+  private readonly midCount: number;
+  private readonly mediumCount: number;
   private readonly bands: readonly SkinBand[] | null;
   private readonly model: BodyModel;
   private readonly floor: ReturnType<typeof floorLandmarks>;
@@ -1314,6 +1797,17 @@ export class Surface {
     this.model = model;
     this.floor = floorLandmarks(model);
     this.bands = weave.bands;
+    this.fineCount = count;
+    this.midCount = weave.midCount > 0 ? weave.midCount : count;
+    this.mediumCount = weave.mediumCount > 0 ? weave.mediumCount : count;
+    this.fineRange = uniform(
+      new THREE.Vector4(
+        this.mediumCount,
+        this.midCount - this.mediumCount,
+        this.midCount,
+        this.fineCount,
+      ),
+    );
     this.ringOffset = weave.ringOffset;
     this.position = blank(renderer, 2 * count);
     this.currOffset = uniform(0, "uint");
@@ -1352,23 +1846,34 @@ export class Surface {
         })().compute(count, SURFACE_WG);
     const fineMask = weave.canBandCull && weave.bands !== null ? this.bandMask : undefined;
     const fineFullMask = fineMask ? this.fullRingMask : undefined;
+    const fineRange = fineMask ? this.fineRange : undefined;
     // Emboss all L0..L2 vertices outside fullRingMask via mediumRing so off-screen L0 contact
     // rings and shadow casters stay consistently displaced across camera band changes.
     const embossContacts =
       fineFullMask && weave.mediumRingOffset && weave.mediumRingVert
-        ? this.emboss(weave, weave.smooth, relief, fineMask, true, fineFullMask, true)
+        ? this.emboss(weave, weave.smooth, relief, fineMask, 2, fineFullMask, true)
         : null;
-    const embossPass = this.emboss(weave, weave.smooth, relief, fineMask, false, fineFullMask);
+    const embossPass = this.emboss(
+      weave,
+      weave.smooth,
+      relief,
+      fineMask,
+      0,
+      fineFullMask,
+      false,
+      fineRange,
+    );
     const finalNormalPass = weave.normals(
       this.position,
       this.normal,
       true,
       this.currOffset,
       fineMask,
-      false,
+      0,
       fineFullMask,
+      fineRange,
     );
-    const clothedRefine = weave.refined(this.controls.skin, weave.smooth, fineMask);
+    const clothedRefine = weave.refined(this.controls.skin, weave.smooth, fineMask, fineRange);
     const bareRefine = clay
       ? null
       : weave.refined3AndPackStrain(
@@ -1378,25 +1883,72 @@ export class Surface {
           weave.smooth,
           this.traits,
           fineMask,
+          fineRange,
         );
     const fineEmboss = embossContacts ? [embossContacts, embossPass] : [embossPass];
     this.shapePasses = [...clothedRefine, ...fineEmboss, finalNormalPass];
+    this.shapePassesFull = [...clothedRefine, embossPass, finalNormalPass];
     // Strain modulates skin textures. Neither garments nor clay read it.
     this.barePasses = bareRefine
       ? [...bareRefine, ...fineEmboss, finalNormalPass]
       : this.shapePasses;
-    const extraMedium: N[] = [];
+    this.barePassesFull = bareRefine
+      ? [...bareRefine, embossPass, finalNormalPass]
+      : this.shapePassesFull;
+    this.fineSizedPasses = fineRange
+      ? ([
+          clothedRefine.at(-1)!,
+          ...(bareRefine ? [bareRefine.at(-1)!] : []),
+          embossPass,
+          finalNormalPass,
+        ] as unknown as THREE.ComputeNode[])
+      : [];
+    const extraTiers: N[] = [];
+    if (weave.mid !== null) {
+      const embossMid = this.emboss(weave, weave.smooth, relief, undefined, 1);
+      const normalMid = weave.normals(
+        this.position,
+        this.normal,
+        true,
+        this.currOffset,
+        undefined,
+        1,
+      );
+      const midClothed = weave.refinedMid(
+        this.controls.skin,
+        weave.smooth,
+        clothedRefine[0],
+        clothedRefine[1],
+      );
+      const midBare = bareRefine
+        ? weave.refined3AndPackStrainMid(
+            this.controls.skin,
+            this.controls.strain,
+            this.controls.strainDir,
+            weave.smooth,
+            this.traits,
+            bareRefine[0],
+            bareRefine[1],
+          )
+        : null;
+      this.midShapePasses = [...midClothed, embossMid, normalMid];
+      this.midBarePasses = midBare ? [...midBare, embossMid, normalMid] : this.midShapePasses;
+      extraTiers.push(midClothed[2]!, ...(midBare ? [midBare[2]!] : []), embossMid, normalMid);
+    } else {
+      this.midShapePasses = this.shapePassesFull;
+      this.midBarePasses = this.barePassesFull;
+    }
     if (weave.medium !== null) {
-      const embossMedium = this.emboss(weave, weave.smooth, relief, undefined, true);
+      const embossMedium = this.emboss(weave, weave.smooth, relief, undefined, 2);
       const normalMedium = weave.normals(
         this.position,
         this.normal,
         true,
         this.currOffset,
         undefined,
-        true,
+        2,
       );
-      const medClothed = weave.refinedMedium(this.controls.skin, weave.smooth);
+      const medClothed = weave.refinedMedium(this.controls.skin, weave.smooth, clothedRefine[0]);
       const medBare = bareRefine
         ? weave.refined3AndPackStrainMedium(
             this.controls.skin,
@@ -1411,15 +1963,15 @@ export class Surface {
       this.mediumBarePasses = medBare
         ? [...medBare, embossMedium, normalMedium]
         : this.mediumShapePasses;
-      extraMedium.push(
-        ...medClothed,
+      extraTiers.push(
+        medClothed[1]!,
         ...(medBare ? [medBare[1]!] : []),
         embossMedium,
         normalMedium,
       );
     } else {
-      this.mediumShapePasses = this.shapePasses;
-      this.mediumBarePasses = this.barePasses;
+      this.mediumShapePasses = this.shapePassesFull;
+      this.mediumBarePasses = this.barePassesFull;
     }
     this.uniquePasses = [
       ...new Set([
@@ -1429,7 +1981,7 @@ export class Surface {
         ...(bareRefine ?? []),
         ...fineEmboss,
         finalNormalPass,
-        ...extraMedium,
+        ...extraTiers,
       ]),
     ];
   }
@@ -1459,9 +2011,10 @@ export class Surface {
   update(
     renderer: THREE.WebGPURenderer,
     clothed: boolean,
-    useMedium = false,
+    tier: MeshTier = 0,
     bandMask = 0xffff,
     advanceHistory = true,
+    batch?: THREE.ComputeNode[],
   ): void {
     if (advanceHistory) {
       const prev = this.currOffset.value;
@@ -1470,24 +2023,70 @@ export class Surface {
     }
     const surfMask = (bandMask | 0x8000) >>> 0;
     this.bandMask.value = surfMask;
+    let full = 0xffff;
     if (this.bands !== null) {
-      let full = 0x8000;
+      full = 0x8000;
+      let minL3 = this.midCount;
+      let maxL3 = this.mediumCount;
+      let minL6 = this.fineCount;
+      let maxL6 = this.midCount;
       for (let b = 0; b < this.bands.length; b++) {
-        const req = this.bands[b]!.adjMask;
+        const band = this.bands[b]!;
+        if ((surfMask & (1 << b)) !== 0) {
+          if (band.l3End > band.l3Start) {
+            if (band.l3Start < minL3) minL3 = band.l3Start;
+            if (band.l3End > maxL3) maxL3 = band.l3End;
+          }
+          if (band.l6End > band.l6Start) {
+            if (band.l6Start < minL6) minL6 = band.l6Start;
+            if (band.l6End > maxL6) maxL6 = band.l6End;
+          }
+        }
+        const req = band.adjMask;
         if ((surfMask & req) === req) full |= 1 << b;
       }
-      this.fullRingMask.value = full >>> 0;
+      full = full >>> 0;
+      this.fullRingMask.value = full;
+      if (tier === 0 && this.fineSizedPasses.length > 0) {
+        let l3Start = this.mediumCount;
+        let l3Count = this.midCount - this.mediumCount;
+        let l6Start = this.midCount;
+        let l6Count = this.fineCount - this.midCount;
+        if (surfMask !== 0xffff) {
+          l3Count = maxL3 > minL3 ? maxL3 - minL3 : 0;
+          l3Start = l3Count > 0 ? minL3 : this.mediumCount;
+          l6Count = maxL6 > minL6 ? maxL6 - minL6 : 0;
+          l6Start = l6Count > 0 ? minL6 : this.midCount;
+        }
+        const total = this.mediumCount + l3Count + l6Count;
+        this.fineRange.value.set(l3Start, l3Count, l6Start, total);
+        const wgs = Math.ceil(total / 128);
+        for (const pass of this.fineSizedPasses) pass.dispatchSize = [wgs, 1, 1];
+      }
     } else {
       this.fullRingMask.value = 0xffff;
     }
-    const passes = useMedium
-      ? clothed
-        ? this.mediumShapePasses
-        : this.mediumBarePasses
-      : clothed
-        ? this.shapePasses
-        : this.barePasses;
-    void renderer.compute(passes as never);
+    const passes =
+      tier === 2
+        ? clothed
+          ? this.mediumShapePasses
+          : this.mediumBarePasses
+        : tier === 1
+          ? clothed
+            ? this.midShapePasses
+            : this.midBarePasses
+          : full === 0xffff
+            ? clothed
+              ? this.shapePassesFull
+              : this.barePassesFull
+            : clothed
+              ? this.shapePasses
+              : this.barePasses;
+    if (batch !== undefined) {
+      batch.push(...(passes as unknown as THREE.ComputeNode[]));
+    } else {
+      void renderer.compute(passes as never);
+    }
   }
 
   /** Clothing and physiological state change the fixed displacement field. */
@@ -1755,9 +2354,10 @@ export class Surface {
     smoothBuf: THREE.StorageBufferAttribute,
     relief: Relief,
     bandMask?: N,
-    medium = false,
+    tier: MeshTier = 0,
     fullRingMask?: N,
     contactOnly = false,
+    fineRange?: N,
   ): N {
     const { clothed, expression } = relief;
     const smooth = four(smoothBuf).toReadOnly();
@@ -1765,159 +2365,178 @@ export class Surface {
     const traitsBuf = four(this.traits).toReadOnly();
     const skinCtrl = four(this.skinControl).toReadOnly();
     const posBuf = four(this.position);
-    const ringOffset = medium ? weave.mediumRingOffset! : weave.ringOffset;
-    const ringVert = medium ? weave.mediumRingVert! : weave.ringVert;
-    const count = medium ? weave.mediumCount : weave.count;
+    const ringOffset =
+      tier === 2 ? weave.mediumRingOffset! : tier === 1 ? weave.midRingOffset! : weave.ringOffset;
+    const ringVert =
+      tier === 2 ? weave.mediumRingVert! : tier === 1 ? weave.midRingVert! : weave.ringVert;
+    const count = tier === 2 ? weave.mediumCount : tier === 1 ? weave.midCount : weave.count;
     const hasContactPrepass =
-      !contactOnly && !medium && weave.mediumRingOffset !== null && weave.mediumRingVert !== null;
+      !contactOnly &&
+      tier === 0 &&
+      weave.mediumRingOffset !== null &&
+      weave.mediumRingVert !== null;
     const { currOffset } = this;
     const sq = (a: N) => a.mul(a);
-    return Fn(() => {
-      const bandBit =
-        bandMask || contactOnly
-          ? uint(1)
-              .shiftLeft(ringOffset.element(instanceIndex).shiftRight(uint(28)))
-              .toVar()
-          : null;
-      const run = (allowRelief: N | boolean) => {
-        const p = smooth.element(instanceIndex).toVar();
-        const rest = restBuf.element(instanceIndex).toVar();
-        const r = rest.xyz;
-        const bare = clothed.oneMinus();
-        const trunk = smoothstep(0.55, 0.45, rest.w);
-        const traits = traitsBuf.element(instanceIndex).toVar();
-        const h = traits.y.toVar();
-        If(
-          r.y
-            .greaterThan(1.49)
-            .and(r.y.lessThan(1.66))
-            .and(r.z.greaterThan(0.106))
-            .and(rest.w.lessThan(0.5)),
-          () => {
-            h.addAssign(expressionHeight(r, expression));
-          },
-        );
-        const displaced = p.xyz.toVar();
-        // Compute the smooth pre-emboss normal inline only for displaced vertices (<=8 storage buffers).
-        if (allowRelief === true) {
-          If(h.notEqual(0), () => {
-            const normal = ringNormal(smooth, instanceIndex, p.xyz, ringOffset, ringVert);
-            displaced.addAssign(normal.mul(h));
-          });
-        } else if (allowRelief !== false) {
-          If(allowRelief.and(h.notEqual(0)), () => {
-            const normal = ringNormal(smooth, instanceIndex, p.xyz, ringOffset, ringVert);
-            displaced.addAssign(normal.mul(h));
-          });
-        }
-        // The entire collar follows the cushion. Ease the displacement
-        // out across the areolar rim in the same chart as its relief.
-        const patch = areolaPatch(relief, r, trunk);
-        If(patch.inside, () => {
-          const uv = areolaPlane(relief, patch.left, patch.dx, patch.dy);
-          const radius = patch.left.select(relief.reliefLeft.x, relief.reliefRight.x);
-          const weight = smoothstep(1.45 ** 2, 0.82 ** 2, dot(uv, uv).div(sq(radius)));
-          const index = patch.left.select(
-            uint(this.model.skinCount + 1),
-            uint(this.model.skinCount + 2),
+    const writePos = (vIdx: N, val: N) => {
+      const dst = posBuf.element(vIdx.add(currOffset));
+      dst.x.assign(val.x);
+      dst.y.assign(val.y);
+      dst.z.assign(val.z);
+    };
+    const body = Fn(() => {
+      const exec = (v: N) => {
+        const bandBit =
+          bandMask || contactOnly
+            ? uint(1)
+                .shiftLeft(ringOffset.element(v).shiftRight(uint(28)))
+                .toVar()
+            : null;
+        const run = (allowRelief: N | boolean) => {
+          const p = smooth.element(v).toVar();
+          const rest = restBuf.element(v).toVar();
+          const r = rest.xyz;
+          const bare = clothed.oneMinus();
+          const trunk = smoothstep(0.55, 0.45, rest.w);
+          const traits = traitsBuf.element(v).toVar();
+          const h = traits.y.toVar();
+          If(
+            r.y
+              .greaterThan(1.49)
+              .and(r.y.lessThan(1.66))
+              .and(r.z.greaterThan(0.106))
+              .and(rest.w.lessThan(0.5)),
+            () => {
+              h.addAssign(expressionHeight(r, expression));
+            },
           );
-          displaced.addAssign(skinCtrl.element(index).xyz.mul(weight).mul(patch.weight));
-        });
-        // Subdivision rounds the rim of a compressed patch back off its
-        // neighbour. Recover only the measured indentation, stopping at
-        // the common tangent. The final normal pass follows this shape.
-        // Even a zero-pressure tolerance spreads to neighbours during
-        // subdivision. Projecting the stationary sternum onto either side
-        // of a moving plane would collapse rows of vertices at the centre.
-        If(p.w.greaterThan(0).and(abs(r.x).greaterThan(STERNAL_HALF)), () => {
-          const plane = skinCtrl.element(this.model.skinCount).toVar();
-          const side = r.x.sign();
-          const gap = dot(plane.xyz, displaced).add(plane.w).mul(side).sub(CONTACT_EPSILON);
-          const depth = max(0, p.w.sub(CONTACT_EPSILON));
-          const free = smoothstep(STERNAL_HALF, 2 * STERNAL_HALF, abs(r.x))
-            .mul(smoothstep(0, 0.005, traits.z))
-            .mul(smoothstep(0, CONTACT_EPSILON, p.w));
-          const travel = min(depth, gap).mul(side).mul(free).div(dot(plane.xyz, plane.xyz));
-          displaced.subAssign(plane.xyz.mul(travel));
-        });
-        placePerineum(
-          r,
-          displaced,
-          h,
-          smooth,
-          this.floor,
-          relief.hipFrame,
-          relief.gluteDetail.w,
-          bare,
-        );
-        if (relief.vulvaBed) joinVulva(relief.vulvaBed, r, displaced, bare);
-        // The cage carries pressure. Interpolation and fine relief must
-        // respect the same ground plane as the two mobile layers.
-        displaced.y.assign(max(0, displaced.y));
-        const writeIdx = instanceIndex.add(currOffset).toVar();
-        const mottleW = posBuf.element(writeIdx).w;
-        posBuf.element(writeIdx).assign(vec4(displaced, mottleW));
-      };
-      if (contactOnly && fullRingMask && bandBit) {
-        // Emboss every L0..L2 vertex outside fullRingMask with its refreshed L2 1-ring so
-        // hair contact normals and shadow casters stay displaced in inactive bands.
-        If(fullRingMask.bitAnd(bandBit).equal(uint(0)), () => {
-          run(true);
-        });
-      } else if (bandMask && bandBit) {
-        if (fullRingMask) {
-          // Emit `run` once so `joinVulva` binds `bed.rows` once (staying within 8 storage buffers).
-          const doRun = uint(0).toVar();
-          const doRelief = uint(0).toVar();
-          If(fullRingMask.bitAnd(bandBit).notEqual(uint(0)), () => {
-            doRun.assign(uint(1));
-            doRelief.assign(uint(1));
-          }).Else(() => {
-            If(bandMask.bitAnd(bandBit).notEqual(uint(0)), () => {
-              If(ringComplete(instanceIndex, ringOffset, ringVert, bandMask), () => {
-                doRun.assign(uint(1));
-                doRelief.assign(uint(1));
-              }).Else(() => {
-                // Keep embossContacts' L2-embossed L0..L2 positions; only update L3..L6 outer-halo verts.
-                if (hasContactPrepass) {
-                  If(instanceIndex.greaterThanEqual(uint(weave.mediumCount)), () => {
-                    doRun.assign(uint(1));
-                  });
-                } else {
+          const displaced = p.xyz.toVar();
+          // Compute the smooth pre-emboss normal inline only for non-trivial displacements (<=8 storage buffers).
+          const hasH = abs(h).greaterThan(1e-6);
+          if (allowRelief === true) {
+            If(hasH, () => {
+              const normal = ringNormal(smooth, v, p.xyz, ringOffset, ringVert, undefined, true);
+              displaced.addAssign(normal.mul(h));
+            });
+          } else if (allowRelief !== false) {
+            If(allowRelief.and(hasH), () => {
+              const normal = ringNormal(smooth, v, p.xyz, ringOffset, ringVert, undefined, true);
+              displaced.addAssign(normal.mul(h));
+            });
+          }
+          // The entire collar follows the cushion. Ease the displacement
+          // out across the areolar rim in the same chart as its relief.
+          const patch = areolaPatch(relief, r, trunk);
+          If(patch.inside, () => {
+            const uv = areolaPlane(relief, patch.left, patch.dx, patch.dy);
+            const radius = patch.left.select(relief.reliefLeft.x, relief.reliefRight.x);
+            const weight = smoothstep(1.45 ** 2, 0.82 ** 2, dot(uv, uv).div(sq(radius)));
+            const index = patch.left.select(
+              uint(this.model.skinCount + 1),
+              uint(this.model.skinCount + 2),
+            );
+            displaced.addAssign(skinCtrl.element(index).xyz.mul(weight).mul(patch.weight));
+          });
+          // Subdivision rounds the rim of a compressed patch back off its
+          // neighbour. Recover only the measured indentation, stopping at
+          // the common tangent. The final normal pass follows this shape.
+          // Even a zero-pressure tolerance spreads to neighbours during
+          // subdivision. Projecting the stationary sternum onto either side
+          // of a moving plane would collapse rows of vertices at the centre.
+          If(p.w.greaterThan(0).and(abs(r.x).greaterThan(STERNAL_HALF)), () => {
+            const plane = skinCtrl.element(this.model.skinCount).toVar();
+            const side = r.x.sign();
+            const gap = dot(plane.xyz, displaced).add(plane.w).mul(side).sub(CONTACT_EPSILON);
+            const depth = max(0, p.w.sub(CONTACT_EPSILON));
+            const free = smoothstep(STERNAL_HALF, 2 * STERNAL_HALF, abs(r.x))
+              .mul(smoothstep(0, 0.005, traits.z))
+              .mul(smoothstep(0, CONTACT_EPSILON, p.w));
+            const travel = min(depth, gap).mul(side).mul(free).div(dot(plane.xyz, plane.xyz));
+            displaced.subAssign(plane.xyz.mul(travel));
+          });
+          placePerineum(
+            r,
+            displaced,
+            h,
+            smooth,
+            this.floor,
+            relief.hipFrame,
+            relief.gluteDetail.w,
+            bare,
+          );
+          if (relief.vulvaBed) joinVulva(relief.vulvaBed, r, displaced, bare);
+          // The cage carries pressure. Interpolation and fine relief must
+          // respect the same ground plane as the two mobile layers.
+          displaced.y.assign(max(0, displaced.y));
+          writePos(v, displaced);
+        };
+        if (contactOnly && fullRingMask && bandBit) {
+          // Emboss every L0..L2 vertex outside fullRingMask with its refreshed L2 1-ring so
+          // hair contact normals and shadow casters stay displaced in inactive bands.
+          If(fullRingMask.bitAnd(bandBit).equal(uint(0)), () => {
+            run(true);
+          });
+        } else if (bandMask && bandBit) {
+          if (fullRingMask) {
+            // Emit `run` once so `joinVulva` binds `bed.rows` once (staying within 8 storage buffers).
+            const doRun = uint(0).toVar();
+            const doRelief = uint(0).toVar();
+            If(fullRingMask.bitAnd(bandBit).notEqual(uint(0)), () => {
+              doRun.assign(uint(1));
+              doRelief.assign(uint(1));
+            }).Else(() => {
+              If(bandMask.bitAnd(bandBit).notEqual(uint(0)), () => {
+                If(ringComplete(v, ringOffset, ringVert, bandMask), () => {
                   doRun.assign(uint(1));
+                  doRelief.assign(uint(1));
+                }).Else(() => {
+                  // Keep embossContacts' L2-embossed L0..L2 positions; only update L3..L6 outer-halo verts.
+                  if (hasContactPrepass) {
+                    If(v.greaterThanEqual(uint(weave.mediumCount)), () => {
+                      doRun.assign(uint(1));
+                    });
+                  } else {
+                    doRun.assign(uint(1));
+                  }
+                });
+              }).Else(() => {
+                if (!hasContactPrepass && weave.mediumCount > 0) {
+                  If(v.lessThan(uint(weave.mediumCount)), () => {
+                    const sp = smooth.element(v).xyz;
+                    writePos(v, vec3(sp.x, max(0, sp.y), sp.z));
+                  });
                 }
               });
+            });
+            If(doRun.notEqual(uint(0)), () => {
+              run(doRelief.notEqual(uint(0)));
+            });
+          } else {
+            If(bandMask.bitAnd(bandBit).notEqual(uint(0)), () => {
+              run(true);
             }).Else(() => {
-              if (!hasContactPrepass && weave.mediumCount > 0) {
-                If(instanceIndex.lessThan(uint(weave.mediumCount)), () => {
-                  const writeIdx = instanceIndex.add(currOffset).toVar();
-                  const mottleW = posBuf.element(writeIdx).w;
-                  const sp = smooth.element(instanceIndex).xyz;
-                  posBuf.element(writeIdx).assign(vec4(sp.x, max(0, sp.y), sp.z, mottleW));
+              if (weave.mediumCount > 0) {
+                If(v.lessThan(uint(weave.mediumCount)), () => {
+                  const sp = smooth.element(v).xyz;
+                  writePos(v, vec3(sp.x, max(0, sp.y), sp.z));
                 });
               }
             });
-          });
-          If(doRun.notEqual(uint(0)), () => {
-            run(doRelief.notEqual(uint(0)));
-          });
-        } else {
-          If(bandMask.bitAnd(bandBit).notEqual(uint(0)), () => {
-            run(true);
-          }).Else(() => {
-            if (weave.mediumCount > 0) {
-              If(instanceIndex.lessThan(uint(weave.mediumCount)), () => {
-                const writeIdx = instanceIndex.add(currOffset).toVar();
-                const mottleW = posBuf.element(writeIdx).w;
-                const sp = smooth.element(instanceIndex).xyz;
-                posBuf.element(writeIdx).assign(vec4(sp.x, max(0, sp.y), sp.z, mottleW));
-              });
-            }
-          });
-        }
-      } else run(true);
+          }
+        } else run(true);
+      };
+      if (fineRange) {
+        If(instanceIndex.lessThan(uint(fineRange.w)), () => {
+          exec(mapActiveVertex(instanceIndex, weave.mediumCount, fineRange));
+        });
+      } else exec(instanceIndex);
       return undefined;
-    })().compute(count, SURFACE_WG);
+    })();
+    if (fineRange) {
+      const node = body.computeKernel(SURFACE_KERNEL) as unknown as THREE.ComputeNode;
+      node.dispatchSize = [Math.ceil(count / 128), 1, 1];
+      return node as unknown as N;
+    }
+    return body.compute(count, SURFACE_WG);
   }
 }
 

@@ -50,6 +50,7 @@ type Method =
   | "pow"
   | "sample"
   | "select"
+  | "setGroup"
   | "setInterpolation"
   | "shiftLeft"
   | "shiftRight"
@@ -80,6 +81,7 @@ type Function =
   | "abs"
   | "acos"
   | "agxToneMapping"
+  | "array"
   | "asin"
   | "atan"
   | "atomicAdd"
@@ -100,14 +102,18 @@ type Function =
   | "dFdy"
   | "dot"
   | "exp"
+  | "exp2"
   | "float"
   | "floor"
   | "fract"
   | "interleavedGradientNoise"
+  | "inverseSqrt"
   | "int"
   | "ivec2"
   | "ivec3"
+  | "lightShadowMatrix"
   | "log"
+  | "log2"
   | "max"
   | "min"
   | "mix"
@@ -119,12 +125,19 @@ type Function =
   | "overrideNodes"
   | "perspectiveDepthToViewZ"
   | "property"
+  | "reference"
   | "sin"
   | "smoothstep"
   | "sqrt"
   | "step"
   | "storage"
   | "storageBarrier"
+  | "subgroupAdd"
+  | "subgroupBroadcastFirst"
+  | "subgroupExclusiveAdd"
+  | "subgroupMax"
+  | "subgroupMin"
+  | "subgroupShuffleXor"
   | "texture"
   | "texture3D"
   | "textureStore"
@@ -135,6 +148,7 @@ type Function =
   | "uv"
   | "uniformArray"
   | "uvec2"
+  | "uvec4"
   | "vogelDiskSample"
   | "varying"
   | "vec2"
@@ -150,6 +164,7 @@ type Value =
   | "diffuseContribution"
   | "globalId"
   | "instanceIndex"
+  | "invocationSubgroupIndex"
   | "localId"
   | "modelViewMatrix"
   | "modelWorldMatrix"
@@ -161,10 +176,14 @@ type Value =
   | "positionView"
   | "positionViewDirection"
   | "positionWorld"
+  | "renderGroup"
   | "roughness"
   | "screenCoordinate"
   | "screenSize"
   | "screenUV"
+  | "shadowPositionWorld"
+  | "subgroupIndex"
+  | "subgroupSize"
   | "vertexIndex"
   | "workgroupId";
 type Library = { readonly [K in Function]: (...args: readonly unknown[]) => N } & {
@@ -194,6 +213,23 @@ class WorkgroupUniformLoadNode extends THREE.Node {
 /** WGSL `workgroupUniformLoad(&elem)`: synchronizes the workgroup and returns a statically uniform `u32`. */
 export const workgroupUniformLoad = (elem: N): N =>
   tsl.nodeObject(new WorkgroupUniformLoadNode(elem as unknown as THREE.Node));
+
+class NumSubgroupsNode extends THREE.Node {
+  constructor() {
+    super("uint");
+  }
+  override generate(builder: THREE.NodeBuilder): string {
+    const wgsl = builder as unknown as {
+      enableSubGroups(): void;
+      getBuiltin(name: string, property: string, type: string, group?: string): string;
+    };
+    wgsl.enableSubGroups();
+    return wgsl.getBuiltin("num_subgroups", "numSubgroups", "u32", "attribute");
+  }
+}
+
+/** WGSL `@builtin(num_subgroups)`: exact count of subgroups dispatched in the current workgroup. */
+export const numSubgroups: N = tsl.nodeObject(new NumSubgroupsNode());
 export const motionOutput = (delta: N, role: keyof typeof MOTION, valid?: N) =>
   tsl.mrt({ motion: tsl.vec4(delta, valid ? valid.select(MOTION[role], 0) : MOTION[role]) });
 

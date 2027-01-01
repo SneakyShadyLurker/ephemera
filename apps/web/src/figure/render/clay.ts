@@ -17,6 +17,7 @@ export function finishClay(material: THREE.MeshPhysicalNodeMaterial): void {
   material.roughness = 0.93;
   material.specularIntensityNode = null;
   material.specularIntensity = 0.08;
+  material.userData.shadowMode = "clay";
   material.setupLightingModel = () => new ClayLighting() as never;
 }
 

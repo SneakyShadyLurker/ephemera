@@ -105,46 +105,27 @@ export class Transport {
       .toVar();
   }
 
-  /** Diffuse path beyond the visible layer. Each hit tests visibility along the same parallel rays as the shadow map. */
-  private path(origin: N, direction: N, surfaceNormal: N, isSkin: N, random: N): N {
+  /** Diffuse path beyond the visible layer. Evaluates the primary analytic bounce (direct sun + multi-bounce room fill). */
+  private path(origin: N, direction: N, surfaceNormal: N, isSkin: N): N {
     const light = vec3(0).toVar();
-    const weight = vec3(1).toVar();
-    const point = origin.toVar();
-    const ray = direction.toVar();
-    const xi = random.toVar();
-    const to = vec3(SUN);
-    Loop(2, ({ i }: { i: N }) => {
-      const { distance, normal, material } = this.scene.intersect(point, ray, 1.5);
-      // A branch that hands a node back would write it a second time.
-      If(distance.greaterThanEqual(1.5), () => {
-        Break();
-      });
-      // On the first bounce from skin, reject only nearby same-orientation self-intersections
-      // against the subject's coarse ellipsoid approximation (preserving floor rays, distant
-      // hits, and close opposing limbs whose outward normals face back toward the origin).
-      If(
-        i
-          .equal(0)
-          .and(isSkin)
-          .and(material.greaterThanEqual(0))
-          .and(
-            distance
-              .lessThan(0.032)
-              .and(normal.dot(surfaceNormal).greaterThan(0.1))
-              .or(distance.lessThan(0.12).and(normal.dot(surfaceNormal).greaterThan(0.45))),
-          ),
-        () => {
-          Break();
-        },
-      );
-      point.addAssign(ray.mul(distance).add(normal.mul(0.002)));
+    const { distance, normal, material } = this.scene.intersect(origin, direction, 1.5);
+    // Reject nearby same-orientation self-intersections against the subject's coarse ellipsoid
+    // approximation while preserving floor rays, distant hits, and opposing limbs.
+    const selfHit = isSkin.and(material.greaterThanEqual(0)).and(
+      distance
+        .lessThan(0.032)
+        .and(normal.dot(surfaceNormal).greaterThan(0.1))
+        .or(distance.lessThan(0.12).and(normal.dot(surfaceNormal).greaterThan(0.45))),
+    );
+    If(distance.lessThan(1.5).and(selfHit.equal(false)), () => {
+      const point = origin.add(direction.mul(distance)).add(normal.mul(0.002)).toVar();
       const skin = skinColour(baseMelanin(material.max(0)), float(0.39), float(0));
       const body = material.equal(RAY_MATERIAL.clay).select(vec3(...CLAY), skin);
-      weight.mulAssign(
-        material
-          .equal(RAY_MATERIAL.floor)
-          .select(this.floor, material.equal(RAY_MATERIAL.kit).select(kitBase, body)),
-      );
+      const weight = material
+        .equal(RAY_MATERIAL.floor)
+        .select(this.floor, material.equal(RAY_MATERIAL.kit).select(kitBase, body))
+        .toVar();
+      const to = vec3(SUN);
       const cosine = normal.dot(to).toVar();
       If(cosine.greaterThan(0), () => {
         If(this.scene.occluded(point, to, 8).equal(false), () => {
@@ -156,10 +137,8 @@ export class Transport {
           );
         });
       });
-      // Low-frequency room fill at this bounce. Cosine sampling cancels Lambert's cosine / pi.
+      // Low-frequency multi-bounce room fill at this bounce. Cosine sampling cancels Lambert's cosine / pi.
       light.addAssign(weight.mul(normal.y.sub(1).mul(0.05).add(this.fill)));
-      xi.assign(fract(xi.mul(vec2(13.71, 19.37)).add(0.317)));
-      ray.assign(hemisphere(normal, xi));
     });
     return light;
   }
@@ -218,23 +197,22 @@ export class Transport {
         const key = vec3(SUN);
         const contact = float(0).toVar();
         If(n.dot(key).greaterThan(0), () => {
-          const hit = march(key, 6, 0.048);
+          const hit = march(key, 4, 0.048);
           contact.assign(
             hit.z
               .greaterThan(0)
               .select(smoothstep(0.048, 0.004, hit.z).mul(n.dot(key)).mul(0.24), 0),
           );
         });
-        // Two opposing pairs, one grazing and one nearer the normal.
-        // The flat floor needs just one direction.
-        const rays = kind.equal(MOTION.floor).select(int(1), int(4)).toVar();
+        // Antithetic pair on skin (9-tap spatial bilateral + 94-97% TAA); stationary room/floor use 1 ray/frame.
+        const rays = kind.equal(MOTION.floor).or(room).select(int(1), int(2)).toVar();
         const bounce = vec3(0).toVar();
         const blocked = float(0).toVar();
         Loop({ start: 0, end: rays, type: "int", name: "ray" }, ({ ray }: { ray: N }) => {
-          const pair = fract(xi.add(vec2(0.25, 0.61803399).mul(float(ray)))).toVar();
+          const pair = fract(xi.add(vec2(0.5, 0.61803399).mul(float(ray)))).toVar();
           const direction = hemisphere(n, pair);
           const reach = 0.24;
-          const hit = march(direction, 8, reach);
+          const hit = march(direction, 6, reach);
           const falloff = float(0).toVar();
           const incoming = vec3(0).toVar();
           If(hit.z.greaterThan(0), () => {
@@ -242,13 +220,7 @@ export class Transport {
             incoming.assign(at(film.colour, hit.xy).rgb.min(1.4).mul(falloff));
           });
           If(this.tracing.greaterThan(0).and(room.equal(false)), () => {
-            const traced = this.path(
-              origin,
-              direction,
-              n,
-              kind.equal(MOTION.skin),
-              fract(pair.mul(17.37)),
-            ).min(0.85);
+            const traced = this.path(origin, direction, n, kind.equal(MOTION.skin)).min(0.85);
             // Prefer the actual detailed visible surface over its volume approximation.
             incoming.assign(mix(traced, incoming, falloff.mul(0.8)));
           });
@@ -265,7 +237,7 @@ export class Transport {
     })();
   }
 
-  /** A depth-aware 13-tap diamond bilateral filter (radius 2 on the half-resolution lattice).
+  /** A depth-aware 9-tap (3x3) bilateral filter on the half-resolution lattice (6x6 full-res support).
    * Preserves sub-pixel lattice offsets across odd rows/columns, smooths Monte Carlo bounce across
    * grazing curved limbs, and returns zero when no depth-compatible tap exists across a silhouette. */
   denoise(light: N, depth: N): N {
@@ -285,10 +257,6 @@ export class Transport {
       [1, -1],
       [-1, 1],
       [1, 1],
-      [-2, 0],
-      [2, 0],
-      [0, -2],
-      [0, 2],
     ] as const;
     for (const [dx, dy] of taps) {
       const p = base.add(vec2(dx, dy)).clamp(vec2(0), last);

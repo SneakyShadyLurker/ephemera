@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import { attachMottled, type Mottle, unattachMottled, unmottled, unspecked } from "./mottle.ts";
 import { type N, projectNematicTensor, tangentBasis, tsl, type Uniform } from "./nodes.ts";
-import { type Surface, skinTraits, type Weave } from "./surface.ts";
+import { type MeshTier, type Surface, skinTraits, type Weave } from "./surface.ts";
 
 /*
  * Which triangle of a skin, or which piece of a strand, each pixel shows. Both
@@ -518,39 +518,55 @@ export function attachedMeshes(
   if (anat2Attr !== null) held.push(anat2Attr);
   if (tangentAttr !== null) held.push(tangentAttr);
 
+  let packedOnce = false;
   const pack = (): void => {
     const posSrc = geometry.getAttribute("position").array;
     const normSrc = geometry.getAttribute("normal").array;
-    const restSrc = geometry.getAttribute("rest").array;
     const anatSrc = geometry.getAttribute("anat").array;
     const uvAttr = kind === "pelvis" ? geometry.getAttribute("uv") : undefined;
     const uvSrc = uvAttr?.array;
-    for (let v = 0; v < vertCount; v++) {
-      const v3 = 3 * v;
-      const v4 = 4 * v;
-      posMottleArr[v4] = posSrc[v3]!;
-      posMottleArr[v4 + 1] = posSrc[v3 + 1]!;
-      posMottleArr[v4 + 2] = posSrc[v3 + 2]!;
-      posMottleArr[v4 + 3] = 0;
-      normUvXArr[v4] = normSrc[v3]!;
-      normUvXArr[v4 + 1] = normSrc[v3 + 1]!;
-      normUvXArr[v4 + 2] = normSrc[v3 + 2]!;
-      restUvYArr[v4] = restSrc[v4]!;
-      restUvYArr[v4 + 1] = restSrc[v4 + 1]!;
-      restUvYArr[v4 + 2] = restSrc[v4 + 2]!;
-      if (uvSrc !== undefined) {
-        const v2 = 2 * v;
-        normUvXArr[v4 + 3] = uvSrc[v2]!;
-        restUvYArr[v4 + 3] = uvSrc[v2 + 1]!;
-      } else {
-        normUvXArr[v4 + 3] = 0;
-        restUvYArr[v4 + 3] = 0;
+    if (!packedOnce) {
+      const restSrc = geometry.getAttribute("rest").array;
+      for (let v = 0; v < vertCount; v++) {
+        const v3 = 3 * v;
+        const v4 = 4 * v;
+        posMottleArr[v4] = posSrc[v3]!;
+        posMottleArr[v4 + 1] = posSrc[v3 + 1]!;
+        posMottleArr[v4 + 2] = posSrc[v3 + 2]!;
+        posMottleArr[v4 + 3] = 0;
+        normUvXArr[v4] = normSrc[v3]!;
+        normUvXArr[v4 + 1] = normSrc[v3 + 1]!;
+        normUvXArr[v4 + 2] = normSrc[v3 + 2]!;
+        restUvYArr[v4] = restSrc[v4]!;
+        restUvYArr[v4 + 1] = restSrc[v4 + 1]!;
+        restUvYArr[v4 + 2] = restSrc[v4 + 2]!;
+        if (uvSrc !== undefined) {
+          const v2 = 2 * v;
+          normUvXArr[v4 + 3] = uvSrc[v2]!;
+          restUvYArr[v4 + 3] = uvSrc[v2 + 1]!;
+        } else {
+          normUvXArr[v4 + 3] = 0;
+          restUvYArr[v4 + 3] = 0;
+        }
+      }
+      restUvYAttr.needsUpdate = true;
+      packedOnce = true;
+    } else {
+      // Static `rest` and `uv` never change across physiological state switches.
+      for (let v = 0; v < vertCount; v++) {
+        const v3 = 3 * v;
+        const v4 = 4 * v;
+        posMottleArr[v4] = posSrc[v3]!;
+        posMottleArr[v4 + 1] = posSrc[v3 + 1]!;
+        posMottleArr[v4 + 2] = posSrc[v3 + 2]!;
+        normUvXArr[v4] = normSrc[v3]!;
+        normUvXArr[v4 + 1] = normSrc[v3 + 1]!;
+        normUvXArr[v4 + 2] = normSrc[v3 + 2]!;
       }
     }
     anatArr.set(anatSrc);
     posMottleAttr.needsUpdate = true;
     normUvXAttr.needsUpdate = true;
-    restUvYAttr.needsUpdate = true;
     anatAttr.needsUpdate = true;
     if (anat2Arr !== null && anat2Attr !== null) {
       anat2Arr.set(geometry.getAttribute("anat2").array);
@@ -600,20 +616,34 @@ export function attachedMeshes(
   const u = b.sub(a).toVar();
   const v = c.sub(a).toVar();
   const from = a.negate();
-  const swept = from.cross(u).toVar();
-  const shares = (offset: N) => {
-    const way = sightline(offset).toVar();
-    const p = way.cross(v).toVar();
-    const det = u.dot(p).toVar();
+  // Scalar triple-product identities: u·(w×v) = w·(v×u), from·(w×v) = w·(v×from).
+  const nTri = v.cross(u).toVar();
+  const e1 = v.cross(from).toVar();
+  const e2 = from.cross(u).toVar();
+  const way0 = sightline(vec2(0, 0)).toVar();
+  const dWayX = float(2).div(screenSize.x.mul(cameraProjectionMatrix.element(0).x));
+  const dWayY = float(-2).div(screenSize.y.mul(cameraProjectionMatrix.element(1).y));
+  const det0 = way0.dot(nTri).toVar();
+  const sNum0 = way0.dot(e1).toVar();
+  const tNum0 = way0.dot(e2).toVar();
+  const sharesOf = (det: N, sNum: N, tNum: N) => {
     const safeDet = det.greaterThanEqual(0).select(det.max(1e-13), det.min(-1e-13));
     const scale = float(1).div(safeDet);
-    const s = from.dot(p).mul(scale).toVar();
-    const t = way.dot(swept).mul(scale).toVar();
+    const s = sNum.mul(scale).toVar();
+    const t = tNum.mul(scale).toVar();
     return vec3(s.add(t).oneMinus(), s, t).toVar();
   };
-  const here = shares(vec2(0, 0));
-  const right = shares(vec2(1, 0));
-  const below = shares(vec2(0, 1));
+  const here = sharesOf(det0, sNum0, tNum0);
+  const right = sharesOf(
+    det0.add(dWayX.mul(nTri.x)),
+    sNum0.add(dWayX.mul(e1.x)),
+    tNum0.add(dWayX.mul(e2.x)),
+  );
+  const below = sharesOf(
+    det0.add(dWayY.mul(nTri.y)),
+    sNum0.add(dWayY.mul(e1.y)),
+    tNum0.add(dWayY.mul(e2.y)),
+  );
   const blend = ([p, q, r]: [N, N, N], by: N = here) =>
     p.mul(by.x).add(q.mul(by.y)).add(r.mul(by.z));
 
@@ -639,6 +669,8 @@ export function attachedMeshes(
     tanCorners !== null
       ? blend([xfCorners[0].tan!, xfCorners[1].tan!, xfCorners[2].tan!]).toVar()
       : null;
+  const across = blend(restVs, right).xyz.sub(restV.xyz).toVar();
+  const down = blend(restVs, below).xyz.sub(restV.xyz).toVar();
   const site: AttachedSite = {
     motion: motion.counted(
       blend([xfCorners[0].before, xfCorners[1].before, xfCorners[2].before]),
@@ -662,9 +694,10 @@ export function attachedMeshes(
       xfCorners[1].pos.sub(xfCorners[0].pos),
       xfCorners[2].pos.sub(xfCorners[0].pos),
     ),
+    derivatives: needsExtra ? [across, down, uvAcross, uvDown] : [across, down],
     mottle: blend(each(places, (p) => unattachMottled(p.w))).toVar(),
-    across: blend(restVs, right).xyz.sub(restV.xyz).toVar(),
-    down: blend(restVs, below).xyz.sub(restV.xyz).toVar(),
+    across,
+    down,
     uvAcross,
     uvDown,
   };
@@ -695,8 +728,8 @@ export function attachedMeshes(
 }
 
 export interface SkinSeen extends Seen {
-  /** Switches between full L6 (with optional per-band indirect offsets) and L2 medium mesh. */
-  setMesh(useMedium: boolean, bandOffsets: number[] | null): void;
+  /** Switches between full L6 (tier 0, with optional per-band indirect offsets), L3 mid (tier 1), and L2 medium (tier 2). */
+  setMesh(tier: MeshTier, bandOffsets: number[] | null): void;
   /** Releases per-figure shallow geometry wrapper without touching shared `Weave` buffers. */
   disposeWrapper(): void;
 }
@@ -751,27 +784,43 @@ export function skinMeshes(
     fineWrapper.setIndirect(weave.bandDraws, allOffsets);
     fineGeom = fineWrapper;
   }
-  // Share one counted pipeline across fine (indirect firstInstance) and medium (non-instanced, instance_index == 0).
-  // Keep mediumMesh visible during initial Darkroom.prepare rehearsal; embody/publishDisplay selects one tier before drawing.
+  // Share one counted pipeline across fine (indirect firstInstance), mid L3, and medium L2 (non-instanced, instance_index == 0).
+  // Keep tier meshes visible during initial Darkroom.prepare rehearsal; embody/publishDisplay selects one tier before drawing.
   const countedMat = makeCountedMat(useBandDraws);
   const fineMesh = new Counted(fineGeom, countedMat);
+  const midMesh = weave.mid ? new Counted(weave.mid, countedMat) : null;
   const mediumMesh = weave.medium ? new Counted(weave.medium, countedMat) : null;
-  const counted = mediumMesh ? [fineMesh, mediumMesh] : [fineMesh];
+  const counted = [fineMesh, ...(midMesh ? [midMesh] : []), ...(mediumMesh ? [mediumMesh] : [])];
+  let lastOffsets: number[] | null = null;
   return {
     shown: shadingMesh(dress(site), context),
     counted,
-    setMesh(useMedium: boolean, bandOffsets: number[] | null) {
-      if (useMedium && mediumMesh) {
+    setMesh(tier: MeshTier, bandOffsets: number[] | null) {
+      if (tier === 2 && mediumMesh) {
         fineMesh.visible = false;
+        if (midMesh) midMesh.visible = false;
         mediumMesh.visible = true;
         triIndexOffset.value = weave.mediumTrisOffset;
+      } else if (tier === 1 && midMesh) {
+        fineMesh.visible = false;
+        midMesh.visible = true;
+        if (mediumMesh) mediumMesh.visible = false;
+        triIndexOffset.value = weave.midTrisOffset;
       } else {
         fineMesh.visible = true;
+        if (midMesh) midMesh.visible = false;
         if (mediumMesh) mediumMesh.visible = false;
         triIndexOffset.value = 0;
         if (useBandDraws && fineWrapper && weave.bandDraws) {
           if (bandOffsets && bandOffsets.length > 0) {
-            fineWrapper.setIndirect(weave.bandDraws, bandOffsets);
+            const same =
+              lastOffsets !== null &&
+              lastOffsets.length === bandOffsets.length &&
+              bandOffsets.every((v, i) => lastOffsets![i] === v);
+            if (!same) {
+              fineWrapper.setIndirect(weave.bandDraws, bandOffsets);
+              lastOffsets = bandOffsets.slice();
+            }
           } else {
             fineMesh.visible = false;
           }
@@ -931,21 +980,35 @@ function countedSite(
   const u = b.sub(a).toVar();
   const v = c.sub(a).toVar();
   const from = a.negate();
-  const swept = from.cross(u).toVar();
+  // Scalar triple-product identities: u·(w×v) = w·(v×u), from·(w×v) = w·(v×from).
+  const nTri = v.cross(u).toVar();
+  const e1 = v.cross(from).toVar();
+  const e2 = from.cross(u).toVar();
+  const way0 = sightline(vec2(0, 0)).toVar();
+  const dWayX = float(2).div(screenSize.x.mul(cameraProjectionMatrix.element(0).x));
+  const dWayY = float(-2).div(screenSize.y.mul(cameraProjectionMatrix.element(1).y));
+  const det0 = way0.dot(nTri).toVar();
+  const sNum0 = way0.dot(e1).toVar();
+  const tNum0 = way0.dot(e2).toVar();
   /** The shares of the corners where the line of sight of a pixel beside this one meets the triangle's plane. */
-  const shares = (offset: N) => {
-    const way = sightline(offset).toVar();
-    const p = way.cross(v).toVar();
-    const det = u.dot(p).toVar();
+  const sharesOf = (det: N, sNum: N, tNum: N) => {
     const safeDet = det.greaterThanEqual(0).select(det.max(1e-13), det.min(-1e-13));
     const scale = float(1).div(safeDet);
-    const s = from.dot(p).mul(scale).toVar();
-    const t = way.dot(swept).mul(scale).toVar();
+    const s = sNum.mul(scale).toVar();
+    const t = tNum.mul(scale).toVar();
     return vec3(s.add(t).oneMinus(), s, t).toVar();
   };
-  const here = shares(vec2(0, 0));
-  const shareRight = shares(vec2(1, 0));
-  const shareDown = shares(vec2(0, 1));
+  const here = sharesOf(det0, sNum0, tNum0);
+  const shareRight = sharesOf(
+    det0.add(dWayX.mul(nTri.x)),
+    sNum0.add(dWayX.mul(e1.x)),
+    tNum0.add(dWayX.mul(e2.x)),
+  );
+  const shareDown = sharesOf(
+    det0.add(dWayY.mul(nTri.y)),
+    sNum0.add(dWayY.mul(e1.y)),
+    tNum0.add(dWayY.mul(e2.y)),
+  );
   const blend = ([p, q, r]: [N, N, N], by: N = here) =>
     p.mul(by.x).add(q.mul(by.y)).add(r.mul(by.z));
 
@@ -981,11 +1044,16 @@ function countedSite(
     });
     return out;
   })().toVar();
+  const paint = blend(cornered(weave.paint)).toVar();
+  const coarseMottle = blend(each(places, (p) => unmottled(p.w))).toVar();
+  const speckMottle = blend(each(facing, (n) => unspecked(n.w))).toVar();
+  const across = blend(template, shareRight).xyz.sub(rest.xyz).toVar();
+  const down = blend(template, shareDown).xyz.sub(rest.xyz).toVar();
   return {
     site: {
       rest,
       motion: blend(each(corners, previous)).sub(blend(places).xyz),
-      paint: blend(cornered(weave.paint)).toVar(),
+      paint,
       finger: () =>
         blend([
           fingers.element(corners[0]),
@@ -1013,12 +1081,10 @@ function countedSite(
         places[1].xyz.sub(places[0].xyz),
         places[2].xyz.sub(places[0].xyz),
       ),
-      mottle: mottle(
-        blend(each(places, (p) => unmottled(p.w))).toVar(),
-        blend(each(facing, (n) => unspecked(n.w))).toVar(),
-      ),
-      across: blend(template, shareRight).xyz.sub(rest.xyz).toVar(),
-      down: blend(template, shareDown).xyz.sub(rest.xyz).toVar(),
+      derivatives: [across, down, paint, coarseMottle, speckMottle],
+      mottle: mottle(coarseMottle, speckMottle),
+      across,
+      down,
     },
     context: litAt(seen),
   };

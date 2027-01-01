@@ -135,6 +135,10 @@ export interface ColoredCage {
   /** Mapping from reordered tet index -> original tet index in `Tissue` order. */
   readonly tetOrder: Uint32Array<ArrayBuffer>;
   readonly tetBatches: readonly ColorBatch[];
+  /** Conflict-free base-triangle column coloring (each column fuses all 6 tets across LAYERS in registers). */
+  readonly colBatches: readonly ColorBatch[];
+  /** Per-column packed `(least, middle, most, even)` base vertex indices in `colBatches` order. */
+  readonly colTris: Uint32Array<ArrayBuffer>;
   /** Vertex-colored permutation over all `nodeCount` cage nodes (no shared tet AND no shared cage column per color). */
   readonly nodeColorOrder: Uint32Array<ArrayBuffer>;
   readonly nodeColorBatches: readonly ColorBatch[];
@@ -345,9 +349,93 @@ export function coloredCageOf(model: BodyModel): ColoredCage {
   const baseNodes = cage.nodes.length;
   const nodeCount = baseNodes * (LAYERS + 1);
   const tris = cage.tris;
+  const triCount = tris.length / 3;
+  const tetsPerCol = 3 * LAYERS;
   const tetCount = tris.length * LAYERS;
   const rawTets = cageCells(tris, baseNodes);
-  const { order: tetOrder, batches: tetBatches } = colorElements(rawTets, 4, nodeCount);
+
+  // Color base cage triangles by max vertex degree descending so no two columns of the same color
+  // share any node across all layers. Within each column batch of size N, lay out the 6 tets as
+  // 6 coalesced sub-batches `(6 * colOff + slot * N + k)` so GPU column kernels solve all 6 tets
+  // in registers while every individual `tetBatch` remains 100% conflict-free and bit-exact with CPU.
+  const triDeg = new Uint32Array(baseNodes);
+  for (let i = 0; i < tris.length; i++) triDeg[tris[i]!]!++;
+  const triSort = Array.from({ length: triCount }, (_, i) => i);
+  triSort.sort((a, b) => {
+    const ma = Math.max(
+      triDeg[tris[3 * a]!]!,
+      triDeg[tris[3 * a + 1]!]!,
+      triDeg[tris[3 * a + 2]!]!,
+    );
+    const mb = Math.max(
+      triDeg[tris[3 * b]!]!,
+      triDeg[tris[3 * b + 1]!]!,
+      triDeg[tris[3 * b + 2]!]!,
+    );
+    return mb - ma;
+  });
+  const colUsed = new Uint32Array(baseNodes);
+  const triColor = new Uint8Array(triCount);
+  let numColColors = 0;
+  for (let idx = 0; idx < triCount; idx++) {
+    const t = triSort[idx]!;
+    const v0 = tris[3 * t]!;
+    const v1 = tris[3 * t + 1]!;
+    const v2 = tris[3 * t + 2]!;
+    const used = colUsed[v0]! | colUsed[v1]! | colUsed[v2]!;
+    const inv = ~used;
+    const c = 31 - Math.clz32(inv & -inv);
+    triColor[t] = c;
+    if (c + 1 > numColColors) numColColors = c + 1;
+    const bit = 1 << c;
+    colUsed[v0]! |= bit;
+    colUsed[v1]! |= bit;
+    colUsed[v2]! |= bit;
+  }
+  const colCounts = new Uint32Array(numColColors);
+  for (let t = 0; t < triCount; t++) colCounts[triColor[t]!]!++;
+  const colOffsets = new Uint32Array(numColColors);
+  let colCur = 0;
+  const colBatches: ColorBatch[] = [];
+  for (let c = 0; c < numColColors; c++) {
+    colOffsets[c] = colCur;
+    if (colCounts[c]! > 0) colBatches.push({ offset: colCur, count: colCounts[c]! });
+    colCur += colCounts[c]!;
+  }
+  const colOrder = new Uint32Array(triCount);
+  const colWrite = colOffsets.slice();
+  for (let t = 0; t < triCount; t++) colOrder[colWrite[triColor[t]!]!++] = t;
+
+  const colTris = new Uint32Array(4 * triCount);
+  for (let col = 0; col < triCount; col++) {
+    const orig = colOrder[col]!;
+    const i = tris[3 * orig]!;
+    const j = tris[3 * orig + 1]!;
+    const k = tris[3 * orig + 2]!;
+    const least = Math.min(i, j, k);
+    const most = Math.max(i, j, k);
+    const middle = i + j + k - least - most;
+    const even = (i === least ? j : j === least ? k : i) === middle ? 1 : 0;
+    const o4 = 4 * col;
+    colTris[o4] = least;
+    colTris[o4 + 1] = middle;
+    colTris[o4 + 2] = most;
+    colTris[o4 + 3] = even;
+  }
+
+  const tetOrder = new Uint32Array(tetCount);
+  const tetBatches: ColorBatch[] = [];
+  for (const batch of colBatches) {
+    const { offset: colOff, count: n } = batch;
+    const tetBase = tetsPerCol * colOff;
+    for (let slot = 0; slot < tetsPerCol; slot++) {
+      const sliceOff = tetBase + slot * n;
+      tetBatches.push({ offset: sliceOff, count: n });
+      for (let m = 0; m < n; m++) {
+        tetOrder[sliceOff + m] = tetsPerCol * colOrder[colOff + m]! + slot;
+      }
+    }
+  }
   const tetNodes = new Uint32Array(4 * tetCount);
   for (let i = 0; i < tetCount; i++) {
     const src = 4 * tetOrder[i]!;
@@ -522,6 +610,8 @@ export function coloredCageOf(model: BodyModel): ColoredCage {
     tetNodes,
     tetOrder,
     tetBatches,
+    colBatches,
+    colTris,
     nodeColorOrder,
     nodeColorBatches,
     vTetOffset,
@@ -3239,7 +3329,11 @@ export class DynamicTissueCpu {
 }
 
 /** Exact inverse of a rigid column-major 4×4 transform `M[16*idx..]` (`R^T`, `-R^T t`). */
-export function invertRigidMat4(M: Float32Array, idx: number): Float32Array<ArrayBuffer> {
+export function invertRigidMat4(
+  M: Float32Array,
+  idx: number,
+  out: Float32Array<ArrayBuffer> = new Float32Array(16),
+): Float32Array<ArrayBuffer> {
   const o = 16 * idx;
   const r00 = M[o]!;
   const r10 = M[o + 1]!;
@@ -3253,16 +3347,18 @@ export function invertRigidMat4(M: Float32Array, idx: number): Float32Array<Arra
   const tx = M[o + 12]!;
   const ty = M[o + 13]!;
   const tz = M[o + 14]!;
-  const out = new Float32Array(16);
   out[0] = r00;
   out[1] = r01;
   out[2] = r02;
+  out[3] = 0;
   out[4] = r10;
   out[5] = r11;
   out[6] = r12;
+  out[7] = 0;
   out[8] = r20;
   out[9] = r21;
   out[10] = r22;
+  out[11] = 0;
   out[12] = -(r00 * tx + r10 * ty + r20 * tz);
   out[13] = -(r01 * tx + r11 * ty + r21 * tz);
   out[14] = -(r02 * tx + r12 * ty + r22 * tz);

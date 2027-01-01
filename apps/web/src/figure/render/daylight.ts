@@ -1,5 +1,6 @@
 import * as THREE from "three/webgpu";
 import { type N, tsl } from "./nodes.ts";
+import { fastAsin } from "./rays.ts";
 
 /*
  * The light of the room itself: what comes in by the window beside the sun,
@@ -8,7 +9,7 @@ import { type N, tsl } from "./nodes.ts";
  * everywhere, so what a person's own body hides of it is taken away again.
  */
 
-const { float, If, smoothstep, vec3 } = tsl;
+const { float, Fn, If, smoothstep, vec3 } = tsl;
 
 /** Room coordinates turn with the architecture. Light stays fixed as the camera moves. */
 export const ROOM_YAW = 0.21;
@@ -113,6 +114,8 @@ const studio = (x: number, y: number, z: number) =>
 const TOWARDS = studio(-0.94, 0.337, 0.047);
 const TINT = [0.95, 1, 1.09] as const;
 const WIDE = 0.58;
+const COS_WIDE = Math.cos(WIDE);
+const SIN_WIDE = Math.sin(WIDE);
 
 /** The irradiance of the open window on a surface facing `n`: a fit to `sky`, within 2% of the most. */
 const irradiance = (n: N) =>
@@ -125,30 +128,45 @@ export function roomFill(y: N): N {
 
 /** The window's share of what a surface of some roughness mirrors along `r`. */
 export function windowRadiance(r: N, roughness: N): N {
-  const blur = roughness.mul(roughness).mul(0.9).add(0.05).toVar();
-  const x = r.x.mul(cos).sub(r.z.mul(sin));
-  const z = r.x.mul(sin).add(r.z.mul(cos));
-  const across = tsl.atan(z, x.negate()).abs();
-  const up = tsl.asin(r.y.clamp(-1, 1)).sub(0.38).abs();
-  const within = (off: N, half: number) =>
-    smoothstep(float(half).add(blur), float(half).sub(blur), off);
-  return vec3(...TINT).mul(within(across, 0.656).mul(within(up, 0.37)).mul(1.2));
+  return Fn(() => {
+    const x = r.x.mul(cos).sub(r.z.mul(sin)).toVar();
+    const out = vec3(0).toVar();
+    // Window sits along -x with half-width 0.656 rad; for roughness <= 0.98, 0.656 + blur <= pi/2,
+    // so reflections with x >= 0 lie strictly outside the window cone (skipping atan + asin on ~50% of pixels).
+    If(x.lessThan(0), () => {
+      const blur = roughness.mul(roughness).mul(0.9).add(0.05).toVar();
+      const z = r.x.mul(sin).add(r.z.mul(cos));
+      const across = tsl.atan(z, x.negate()).abs();
+      const up = fastAsin(r.y.clamp(-1, 1)).sub(0.38).abs();
+      const within = (off: N, half: number) =>
+        smoothstep(float(half).add(blur), float(half).sub(blur), off);
+      out.assign(vec3(...TINT).mul(within(across, 0.656).mul(within(up, 0.37)).mul(1.2)));
+    });
+    return out;
+  })();
 }
 
 /** How much of a cone around a direction, `half` radians wide each way, the people leave open. */
-export type Opening = (towards: N, half: N) => N;
+export type Opening = (towards: N, half: N, cosHalf?: N, sinHalf?: N) => N;
 
 /** Takes from light what the people hide of the window. Most surfaces see none of it and do not ask. */
 export function shade(open: Opening) {
-  const without = (light: N, share: N, towards: N, half: N) => {
+  const without = (light: N, share: N, towards: N, half: N, cosHalf?: N, sinHalf?: N) => {
     If(share.y.greaterThan(0.015), () => {
-      light.assign(light.sub(share.mul(open(towards, half).oneMinus())).max(0));
+      light.assign(light.sub(share.mul(open(towards, half, cosHalf, sinHalf).oneMinus())).max(0));
     });
   };
   return {
     /** Falling on a surface that faces `n`. */
     irradiance: (light: N, n: N) =>
-      without(light, irradiance(n).toVar(), vec3(TOWARDS), float(WIDE)),
+      without(
+        light,
+        irradiance(n).toVar(),
+        vec3(TOWARDS),
+        float(WIDE),
+        float(COS_WIDE),
+        float(SIN_WIDE),
+      ),
     /** Mirrored along `r` by a surface of some roughness. */
     radiance: (light: N, r: N, roughness: N) =>
       without(

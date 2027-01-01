@@ -113,6 +113,7 @@ export function medialPlanes(
   leftKnee: number,
   right: number,
   rightKnee: number,
+  out: Float32Array<ArrayBuffer> = new Float32Array(8),
 ): Float32Array<ArrayBuffer> {
   const m = pose.boneMatrices;
   const h = 16 * hips;
@@ -134,7 +135,15 @@ export function medialPlanes(
     b = ny - dy * k,
     c = nz - dz * k;
   const r = 1 / Math.max(1e-8, long(a, b, c));
-  return new Float32Array([nx, ny, nz, d, r * a, r * b, r * c, -r * (a * x + b * y + c * z)]);
+  out[0] = nx;
+  out[1] = ny;
+  out[2] = nz;
+  out[3] = d;
+  out[4] = r * a;
+  out[5] = r * b;
+  out[6] = r * c;
+  out[7] = -r * (a * x + b * y + c * z);
+  return out;
 }
 
 /**
@@ -281,6 +290,21 @@ export function armSites({ skinCount, template: T }: SkinTemplate): Float32Array
     if (!weight) continue;
     const group = (T[k]! > 0 ? 0 : 2) + (arm ? 1 : 0);
     groups[group]!.push(v, weight, x, group);
+  }
+  // Spatially order each group by vertical template height so 128-site tiles span compact axial intervals.
+  for (const g of groups) {
+    const n = g.length / 4;
+    const order = Array.from({ length: n }, (_, i) => i);
+    order.sort((a, b) => T[3 * g[4 * a]! + 1]! - T[3 * g[4 * b]! + 1]!);
+    const sorted = new Array<number>(g.length);
+    for (let i = 0; i < n; i++) {
+      const s = 4 * order[i]!;
+      sorted[4 * i] = g[s]!;
+      sorted[4 * i + 1] = g[s + 1]!;
+      sorted[4 * i + 2] = g[s + 2]!;
+      sorted[4 * i + 3] = g[s + 3]!;
+    }
+    g.splice(0, g.length, ...sorted);
   }
   const table = new Float32Array(16 + groups.reduce((sum, g) => sum + g.length, 0));
   let index = 0;

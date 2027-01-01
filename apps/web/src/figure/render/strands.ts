@@ -12,7 +12,6 @@ import { HairLighting, StudioLighting } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { openness, type Shelter, shelter, sheltered } from "./shelter.ts";
 import { type Depths, LATE, Sieve } from "./sieve.ts";
-import { hairVeilShadow } from "./sunlight.ts";
 import type { Surface } from "./surface.ts";
 import {
   Counted,
@@ -37,6 +36,7 @@ const {
   If,
   instanceIndex,
   int,
+  log2,
   max,
   min,
   mix,
@@ -204,7 +204,7 @@ function hairMaterial(
   { tangent, own, along, open }: HairSite,
   dye: Dye,
   scalp?: HairDynamics,
-  veilFast?: { colour: N },
+  veilFast?: { colour: N; logColour: N },
 ): THREE.NodeMaterial {
   const lit = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide });
   const colour =
@@ -223,12 +223,8 @@ function hairMaterial(
       );
     })();
   const set = lit as unknown as Record<string, N>;
-  set.colorNode = veilFast
-    ? Fn(() => {
-        hairVeilShadow.assign(true);
-        return vec4(colour, 1);
-      })()
-    : vec4(colour, 1);
+  set.colorNode = vec4(colour, 1);
+  lit.userData.shadowMode = veilFast ? "hairVeil" : "hair";
   set.roughnessNode = float(0.5);
   set.specularIntensityNode = float(0);
   const view = transformNormalToView(tangent).normalize().toVar();
@@ -242,10 +238,12 @@ function hairMaterial(
     .mul(cameraWorldMatrix.mul(vec4(normal, 0)))
     .xyz.normalize();
   const share = sheltered(open, towards).toVar();
+  const logColour = veilFast?.logColour ?? log2(colour).toVar();
   lit.setupLightingModel = () =>
     new HairLighting({
       tangent: view,
       colour,
+      logColour,
       seed: own.x,
       // A beard's hair is coarse and flat, and catches the light less evenly.
       roughness: scalp?.roughness ?? float(2.1),
@@ -373,8 +371,19 @@ function buildHairMeshes(
         .toVar();
       const threshAt = (along: N) =>
         baseThresh.add(max(smoothstep(scalpStyle.rootFade, 0, along).mul(0.26), clipped));
-      const sampleEnd = (idx: N) => {
-        const { here, tangent } = line(s, idx);
+      // Read the 4 consecutive strand points [i0-1, i0, i0+1, i0+2] once (4 reads instead of 6).
+      const i1 = i0.add(1).toVar();
+      const lastPt = int(each).sub(1);
+      const raw0 = read(s, i0).toVar();
+      const raw1 = read(s, i1).toVar();
+      const prev0 = read(s, max(i0.sub(1), 0)).xyz;
+      const next1 = read(s, min(i0.add(2), lastPt)).xyz;
+      const shift = displace ? displace(s).toVar() : null;
+      const here0 = shift ? vec4(raw0.xyz.add(shift), raw0.w).toVar() : raw0;
+      const here1 = shift ? vec4(raw1.xyz.add(shift), raw1.w).toVar() : raw1;
+      const tan0 = normalize(raw1.xyz.sub(prev0).add(vec3(0, -1e-9, 0))).toVar();
+      const tan1 = normalize(next1.sub(raw0.xyz).add(vec3(0, -1e-9, 0))).toVar();
+      const evalEnd = (idx: N, here: N, tangent: N) => {
         const toEye = eye.sub(here.xyz).toVar();
         const pixelWidth = toEye.length().mul(pixel).toVar();
         const u = float(idx).mul(invSegs);
@@ -389,8 +398,8 @@ function buildHairMeshes(
         const pass = ratio.greaterThan(thresh).toVar();
         return { here: here.xyz, along: here.w, tangent, pixelWidth, ratio, thresh, pass };
       };
-      const e0 = sampleEnd(i0);
-      const e1 = sampleEnd(i0.add(1));
+      const e0 = evalEnd(i0, here0, tan0);
+      const e1 = evalEnd(i1, here1, tan1);
       const isEnd1 = end.equal(uint(1)).toVar();
       const isEnd0 = end.equal(uint(0)).toVar();
       const mPos = isEnd1.select(e1.here, e0.here);
@@ -693,8 +702,10 @@ function buildHairMeshes(
     };
     const veilMat = hairMaterial(interpolated, dye, scalp, {
       colour: varying(vColour, "vVeilCol").toVar(),
+      logColour: varying(log2(vColour), "vVeilLogCol").toVar(),
     });
     veilMat.transparent = true;
+    veilMat.alphaTest = 0.015;
     veilMat.forceSinglePass = true;
     veilMat.depthWrite = false;
     veilMat.depthFunc = THREE.LessDepth;
