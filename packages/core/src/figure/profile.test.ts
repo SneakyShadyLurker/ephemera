@@ -126,6 +126,115 @@ describe("one person's figure", () => {
     hair: "long curly blonde hair",
   });
 
+  it("only keeps cropped sides on long hair when the card specifies a trim", () => {
+    for (const [hair, sides] of [
+      ["dark brown hair", 0.45],
+      ["shaved sides", 0.012],
+    ] as const) {
+      const subject = entryOf(2, "Rowan", { hair }, "male");
+      const reading = resolveFigureSubject({
+        entry: subject,
+        extracted: { name: subject.anchor.name, hair: { lengthM: 0.45 } },
+      });
+      expect(reading.spec.hair).toMatchObject({ length: 0.45, sides });
+    }
+  });
+
+  it("keeps palette locks through cuts and rereads and releases them independently", () => {
+    const [extracted] = figureExtractAnswerSchema.parse(
+      clampFigureExtractAnswer({
+        subjects: [
+          {
+            name: entry.anchor.name,
+            eyes: {
+              innerHex: "00ff00",
+              outerHex: "008800",
+              rightInnerHex: "0000ff",
+              rightOuterHex: "000044",
+            },
+            hair: {
+              style: "French twist",
+              tie: "loose",
+              condition: "Breezy",
+              lengthM: 0.72,
+              diameter: 120,
+              oil: 0.35,
+              charge: 0.4,
+              rootHex: "ff0000",
+              tipHex: "00ff00",
+            },
+          },
+        ],
+      }),
+    ).subjects;
+    const original = resolveFigureSubject({ entry, extracted });
+    const measured = {
+      ...entry,
+      anchor: { ...entry.anchor, hair: "48 cm black hair, 3 mm sides" },
+    };
+    for (const style of ["Side part", "French braid"] as const) {
+      const reading = resolveFigureSubject({
+        entry: measured,
+        extracted: { name: entry.anchor.name, hair: { style } },
+      });
+      expect(reading.spec.hair).toMatchObject({ style, length: 0.48, sides: 0.003 });
+    }
+    expect(original.spec.eyes).toMatchObject({ inner: [0, 1, 0], right: { inner: [0, 0, 1] } });
+    const uniform = resolveFigureSubject({
+      entry: { ...entry, anchor: { ...entry.anchor, hair: "70 cm black hair" } },
+      extracted: {
+        name: entry.anchor.name,
+        hair: { style: "French braid" },
+        eyes: { innerHex: "0000ff", rightInnerHex: "0000ff" },
+      },
+    });
+    expect(uniform.spec.eyes).toEqual({ inner: [0, 0, 1], outer: [0, 0, 1] });
+    expect(uniform.spec.hair.sides).toBe(uniform.spec.hair.length);
+    expect(original.spec.hair).toMatchObject({
+      style: "French twist",
+      tie: "bun",
+      length: 0.72,
+      sides: 0.72,
+      condition: "Breezy",
+      dressing: { diameter: 115, oil: 0.35, charge: 0.4 },
+    });
+    const overrides: FigureUserOverrides = {
+      hairColour: { root: [0, 0, 0], tip: [1, 1, 1] },
+      eyeColour: { inner: [1, 0, 0], outer: [0, 0, 0] },
+    };
+    const prior = resolveFigureSubject({ entry, extracted, prior: original, overrides });
+    const edited = resolveFigureSubject({
+      entry,
+      extracted,
+      prior,
+      overrides: mergeUserOverrides(prior.overrides, {
+        hairstyle: "Bob",
+        hair: { dressing: { charge: 0 } },
+      }),
+    });
+    const fitted = profileToFigureSpec(figureSubjectProfileSchema.parse(edited));
+    expect(fitted.hair).toMatchObject({
+      ...overrides.hairColour,
+      style: "Bob",
+      dressing: { diameter: 115, oil: 0.35, charge: 0 },
+    });
+    expect(fitted.eyes).toEqual(overrides.eyeColour);
+    const reset = resolveFigureSubject({
+      entry,
+      extracted,
+      prior: edited,
+      overrides: mergeUserOverrides(edited.overrides, { eyeColour: null, hairColour: null }),
+    });
+    expect(reset.spec.eyes).toEqual(original.spec.eyes);
+    expect(reset.spec.hair).toMatchObject({
+      root: [1, 0, 0],
+      tip: [0, 1, 0],
+      style: "Bob",
+      dressing: { charge: 0 },
+    });
+    expect(reset.seed).toBe(original.seed);
+  });
+
   it("takes a model's reading over the cast's, and the user's edits over both", () => {
     const extracted = {
       name: "Elin Varga",
@@ -492,6 +601,13 @@ describe("a saved figure", () => {
       const other = { ...entry, anchor: { ...entry.anchor, weight: "70kg" } };
       expect(figureSource([other], tags, "", stored).matches).toBe(false);
     }
+    const v8 = "00d72dfa0666060f657780216fa0fa56103ba544e4f6c80efa019baacfb26720";
+    expect(figureSource([entry], tags, "", v8)).toMatchObject({
+      matches: true,
+      legacyExtraction: false,
+      legacyPubicExtraction: false,
+    });
+    expect(figureSource([entry], tags, "A new cut.", v8).matches).toBe(false);
     // Pinned v6 pre-body-skin prompt digest stays current without triggering legacyExtraction.
     const v6Digest = "84b4d79ba0b839aa85909d1ccbaf0aa1ee88d1034497cfcff1868aed3b163da2";
     expect(figureSource([entry], tags, "", v6Digest)).toMatchObject({

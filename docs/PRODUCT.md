@@ -320,9 +320,10 @@ controls approach their extremes together, the viewer reduces their
 combined effect while keeping your saved settings.
 
 The **Now** row shows [current physical changes](FIGURE.md#changes-during-a-story),
-such as pregnancy or a change in measurements. The viewer uses the enabled
-memory notebook and what the player has learned or corrected in the open
-chat. The editor keeps the saved measurements. Manual edits take priority.
+such as a haircut, a new eye colour, pregnancy or a change in measurements.
+The viewer uses the enabled memory notebook and what the player has learned
+or corrected in the open chat. The editor keeps the saved measurements.
+Manual edits take priority.
 Ending a condition removes its effect without a new model call.
 
 The [face data upgrade](STORAGE.md#startup-verification-and-upgrades) clears
@@ -427,14 +428,31 @@ person and keeps a matched portrait. Choose **From card** to restore
 the hairstyle or hair condition separately. Changing the cut replaces
 earlier styling adjustments, so choose the cut before fine-tuning it.
 
+Select **Hair** or **Eyes** in the measurements to frame the face and open
+that person's controls. On a wide screen, colours, cuts and hair conditions
+preview as you choose them. On a smaller screen, choose **Preview** and
+**Back to edits** to compare without losing your place.
+
+- In **Hair**, search by style, length or tie. Choose a colour for the
+  whole head or set **Roots** and **Tips** separately. Dye leaves facial
+  hair alone. **Strand properties** adjusts diameter, oil and static.
+- In **Eyes**, edit both irises together or choose the person's own left
+  or right. Set the centre and outer rim separately. Selecting **Both**
+  copies the selected eye's colour to the other eye. Adjust lashes, iris
+  and pupil size here, with eye shape and folds under **Shape & lids**.
+- Each palette accepts a colour picker or a six-digit hex value.
+  **Reset** on a palette restores its original colour, including a matched
+  portrait, and keeps other edits.
+
 Choose **Hair > Style hair on figure** for a close-up. Tap or drag a lock
 or choose a section by name from the tool menu. Use **Hair settings** to
 adjust the part, tie and fibre properties. **Done** adds your
 [styling](FIGURE.md#styling-a-lock) to the draft. **Apply** saves it.
 **Cancel** leaves the draft as it was when you opened the close-up.
 
-Open **Eyes** on the figure to squint, widen the eyes, wink on either
-side or try watery eyes and crying. Choose the person first in a group.
+Open the eye control on the figure or in the chat view to squint, widen
+the eyes, wink on either side or try watery eyes and crying.
+Choose the person first in a group.
 Expressions last for this visit. **Natural** returns to the usual gaze
 and blinking as any remaining tears dry.
 

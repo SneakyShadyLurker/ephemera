@@ -149,6 +149,19 @@ function close(renderer: THREE.WebGPURenderer, device: GPUDevice): void {
 const wordsOf = (spec: FigureSpec, portrait?: PortraitCoefficients) =>
   hashKey([spec, portrait?.coefficients]);
 
+// Ignore only the colour uniforms and their labels. Natural hair also
+// colours other meshes, so changes to that pigment still require a refit.
+const withoutDye = (spec: FigureSpec) =>
+  hashKey([
+    {
+      ...spec,
+      naturalHair: spec.naturalHair ?? spec.hair.root,
+      hair: { ...spec.hair, root: undefined, tip: undefined },
+      eyes: undefined,
+      facts: undefined,
+    },
+  ]);
+
 const cutOf = ({ hair }: FigureSpec) =>
   hashKey([{ ...hair, condition: undefined, dressing: undefined }]);
 
@@ -414,6 +427,18 @@ export class Studio {
     // the whole fitted body and portrait before sharing any cached data.
     const priorKey = this.built.get(id);
     const prior = priorKey ? cache?.get(priorKey) : undefined;
+    if (
+      known?.clay === clay &&
+      prior?.spec &&
+      wordsOf(prior.spec, portrait) === priorKey &&
+      withoutDye(spec) === withoutDye(prior.spec)
+    ) {
+      alive.throwIfAborted();
+      known.recolour(spec);
+      this.built.set(id, words);
+      if (!cached) cache?.set(words, { ...prior, spec });
+      return known.shape;
+    }
     if (
       known?.clay === clay &&
       prior?.hair &&

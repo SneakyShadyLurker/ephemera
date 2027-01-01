@@ -10,7 +10,7 @@ import type { HairCondition, HairDressing, HairStyle } from "./hair.ts";
  */
 
 /** Bump for a new fit. Retain the source reading, seed, portrait and edits when rebuilding. */
-export const FIGURE_PROFILE_VERSION = 14;
+export const FIGURE_PROFILE_VERSION = 15;
 
 /** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
 export const FIGURE_APPEARANCE_FIELDS = [
@@ -88,6 +88,16 @@ export const DEFAULT_PROPORTIONS: FigureProportions = {
 
 /** Linear RGB, 0 to 1. */
 export type Rgb = readonly [red: number, green: number, blue: number];
+
+export interface Iris {
+  inner: Rgb;
+  outer: Rgb;
+}
+
+/** One palette for both eyes unless the subject's right eye differs. */
+export interface FigureEyes extends Iris {
+  right?: Iris;
+}
 
 export type HairTie = "loose" | "ponytail" | "bun" | "braid" | "twintails" | "braids";
 type HairParting = "middle" | "side" | "back";
@@ -538,8 +548,10 @@ export interface FigureSpec {
   /** Face only. The body keeps its own freckle coverage. */
   faceFreckles?: number;
   skin: FigureSkin;
-  eyes: { inner: Rgb; outer: Rgb };
+  eyes: FigureEyes;
   hair: FigureHair;
+  /** Undyed pigment for brows, beard and body when the scalp is coloured. */
+  naturalHair?: Rgb;
   beard: FigureBeard;
   /** A stated absence of facial hair takes priority over portrait contrast. */
   cleanShaven?: true;

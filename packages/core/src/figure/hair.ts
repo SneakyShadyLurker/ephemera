@@ -207,7 +207,7 @@ const cuts = {
     parting: "side",
     mess: 0.15,
   }),
-  Shaved: cut(/\b(?:bald|hairless|shaved head|shaven head|no hair)\b/i, 0),
+  Shaved: cut(/\b(?:bald|hairless|shaved head|shaven head|no hair)\b|^shaved(?: hair)?$/i, 0),
 };
 export type HairStyle = keyof typeof cuts;
 export const HAIR_STYLES = Object.keys(cuts) as HairStyle[];
@@ -236,7 +236,43 @@ export const isHairAttribute = (style: HairStyle) =>
   style === "Thinning" ||
   style === "Receding hairline";
 
-function hairDetails(text: string, crown: string) {
+/** Only stated strand properties belong in a card's dressing. The
+ * untouched ones continue to follow the renderer's texture defaults. */
+function strandProperties(text: string): HairDressing {
+  const fibre = text.replace(
+    /\b(?:no|not|never|without|neither|nor)\s+(?:very )?(?:fine|coarse|oily?|greasy|static|frizz(?:y)?)\b/gi,
+    "",
+  );
+  const measured = /\b(\d{1,3}(?:\.\d+)?)\s*(?:[µμu]m|microns?|micromet(?:res?|ers?))\b/i.exec(
+    fibre,
+  );
+  const { min, max } = DRESSING_LIMITS.diameter;
+  const diameter = measured
+    ? Math.max(min, Math.min(max, Number(measured[1])))
+    : /\b(?:fine|silken|wispy)\b/i.test(fibre)
+      ? 48
+      : /\b(?:coarse|wiry)\b/i.test(fibre)
+        ? 98
+        : undefined;
+  const oil = /\b(?:oily|greasy|oiled)\b/i.test(fibre)
+    ? 0.85
+    : /\b(?:brittle|straw-like|parched)\b/i.test(fibre)
+      ? 0.08
+      : undefined;
+  const charge = /\b(?:static|frizz(?:y)?|flyaways?)\b/i.test(fibre) ? 0.8 : undefined;
+  return {
+    ...(diameter === undefined ? {} : { diameter }),
+    ...(oil === undefined ? {} : { oil }),
+    ...(charge === undefined ? {} : { charge }),
+  };
+}
+
+export function hairDetails(text: string, crown = text.replace(new RegExp(SIDES_ONLY, "gi"), " ")) {
+  text = text.replace(
+    /\b(?:no|not|never|without)\s+(?:very )?(?:wet|damp|soaked|breezy|windswept|windblown)\b/gi,
+    "",
+  );
+  const dressing = strandProperties(text);
   const style = HAIR_STYLES.find((key) => cuts[key].words.test(key === "Buzz cut" ? crown : text));
   const wind =
     /\b(?:wind[- ]?swept|wind[- ]?blown|breeze|breezy|wind and rain|blowing in the wind)\b/i.test(
@@ -246,6 +282,7 @@ function hairDetails(text: string, crown: string) {
   const condition: HairCondition = wet ? (wind ? "Wind and rain" : "Wet") : wind ? "Breezy" : "Dry";
   return {
     ...(style === undefined ? {} : { style }),
+    ...(Object.keys(dressing).length ? { dressing } : {}),
     ...(condition === "Dry" ? {} : { condition }),
   };
 }
@@ -258,11 +295,14 @@ export const isMultiBraid = (style: HairStyle | undefined) =>
 export const FALL_LENGTH = 0.14;
 // Cornrows need 16 cm across the scalp and at least 8 cm of free braid.
 const CORNROW_MIN = 0.24;
+export function minimumHairLength(tie: HairTie, style?: HairStyle, locks = false) {
+  if (tie !== "loose") return 0.22;
+  if (style === "Cornrows") return CORNROW_MIN;
+  return locks ? FALL_LENGTH : 0;
+}
+
 export function wornLength(length: number, tie: HairTie, style?: HairStyle, locks = false) {
-  if (length <= 0) return 0;
-  if (tie !== "loose") return Math.max(0.22, length);
-  if (style === "Cornrows") return Math.max(CORNROW_MIN, length);
-  return locks ? Math.max(FALL_LENGTH, length) : length;
+  return length <= 0 ? 0 : Math.max(length, minimumHairLength(tie, style, locks));
 }
 
 /** Fit a cut to the current length without changing the saved choice or
@@ -279,6 +319,73 @@ export function hairAtLength<T extends HairShape>(source: T) {
     if (hair.style && cutFor(hair.style).tie !== "loose") delete hair.style;
   }
   return hair;
+}
+
+/** Physical lengths in a hair field only. Keep the nape measurement
+ * separate even if written before the crown. */
+export function hairLengths(text: string) {
+  const result: { length?: number; sides?: number } = {};
+  for (const match of text.matchAll(/\b(\d{1,4}(?:[.,]\d+)?)[- ]*(mm|cm|m|inches|in|inch)\b/gi)) {
+    const before = text.slice(0, match.index);
+    const after = text.slice(match.index + match[0].length);
+    if (
+      /\b(?:fringe|bangs|beard|moustache)\s*[:=]?\s*$/i.test(before) ||
+      /^\s*(?:fringe|bangs|beard|moustache|tall|high|in height|waist|hips?)\b/i.test(after)
+    )
+      continue;
+    const side =
+      /\b(?:sides?|nape)\s*(?:are|is|at|to|[:=])?\s*$/i.test(before) ||
+      /^\s*(?:(?:on|at) (?:the )?)?(?:sides?|nape)\b/i.test(after);
+    const unit = match[2]?.toLowerCase();
+    const length =
+      Number(match[1]?.replace(",", ".")) *
+      (unit === "mm" ? 0.001 : unit === "cm" ? 0.01 : unit === "m" ? 1 : 0.0254);
+    result[side ? "sides" : "length"] ??= Math.min(1.2, length);
+  }
+  return result;
+}
+
+const NO_FRINGE = /\b(?:no|without|lacks?|free of)\s+(?:a\s+)?(?:bangs|fringe)\b/i;
+export const hasTrimmedSides = (text: string) =>
+  SIDES_ONLY.test(text) || /\b(?:mohawk|crew[- ]?cut)\b/i.test(text);
+
+function statedParting(text: string): FigureHair["parting"] | undefined {
+  if (/\b(?:slick(?:ed)?|swept|combed|brushed) back\b/i.test(text)) return "back";
+  if (/\bside[- ](?:part|swept)/i.test(text)) return "side";
+  if (/\b(?:middle|cent(?:er|re))[- ]part/i.test(text)) return "middle";
+}
+
+/** A story update may name just a dye or a new part. Do not invent a
+ * whole new cut and texture when a detail was omitted. */
+export function changedHair(text: string) {
+  const details = hairDetails(text);
+  const measures = hairLengths(text);
+  const crown = text.replace(new RegExp(SIDES_ONLY, "gi"), " ");
+  // Sweeping the hair back or moving its part keeps the existing cut.
+  if (details.style === "Side part" || details.style === "Slick back") delete details.style;
+  const { style } = details;
+  const named = style && !isHairAttribute(style) ? cutFor(style) : undefined;
+  const length = measures.length ?? (named ? undefined : firstOf(crown, lengths));
+  const tie =
+    firstOf(text, TIE_WORDS) ??
+    (/\b(?:let down|worn loose|untied|loosened)\b/i.test(text) ? "loose" : undefined);
+  const curl = firstOf(text, CURL_WORDS);
+  const explicitTie =
+    tie !== undefined &&
+    !isMultiBraid(style) &&
+    (!named || (tie !== named.tie && (named.tie === "loose" || tie === "braids")));
+  const fringe = /\b(?:bangs|fringe)\b/i.test(text) ? !NO_FRINGE.test(text) : undefined;
+  const parting = statedParting(text);
+  return {
+    ...details,
+    ...measures,
+    ...(length === undefined ? {} : { length }),
+    ...(explicitTie ? { tie } : {}),
+    ...(curl === undefined || named?.curl !== undefined ? {} : { curl }),
+    ...(parting ? { parting } : {}),
+    ...(fringe === undefined ? {} : { fringe }),
+    ...(!details.condition && /\bdry\b/i.test(text) ? { condition: "Dry" as const } : {}),
+  };
 }
 
 export function hairShape(
@@ -311,27 +418,30 @@ export function hairShape(
   const usual = tie !== "loose" ? 0.5 : cut ? 0.055 : male > 0.5 ? 0.07 : 0.42;
   const size = tie !== "loose" && named?.tie === "loose" ? undefined : named;
   // "Short" and "very short" can trim a named cut, never lengthen it.
+  const measured = hairLengths(text);
   const requested = stated ?? size?.length ?? usual;
   const locks = !!shape?.locks || cuts.Locs.words.test(text);
   const length = wornLength(
-    size && requested <= short ? Math.min(requested, size.length) : requested,
+    measured.length ?? (size && requested <= short ? Math.min(requested, size.length) : requested),
     tie,
     details.style,
     locks,
   );
-  const faded = cut || /\b(?:mohawk|crew[- ]?cut)\b/i.test(text);
-  const noFringe = /\b(?:no|without|lacks?|free of)\s+(?:a\s+)?(?:bangs|fringe)\b/i.test(text);
+  const faded = hasTrimmedSides(text);
+  const noFringe = NO_FRINGE.test(text);
   return {
     ...details,
     length,
     sides:
-      size && size.sides < size.length
-        ? Math.min(length, size.sides)
-        : faded
-          ? Math.min(length, 0.012)
-          : length < FALL_LENGTH
-            ? length * (male > 0.5 ? 0.42 : 0.75)
-            : length,
+      measured.sides !== undefined
+        ? Math.min(length, measured.sides)
+        : size && size.sides < size.length
+          ? Math.min(length, size.sides)
+          : faded
+            ? Math.min(length, 0.012)
+            : length < FALL_LENGTH
+              ? length * (male > 0.5 ? 0.42 : 0.75)
+              : length,
     curl,
     volume: /\b(?:thick|full|voluminous|big|lush|wild|bushy|mane|dense)\b/i.test(text)
       ? 0.85
@@ -346,13 +456,7 @@ export function hairShape(
         ? 0.1
         : (shape?.mess ?? 0.4),
     tie: length <= 0 ? "loose" : tie,
-    parting: /\b(?:slick(?:ed)?|swept|combed|brushed) back\b/i.test(text)
-      ? "back"
-      : /\bside[- ](?:part|swept)/i.test(text)
-        ? "side"
-        : /\b(?:middle|cent(?:er|re))[- ]part/i.test(text)
-          ? "middle"
-          : (shape?.parting ?? parting),
+    parting: statedParting(text) ?? shape?.parting ?? parting,
     fringe: !noFringe && (shape?.fringe === true || /\b(?:bangs|fringe)\b/i.test(text)),
     locks,
   };

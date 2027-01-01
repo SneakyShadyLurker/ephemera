@@ -117,6 +117,17 @@ describe("a face matched to a portrait", () => {
     // The edit moves the matched surface. Beneath it stays the card's own shape.
     expect(spec.faceLocks).toEqual({ noseWidth: -1.3 });
     expect(spec.eyes.inner).toEqual(details.iris);
+    const dyed = person({
+      hairColour: { root: [0, 0, 0], tip: [1, 0, 0] },
+      eyeColour: { inner: [0, 1, 0], outer: [0, 0, 0] },
+    });
+    const sampled = { ...toPortraitFace(person(), match), ...saved };
+    const locked = applyPortraitFace(dyed, sampled);
+    expect(locked.spec.hair).toEqual(dyed.spec.hair);
+    expect(locked.spec.eyes).toEqual(dyed.spec.eyes);
+    expect(locked.fit).toMatchObject({ hair: false, eyes: false });
+    expect(toPortraitFace(dyed, match, 3, sampled).hair).toEqual(sampled.hair);
+    expect(applyPortraitFace(person(), sampled).fit).toMatchObject({ hair: true, eyes: true });
     const beard = (words: string, overrides?: FigureUserOverrides) =>
       applyPortraitFace(person(overrides, "male", saved, words), saved).spec.beard;
     expect(beard("")).toBe("stubble");

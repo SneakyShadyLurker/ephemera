@@ -1,6 +1,7 @@
 import { castFieldLimit } from "../cast/limits.ts";
 import type { CastAnchor, CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
+import { HAIR_STYLES, hairDetails } from "./hair.ts";
 import { groupBreastModifiers, isBreastShape, vulvaContinuation } from "./intimate.ts";
 import {
   attachedNipple,
@@ -101,7 +102,7 @@ const NOUNS = {
     "i",
   ),
   face: /\b(?:face|features|nose|lips?|mouth|chin|jaw(?:line)?|cheek(?:bones?|s)?|forehead|(?:eye)?brows?|eyelids?|lashes|temples?|ears?|earlobes?|nostrils?|philtrum|hairline|dimples?|skull|teeth)\b/i,
-  eyes: /\beyes?\b/i,
+  eyes: /\b(?:eyes?|iris(?:es)?)\b/i,
   skin: /\b(?:skin|complexion)\b/i,
   hair: /\bhair\b/i,
 };
@@ -175,6 +176,8 @@ const SHADE = /^(?:pale|light|icy|deep|bright|rich|strawberry|sandy|dirty|dyed|n
 
 /** Reuse the sculptor's vocabulary. Only recognized modifiers, attached to
  * their noun, may fill in gaps in a cast field. Never copy a line of prose. */
+const CUT_WORDS = new Set(HAIR_STYLES.flatMap((name) => name.toLowerCase().split(" ")));
+
 function describes(field: Field, noun: string, word: string): boolean {
   switch (field) {
     case "build":
@@ -199,7 +202,8 @@ function describes(field: Field, noun: string, word: string): boolean {
         )
       );
     case "eyes":
-      if (firstOf(word, EYE_WORDS)) return true;
+      if (firstOf(word, EYE_WORDS) || /^(?:rims?|rings?|outer|inner|centre|center)$/.test(word))
+        return true;
       return describesFace(noun, word);
     case "face":
       return describesFace(noun, word);
@@ -212,7 +216,8 @@ function describes(field: Field, noun: string, word: string): boolean {
       );
     case "hair":
       return (
-        /^(?:long|short|bobbed|bob|layered|thick|thin|fine|dense|smooth|glossy|shaggy|shiny|soft|loose|messy|pixie)$/.test(
+        CUT_WORDS.has(word) ||
+        /^(?:blunt|slicked|coarse|wiry|wispy|oily|greasy|oiled|static|frizzy|flyaways?|wet|damp|soaked|windswept|windblown|breezy|roots?|tips|ends|highlights|streaks|fringe|bangs|long|short|bobbed|bob|layered|thick|thin|fine|dense|smooth|glossy|shaggy|shiny|soft|loose|messy|pixie)$/.test(
           word,
         ) ||
         firstOf(word, HAIR_COLOURS) !== undefined ||
@@ -262,6 +267,7 @@ function compound(field: Field, noun: string, word: string) {
   return (
     (field === "face" && faceModifier(noun, word)) ||
     (field === "ass" && SEAT_WORD.test(word)) ||
+    (field === "hair" && CUT_WORDS.has(word)) ||
     (field === "breasts" &&
       (isBreastShape(word) ||
         /^(?:high-profile|natural-looking|itty-bitty|teeny-tiny)$/.test(word))) ||
@@ -277,8 +283,19 @@ function compound(field: Field, noun: string, word: string) {
  * phrase and stop at any intervening subject, e.g. a belt at the waist. */
 function hairModifiers(tail: string): string {
   const clean = tail
+    .replace(/^now /, "")
+    .replace(/\bwind and rain\b/g, "windswept wet")
     .replace(
-      /\b(?:worn|tied|pulled|gathered|swept|pinned)(?: back| up)? (?:in|into) (?:an? )?/g,
+      /\b(?:with|has|fad(?:es|ing) (?:in)?to) (?:an? )?(?=(?:[a-z-]+ ){0,3}(?:tips|ends|streaks|highlights|bangs|fringe)\b)/g,
+      "",
+    )
+    .replace(
+      /\bfad(?:es|ing) (?:in)?to ((?:(?:light|dark|pale|strawberry|honey|platinum|ice|ash|golden|dirty) )?[a-z-]+)\b/g,
+      (phrase, tone: string) => (firstOf(tone, HAIR_COLOURS) ? `${tone} tips` : phrase),
+    )
+    .replace(/\band (?:a )?(?=(?:blunt )?(?:bangs|fringe)\b)/g, "")
+    .replace(
+      /\b(?:cut|worn|tied|pulled|gathered|swept|pinned)(?: back| up)? (?:in|into) (?:an? )?/g,
       "",
     )
     .replace(/^(?:falls?|hangs?|flows?|cascades?|tumbles?) (?:in )?/, "")
@@ -466,6 +483,23 @@ export function appearanceCues(source: string): AppearanceCue[] {
       /\b(heart|almond|pear|apple|oval|spoon|triangle|rectangle|bell|diamond|cone|bullet|v) shaped\b/g,
       "$1-shaped",
     )
+    // A named style can be the only reference to hair in a sentence.
+    .replace(
+      /\b(?:has|wears|sports) (?:an? )?(?:[a-z-]+ ){0,4}(?:pony-?tail|pigtails|cornrows|dreadlocks|box braids|buzz cut|mohawk)\b(?! hair)/g,
+      (phrase) => (/\bhair\b/.test(phrase) ? phrase : `${phrase} hair`),
+    )
+    // "Her left eye is blue and her right is green" names both irises.
+    .replace(
+      /\b((?:left|right) (?:eye|iris) [a-z -]{1,36}?) (?:and|while|but) (?:her|his|their) (left|right) is\b/g,
+      "$1, $2 eye is",
+    )
+    .replace(
+      /\b(one (?:[a-z-]+ ){0,3}(?:eye|iris)(?: is [a-z -]{1,28}?)?)(?:, |,? and )(?:the )?other(?: (?:eye|iris))?(?: is)? /g,
+      "$1, one eye is ",
+    )
+    .replace(/\b([a-z]+)-tipped\b/g, (phrase, tone: string) =>
+      firstOf(tone, HAIR_COLOURS) ? `${tone} tips` : phrase,
+    )
     .replace(/\b(wide|close|deep|narrow) set\b/g, "$1-set")
     .replace(/\bhigh profile\b/g, "high-profile")
     .replace(/\bitty bitty\b/g, "itty-bitty")
@@ -557,10 +591,14 @@ export function appearanceCues(source: string): AppearanceCue[] {
       WORN_ON_FEATURE.test(after) ||
       (noun === "bottom" && /^[- ](?:eyelids?|(?:eye)?lashes|teeth|tooth|half|of)\b/.test(after)) ||
       /^-(?:length|high|deep|level|long)\b/.test(after) ||
-      (field === "hair" && /\b(?:pubic|body|facial|chest|arm|leg|underarm)\s+$/.test(before))
+      (field === "hair" &&
+        (/\b(?:pubic|body|facial|chest|arm|leg|underarm)\s+$/.test(before) ||
+          /^[- ](?:tie|clip|band|pin|ribbon|bow)s?\b/.test(after)))
     )
       continue;
     const lead = text.slice(Math.max(consumedThrough, match.index - 85), match.index);
+    if (noun === "hairline" && /\breceding\s+$/.test(lead))
+      cues.push({ field: "hair", noun: "hair", phrase: "receding hairline" });
     let left: string;
     let following = after;
     if (field === "ass") {
@@ -586,7 +624,9 @@ export function appearanceCues(source: string): AppearanceCue[] {
     let rest =
       field === "hair"
         ? hairModifiers(tail)
-        : (field === "breasts" ? breastDegrees(tail) : tail).replace(/^an? /, "");
+        : field === "eyes"
+          ? tail.replace(/\b(?:with|have|has) (?:a )?(?=(?:[a-z-]+ ){1,3}(?:rings?|rims?)\b)/g, "")
+          : (field === "breasts" ? breastDegrees(tail) : tail).replace(/^an? /, "");
     // Keep multiword contours together before the adjective scan stops
     // at a linker, as in "full breasts that hang low".
     if (field === "breasts" && NIPPLE_APPEARANCE_NOUN.test(noun)) {
@@ -621,7 +661,12 @@ export function appearanceCues(source: string): AppearanceCue[] {
     ] as const) {
       const found: string[] = [];
       for (const word of tokens) {
-        if (prefix && field === "breasts" && /^(?:left|right)$/.test(word)) {
+        if (prefix && field === "eyes" && /^(?:rings?|rims?)$/.test(word)) break;
+        if (prefix && field === "eyes" && word === "one") {
+          side = word;
+          break;
+        }
+        if (prefix && (field === "breasts" || field === "eyes") && /^(?:left|right)$/.test(word)) {
           side = word;
           continue;
         }
@@ -654,7 +699,8 @@ export function appearanceCues(source: string): AppearanceCue[] {
           ((field === "eyes" || field === "hair") && SHADE.test(word)) ||
           (isNipNoun && (NIPPLE_SHADE.test(word) || NIPPLE_DEGREE.test(word))) ||
           (/^lips?$/.test(noun) && /^(?:upper|lower)$/.test(word)) ||
-          (field === "hair" && /^(?:high|low)$/.test(word))
+          (field === "hair" && /^(?:high|low)$/.test(word)) ||
+          (field === "eyes" && /^(?:left|right|one|other|ice|icy|sky)$/.test(word))
         ) {
           found.push(word);
           continue;
@@ -690,6 +736,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
     // Keep an attached singular feature with its owner, as in "left
     // breast with a puffy nipple". A new body part or sentence ends it.
     if (
+      field === "breasts" &&
       !side &&
       previousChest?.side &&
       match.index - previousChest.end <= 85 &&
@@ -700,13 +747,42 @@ export function appearanceCues(source: string): AppearanceCue[] {
     // Keep the original sentence boundary and distance for the next noun.
     if (side || !/\bimplant$/.test(noun))
       previousChest = field === "breasts" ? { end, side } : undefined;
+    if (field === "hair") {
+      // Hair shares lists with body measurements. Require a clear attachment,
+      // e.g. "46 cm long hair", "Hair: 30 cm" or "12 mm crown, 4 mm sides".
+      const prefix = lead.match(
+        /\b(\d{1,4}(?:[.,]\d+)?[- ]*(?:mm|cm|inches|inch|in|m))\b[- ]((?:[a-z-]+ ){0,3})$/,
+      );
+      if (
+        prefix?.[1] &&
+        prefix[2]
+          ?.trim()
+          .split(/\s+/)
+          .every((part) => !part || describes("hair", noun, part))
+      )
+        words.push(prefix[1]);
+      const measures = after.match(
+        /^(?::\s*|\s+)(?:[a-z, -]+, )?((?:(?:(?:crown|sides?|nape|length)[: ]+)?\d+(?:[.,]\d+)?[- ]*(?:mm|cm|m|inches|inch|in|[µμu]m|microns?)\b(?: (?:(?:on|at) (?:the )?)?(?:crown|top|sides?|nape|strands?|long))?(?:, | and )?){1,3})/,
+      );
+      if (measures?.[1]) {
+        const dimensions = measures[1].trim().replace(/,$/, "");
+        const rest = after.slice(measures[0].lastIndexOf(dimensions) + dimensions.length);
+        const labelled =
+          /\b(?:crown|top|sides?|nape|strands?|length|long|microns?)\b|[µμu]m\b/.test(dimensions);
+        if (labelled || (after.startsWith(":") && /^\s*($|[,;.\n])/.test(rest)))
+          words.push(dimensions);
+      }
+    }
     if (!words.length) continue;
     const label = WHOLE.test(noun) ? "build" : noun.replace(/\bmontgomery['’]s\b/i, "montgomery");
     let phrase = [...(side ? [side] : []), ...words, label].join(" ");
     if (field === "hair") {
       phrase = phrase
-        .replace(/\b(?:loose )?waves\b/g, "wavy")
-        .replace(/\b((?:high |low )?(?:pony-?tail|bun|braid)) hair$/, "hair in a $1");
+        .replace(/(?<!pinned |beach |shoulder )\b(?:loose )?waves\b/g, "wavy")
+        .replace(
+          /\b((?:(?:high|low|dutch|french|sleek|waterfall|romantic|messy|loose) )?(?:pony-?tail|bun|braid)) hair$/,
+          "hair in a $1",
+        );
     }
     if (noun === "hips") phrase = phrase.replace(/\bflare\b/, "flared");
     cues.push({ field, noun: label, phrase });
@@ -770,7 +846,15 @@ export function withAppearanceCues(anchor: CastAnchor, cues: readonly Appearance
           table.some(([match]) => match.test(phrase)) &&
           !table.some(([match]) => match.test(current)),
       );
-      if (!addsDetail) continue;
+      const detail = hairDetails(phrase);
+      if (
+        !addsDetail &&
+        !detail.style &&
+        !detail.condition &&
+        !detail.dressing &&
+        !/\b(?:tips|highlights|streaks|ends|bangs|fringe|\d)\b/.test(phrase)
+      )
+        continue;
     }
     const value = current ? `${current}, ${phrase}` : phrase;
     if (value.length <= castFieldLimit(field)) result[field] = value;

@@ -1,4 +1,12 @@
-import type { ButtShape, FaceTrait, FigureGroup, FigureProportions, HairTie, Rgb } from "./spec.ts";
+import type {
+  ButtShape,
+  FaceTrait,
+  FigureGroup,
+  FigureProportions,
+  HairTie,
+  Iris,
+  Rgb,
+} from "./spec.ts";
 
 /*
  * The words cards use for looks, and what each means to the body model. A list
@@ -548,7 +556,6 @@ export const TINT_WORDS: Words<Rgb> = [
   [/\b(?:grey|gray|slate|silver)\b/i, [0.34, 0.35, 0.38]],
 ];
 
-type Iris = { inner: Rgb; outer: Rgb };
 export const EYE_WORDS: Words<Iris> = [
   [/\bhazel\b/i, { inner: [0.2, 0.115, 0.035], outer: [0.105, 0.13, 0.05] }],
   [
@@ -600,7 +607,10 @@ export const EYE_WORDS: Words<Iris> = [
 /** Hair colours in linear light, as light leaves a full head of it. */
 export const HAIR_COLOURS: Words<Rgb> = [
   [/\bstrawberry[- ]blonde?\b/i, [0.46, 0.2, 0.085]],
-  [/\b(?:platinum|white[- ]blonde?|ice[- ]blonde?|bleach(?:ed)?)\b/i, [0.72, 0.62, 0.46]],
+  [
+    /\b(?:platinum(?:[- ]blonde?)?|white[- ]blonde?|ice[- ]blonde?|bleach(?:ed)?)\b/i,
+    [0.72, 0.62, 0.46],
+  ],
   [/\b(?:dirty|dark|sandy|ash(?:en|y)?|dishwater)[- ]blonde?\b/i, [0.24, 0.155, 0.078]],
   [/\b(?:honey|golden)[- ]blonde?\b/i, [0.44, 0.255, 0.085]],
   [/\b(?:blonde?|flaxen|golden|gold|wheat|straw)\b/i, [0.48, 0.32, 0.14]],

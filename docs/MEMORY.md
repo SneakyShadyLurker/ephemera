@@ -20,10 +20,12 @@ sending `memoryState`, starting memory calls, or showing the Memory indicator.
 The notebook stores `situation` (up to 1,200 chars), `opening` (up to 600
 chars), `relationships` (up to 16 lines), `facts` (up to 40 lines), `threads`
 (up to 12 lines, each line up to 240 chars), and `cast` (up to 32 JSON strings
-of up to 1,600 chars each). Cast lines validate against `castAnchorSchema`
-(name and gender required, fixed anchor fields optional, no IDs or scene
-state) plus optional `known` tracking what the player learned about each
-person. Invalid owner-edited JSON lines stay editable as text without seeding
+of up to 1,600 chars each). Cast lines use `rememberedCastSchema`. They
+require a name and gender and omit IDs and scene state. For a card subject,
+the archivist records discoveries as text under `known`, including hair and
+eye changes. For other people, a line can also hold fixed anchor fields.
+A `true` entry in `known` refers to the same field on that line.
+Invalid owner-edited JSON lines stay editable as text without seeding
 chats; model edits must validate whole without truncation. `settledCastEdits`
 merges multiple edits for the same person (matching first or full names),
 never overwrites owner-authored lines, keeps omitted fields, clears fields on
@@ -31,9 +33,9 @@ never overwrites owner-authored lines, keeps omitted fields, clears fields on
 
 For a physical change, start a fact with the person's full name and state
 what holds now, including units or a pregnancy stage when known. Update or
-remove the fact as the story changes. An enabled notebook supplies these
-[current measurements](FIGURE.md#changes-during-a-story) to the figure
-viewer. Old episodes cannot reinstate a removed condition.
+remove the fact as the story changes. The figure viewer reads
+[current changes](FIGURE.md#changes-during-a-story) from the enabled
+notebook. Old episodes cannot reinstate a removed condition.
 
 ## 1. Triggers, span locks, and chat endings
 

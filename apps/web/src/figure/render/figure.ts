@@ -103,6 +103,10 @@ import { createFemalePelvis, joinVulvaPoint, VULVA_UV_SCALE, vulvaBed } from "./
 
 const { storage, uniform, vertexIndex } = tsl;
 
+const irisPigment = () => ({
+  inner: uniform(new THREE.Vector3()),
+  outer: uniform(new THREE.Vector3()),
+});
 const vector = (rgb: readonly [number, number, number]) => new THREE.Vector3(...rgb);
 
 /** Paired scene & visibility-buffer transform group driven in lockstep by a skeletal joint delta. */
@@ -403,6 +407,11 @@ export class Figure {
     accents: uniform(new THREE.Vector4()),
     sides: uniform(new THREE.Vector2()),
   };
+  private readonly irises = { left: irisPigment(), right: irisPigment() };
+  private readonly dye: Dye = {
+    root: uniform(new THREE.Vector3()),
+    tip: uniform(new THREE.Vector3()),
+  };
   private readonly irisScale = uniform(new THREE.Vector2(1, 1));
   private readonly pupil: number;
   private readonly skinSeen: SkinSeen;
@@ -612,6 +621,7 @@ export class Figure {
     this.shared = shared;
     this.currentSpec = spec;
     this.clay = shared.clay;
+    this.recolour(spec);
     const traits = faceValues(spec);
     this.pupil = clamp(1 + 0.14 * traits.pupil - 0.0025 * (spec.age - 32), 0.58, 1.56);
     this.irisScale.value.set(clamp(1 + 0.047 * traits.irisSize, 0.86, 1.14), this.pupil);
@@ -620,7 +630,7 @@ export class Figure {
     this.isTopped = spec.male <= 0.75;
     this.poser = new Poser(model);
     const isMalePelvis = spec.intimate.anatomy === "male";
-    const root = uniform(vector(this.clay ? CLAY : spec.hair.root));
+    const root = uniform(vector(this.clay ? CLAY : (spec.naturalHair ?? spec.hair.root)));
     const next = random(spec.seed);
     // Draw the motion phase after the skin seed to preserve existing appearances.
     const seed = uniform(new THREE.Vector3(next() * 23, next() * 23, next() * 23));
@@ -742,6 +752,7 @@ export class Figure {
       tint: uniform(vector(spec.skin.tint ?? [1, 1, 1])),
       tinted: uniform(spec.skin.tint === null ? 0 : 1),
       hair: root,
+      scalpColour: this.dye.root,
       scalp: uniform(0),
       hairline: uniform(new THREE.Vector4()),
       stubble: uniform(spec.beard === "stubble" ? 1 : spec.beard === "none" ? 0.05 : 0.45),
@@ -778,22 +789,18 @@ export class Figure {
       .element(vertexIndex.add(surface.currOffset)).xyz;
     this.cast(new THREE.Mesh(weave.caster, dark));
 
-    const iris = {
-      inner: uniform(vector(spec.eyes.inner)),
-      outer: uniform(vector(spec.eyes.outer)),
-      seed,
-      scale: this.irisScale,
-    };
+    const leftIris = { ...this.irises.left, seed, scale: this.irisScale };
+    const rightIris = { ...this.irises.right, seed, scale: this.irisScale };
     const socket = {
       eyes: this.eyes,
       expression: look.expression,
       sides: this.drive.sides,
     };
-    const leftEye = eyeMesh(model, iris, scans.iris, "left", lashes.lids[0]!, {
+    const leftEye = eyeMesh(model, leftIris, scans.iris, "left", lashes.lids[0]!, {
       ...socket,
       eyeToHead: this.leftEyeToHead,
     });
-    const rightEye = eyeMesh(model, iris, scans.iris, "right", lashes.lids[1]!, {
+    const rightEye = eyeMesh(model, rightIris, scans.iris, "right", lashes.lids[1]!, {
       ...socket,
       eyeToHead: this.rightEyeToHead,
     });
@@ -961,7 +968,7 @@ export class Figure {
     const root = look.hair;
     // Biologically calibrated pubic melanin: light blond/red scalp hair reads ~1 shade deeper
     // in pubic hair while preserving authentic blond, ginger, auburn, brown, black, and silver tones.
-    const scalpRoot = vector(spec.hair.root);
+    const scalpRoot = vector(spec.naturalHair ?? spec.hair.root);
     const scalpLuma = scalpRoot.x * 0.2126 + scalpRoot.y * 0.7152 + scalpRoot.z * 0.0722;
     const pubicDarken = mix(0.92, 0.76, smooth(0.18, 0.58, scalpLuma));
     const pubicTint = scalpRoot.multiplyScalar(pubicDarken).clampScalar(0.014, 0.62);
@@ -1375,20 +1382,28 @@ export class Figure {
     return { passes: livePasses, scalp };
   }
 
+  /** A swatch changes uniforms only. Keep the same eyes, pose and moving strands. */
+  recolour(spec: FigureSpec) {
+    this.currentSpec = spec;
+    for (const side of ["left", "right"] as const) {
+      const iris = side === "right" && spec.eyes.right ? spec.eyes.right : spec.eyes;
+      this.irises[side].inner.value.set(...iris.inner);
+      this.irises[side].outer.value.set(...iris.outer);
+    }
+    this.dye.root.value.set(...(this.clay ? CLAY : spec.hair.root));
+    this.dye.tip.value.set(...(this.clay ? CLAY : spec.hair.tip));
+  }
+
   /** Build a replacement independently. Until compilation succeeds the
    * current scalp remains attached, with its own solver and output. */
   fitScalp(spec: FigureSpec, hair: GroomedHair) {
     const { renderer, pixel, counting } = this.shared;
-    const dye: Dye = {
-      root: this.look.hair,
-      tip: uniform(vector(this.clay ? CLAY : spec.hair.tip)),
-    };
     const { meshes, dynamics } = scalpMeshes(
       renderer,
       hair,
       spec.hair,
       this.surface,
-      dye,
+      this.dye,
       pixel,
       counting,
       this.clay,

@@ -24,6 +24,7 @@ export type StudioFailure = "graphics" | "load" | "lost" | "fit";
 
 export interface FaceFocus {
   personId: string;
+  feature?: "Hair" | "Eyes";
   nonce: number;
 }
 
@@ -45,7 +46,7 @@ interface StudioOptions {
   bodyState?: FigureState;
   clothed?: boolean;
   clay?: boolean;
-  /** Set when the user explicitly applies a new reconstructed face crop to frame that sitter. */
+  /** Frame one person after an explicit portrait match or appearance shortcut. */
   focusFace?: FaceFocus | null;
   onBuilt?: (id: string, girths: Girths) => void;
   /** Told of every fixed view taken, and of null once someone takes the view into their own hands. */
@@ -158,14 +159,14 @@ export function useStudio({
     const life = new AbortController();
     const people = stableSitters;
     const build = async () => {
-      // Only a newly applied crop requests a close-up. Reopening a saved
+      // Only a deliberate action requests a close-up. Reopening a saved
       // match uses the same starting view as any other figure.
       const focusNewFace =
         focusFace !== null &&
         handledFocus.current !== focusFace.nonce &&
         people.length === 1 &&
         people[0]?.id === focusFace.personId &&
-        people[0]?.fit !== undefined;
+        (!!focusFace.feature || people[0]?.fit !== undefined);
       const keepView = lastView.current === row;
       // Build the selected row together. Never reveal a provisional body,
       // an empty stage, or one member of a group waiting for the others.
@@ -203,7 +204,7 @@ export function useStudio({
         );
         if (focusNewFace && focusFace !== null) {
           handledFocus.current = focusFace.nonce;
-          studio.look("face", false);
+          studio.look("face", !!focusFace.feature && !reducedMotion);
         }
       } catch {
         if (!life.signal.aborted) setFailure(people.some(({ fit }) => !!fit) ? "fit" : "load");
@@ -211,7 +212,7 @@ export function useStudio({
     };
     void build();
     return () => life.abort();
-  }, [studio, reading, stableSitters, row, wanted, focusFace, onBuilt, clay]);
+  }, [studio, reading, stableSitters, row, wanted, focusFace, onBuilt, clay, reducedMotion]);
 
   const visible = presented?.row === row;
   const standing = !reading && presented?.wanted === wanted && building === null;

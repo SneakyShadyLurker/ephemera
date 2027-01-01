@@ -1046,6 +1046,19 @@ function Sitting({
                 {sitter && (
                   <FigureFacts
                     person={sitter}
+                    onEdit={
+                      canPersist
+                        ? (feature) => {
+                            if (preview && preview.person.id !== person.id) onPreview(null);
+                            if (one?.id !== person.id) setChosen(person.id);
+                            setFocusFace({
+                              personId: person.id,
+                              feature,
+                              nonce: ++nextFocusNonce.current,
+                            });
+                          }
+                        : undefined
+                    }
                     unavailable={available === false}
                     girths={
                       girths[person.id]?.specKey === sitter.specKey ? girths[person.id] : undefined
@@ -1058,6 +1071,7 @@ function Sitting({
                     characterId={characterId}
                     onStatus={onStatus}
                     person={person}
+                    shortcut={focusFace?.personId === person.id ? focusFace : null}
                     refit={refit}
                     previewing={preview?.person === person}
                     onStyle={(session) => {
@@ -1076,7 +1090,7 @@ function Sitting({
                                 ? { fromEnd: panel.scrollHeight - panel.scrollTop, trigger }
                                 : null;
                             onPreview(patch ? { person, patch } : null);
-                            if (patch) reveal();
+                            if (patch && trigger) reveal();
                           }
                         : undefined
                     }

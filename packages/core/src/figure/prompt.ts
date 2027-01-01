@@ -4,6 +4,7 @@ import type { CastSheetEntry } from "../cast/register.ts";
 import { canonFields } from "../memory/canon.ts";
 import { tagged } from "../prompt/tagged.ts";
 import { FACE_TRAITS } from "./features.ts";
+import { DRESSING_LIMITS, HAIR_CONDITIONS, HAIR_STYLES } from "./hair.ts";
 import { FIGURE_APPEARANCE_FIELDS } from "./spec.ts";
 
 /*
@@ -130,7 +131,7 @@ const BEFORE_PUBIC_STYLES = BEFORE_SKIN_DETAILS.replace(
 
 export const figureExtractInstructionsV7 = (): string => BEFORE_PUBIC_STYLES;
 
-const CURRENT_INSTRUCTIONS = BEFORE_PUBIC_STYLES.replace(
+const BEFORE_HAIR_DETAIL = BEFORE_PUBIC_STYLES.replace(
   '"shaved / no pubic hair" -> pubic: "none"',
   '"shaved" -> pubic: "shaved", "waxed / brazilian wax / lasered" -> pubic: "waxed", "no pubic hair / naturally hairless" -> pubic: "none", "waxed or shaved, growing back / stubbly" -> pubic: "regrowth"',
 ).replace(
@@ -139,6 +140,16 @@ const CURRENT_INSTRUCTIONS = BEFORE_PUBIC_STYLES.replace(
 );
 
 /** Static system instructions for structured figure anatomy extraction. */
+export const figureExtractInstructionsV8 = (): string => BEFORE_HAIR_DETAIL;
+
+const CURRENT_INSTRUCTIONS = BEFORE_HAIR_DETAIL.replace(
+  /^ {2}- "eyes": .*$/m,
+  '  - "eyes": sRGB iris centre and rim as "innerHex", "outerHex" (#rrggbb). If the eyes differ, give these for the subject’s left and add "rightInnerHex", "rightOuterHex" for their right.',
+).replace(
+  /^ {2}- "hair": .*$/m,
+  `  - "hair": only stated scalp hair traits. "style" if named (${HAIR_STYLES.join("|")}), "lengthM" (crown) and "sidesM" in metres 0 (shaved) to 1.2, "curl" 0 straight to 1 tight coils, "volume" and "mess" 0 to 1, "tie" loose|ponytail|bun|braid|twintails|braids, "parting" middle|side|back, booleans "fringe" and "locks", "rootHex" and "tipHex" in sRGB #rrggbb, "condition" ${HAIR_CONDITIONS.join("|")}, fibre "diameter" ${DRESSING_LIMITS.diameter.min} to ${DRESSING_LIMITS.diameter.max} µm, "oil" and static "charge" 0 to 1. Omit unstated measurements and defaults supplied by the style.`,
+);
+
 export const figureExtractInstructions = (): string => CURRENT_INSTRUCTIONS;
 
 const FIGURE_EXTRACT_INSTRUCTIONS_V1 = BEFORE_MEASUREMENTS.replace(

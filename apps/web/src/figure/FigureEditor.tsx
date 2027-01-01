@@ -3,6 +3,8 @@ import {
   type BreastShape,
   BUTT_SHAPES,
   type ButtShape,
+  cutFor,
+  describeEyes,
   estimatedBand,
   FACE_REGIONS,
   FACE_TRAITS,
@@ -17,11 +19,11 @@ import {
   type FreckleZones,
   faceValues,
   HAIR_CONDITIONS,
-  HAIR_STYLES,
   type HairCondition,
   type HairDressing,
   type HairStyle,
   isFaceShift,
+  minimumHairLength,
   NIPPLE_SHAPES,
   type NippleShape,
   PUBIC_LABELS,
@@ -45,6 +47,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useFormFactor } from "@/app/form-factor.ts";
 import { motionMs } from "@/app/motion-tokens.ts";
 import { scrollBehavior } from "@/app/reduced-motion.ts";
 import { CheckIcon, InfoIcon } from "@/components/icons";
@@ -58,11 +61,15 @@ import { cn } from "@/lib/cn";
 import { HELP } from "../sheet/fields.ts";
 import { FACE_HELP, SCULPT_HELP } from "./anatomy-help.ts";
 import { compose, waistGrowth } from "./body/person.ts";
-import type { HairSession } from "./HairTools.tsx";
+import { CutPicker } from "./CutPicker.tsx";
+import { FibreSettings, type HairSession } from "./HairTools.tsx";
+import { EyeColours, HairColours } from "./LookColours.tsx";
+import { cutName, EyeSwatch, HairSwatch, strandLength } from "./LookSwatches.tsx";
 import { applyPortraitFace } from "./match.ts";
 import type { FigurePerson } from "./people.ts";
 import { commitFigureProfile, FIGURE_PROFILE_KEY, patchFigureSubject } from "./queries.ts";
 import type { RefitFigure } from "./use-reading.ts";
+import type { FaceFocus } from "./use-studio.ts";
 
 const PROPORTIONS = [
   ["shoulders", "Shoulders", "Broaden the frame across the shoulders."],
@@ -86,6 +93,9 @@ const PROPORTIONS = [
   ],
 ] as const;
 
+// Preserve millimetre cuts and shaved sides, while keeping centimetre
+// keyboard steps on longer lengths.
+const lengthStep = (m: number) => (m < 0.1 || m !== Number(m.toFixed(2)) ? 0.001 : 0.01);
 const untouched: HairDressing = {};
 interface Draft
   extends Record<SculptKey, number>,
@@ -102,6 +112,8 @@ interface Draft
   beard: FigureBeard;
   parting: FigureSpec["hair"]["parting"];
   dressing: HairDressing;
+  hairColour: NonNullable<FigureUserOverrides["hairColour"]> | null;
+  eyeColour: NonNullable<FigureUserOverrides["eyeColour"]> | null;
   fringe: boolean;
   canTrimSides: boolean;
   length: number;
@@ -258,11 +270,13 @@ export function draftFromSpec(
     penisLeftLower: penis.leftLower,
     beard: spec.beard,
     parting,
-    dressing: spec.hair.dressing ?? untouched,
+    dressing: overrides?.hair?.dressing ?? untouched,
+    hairColour: overrides?.hairColour ?? null,
+    eyeColour: overrides?.eyeColour ?? null,
     fringe,
     canTrimSides: spec.hair.style !== "Cornrows",
-    length: Number(length.toFixed(2)),
-    sides: Number(sides.toFixed(2)),
+    length: Number(length.toFixed(3)),
+    sides: Number(sides.toFixed(3)),
     curl: Number(curl.toFixed(2)),
     volume: Number(volume.toFixed(2)),
     mess: Number(mess.toFixed(2)),
@@ -303,10 +317,14 @@ export function draftFromSpec(
   };
 }
 
-/** A dressing is the one structured edit. Returning to the same strokes
+/** Returning to the same palette or strokes
  * must release the field so a refreshed profile can supply its new value. */
 function sameEdit(key: PropertyKey, a: unknown, b: unknown) {
-  return a === b || (key === "dressing" && hashKey([a]) === hashKey([b]));
+  return (
+    a === b ||
+    ((key === "dressing" || key === "hairColour" || key === "eyeColour") &&
+      hashKey([a]) === hashKey([b]))
+  );
 }
 
 export function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides | null {
@@ -316,6 +334,8 @@ export function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides |
       patch.face ??= {};
       patch.face[key] = next[key];
     }
+  if (!sameEdit("hairColour", next.hairColour, base.hairColour)) patch.hairColour = next.hairColour;
+  if (!sameEdit("eyeColour", next.eyeColour, base.eyeColour)) patch.eyeColour = next.eyeColour;
   if (next.hairstyle !== base.hairstyle && next.hairstyle !== "Custom")
     patch.hairstyle = next.hairstyle === "From card" ? null : next.hairstyle;
   if (next.hairCondition !== base.hairCondition)
@@ -457,17 +477,61 @@ export function pruneDirtyAfterSave<T extends object>(
 }
 
 function Group({
+  sample,
+  request,
   label,
   summary,
   children,
 }: {
   label: string;
   summary: string;
+  sample?: ReactNode;
+  request?: number | undefined;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
+  const handled = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (request === undefined || handled.current === request) return;
+    const button = trigger.current;
+    const editor = button?.closest("details");
+    if (!button || !editor) return;
+    if (!open) {
+      setOpen(true);
+      return;
+    }
+    // With reduced motion the native details can still be inert on the
+    // first frame. Wait for its toggle, then for any size transitions.
+    const focus = document.activeElement;
+    let cancelled = false;
+    let frame: number;
+    const revealGroup = () => {
+      frame = requestAnimationFrame(() => {
+        const opening = editor
+          .getAnimations({ subtree: true })
+          .filter((animation) => animation instanceof CSSTransition)
+          .map((animation) => animation.finished);
+        void Promise.allSettled(opening).then(() => {
+          if (cancelled || !editor.open || document.activeElement !== focus) return;
+          button.focus({ preventScroll: true });
+          button.scrollIntoView({ block: "start", behavior: scrollBehavior() });
+        });
+      });
+    };
+    handled.current = request;
+    if (editor.open) revealGroup();
+    else {
+      editor.addEventListener("toggle", revealGroup, { once: true });
+      editor.open = true;
+    }
+    return () => {
+      cancelled = true;
+      editor.removeEventListener("toggle", revealGroup);
+      cancelAnimationFrame(frame);
+    };
+  }, [open, request]);
   // Near the end of the editor there is no room to scroll until Unfold
   // has grown. Measure the panel, including when reduced motion skips growth.
   const reveal = useCallback(
@@ -478,7 +542,7 @@ function Group({
       const observer = new ResizeObserver(() => {
         if (!panel.clientHeight || panel.clientHeight < fields.offsetHeight) return;
         observer.disconnect();
-        if (document.activeElement === focus)
+        if (document.activeElement === focus && !focus?.hasAttribute("data-look-shortcut"))
           trigger.current?.scrollIntoView({ block: "nearest", behavior: scrollBehavior() });
       });
       observer.observe(panel);
@@ -494,8 +558,9 @@ function Group({
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
-        className="row -mx-1.5 flex min-h-12 w-[calc(100%+0.75rem)] scroll-mb-48 items-center gap-2 rounded-md px-1.5 text-left touch:min-h-14 short:scroll-mb-12"
+        className="row flex min-h-12 w-full scroll-mb-48 items-center gap-2 rounded-md px-1 text-left touch:min-h-14 short:scroll-mb-12"
       >
+        {sample}
         <span className="shrink-0 font-medium text-ink text-ui">{label}</span>
         <span className="ml-auto truncate text-note text-reed">{summary}</span>
         <DisclosureChevron className="text-reed" />
@@ -588,22 +653,21 @@ const signed = (n: number) => `${n > 0 ? "+" : ""}${n.toFixed(1)}`;
 const percent = (n: number) => `${Math.round(n * 100)}%`;
 type Edit = <K extends keyof Draft>(key: K, value: Draft[K]) => void;
 
-function FaceEditor({
-  spec,
-  draft,
-  edit,
-  portrait,
-}: {
+interface FaceProps {
   spec: FigureSpec;
   draft: Draft;
   edit: Edit;
   portrait: boolean;
-}) {
+}
+const eyeFields = FACE_REGIONS.find(([key]) => key === "Eyes")?.[1] ?? [];
+const irisFields = new Set<FaceTrait>(["irisSize", "pupil", "lashLength"]);
+function FaceEditor({ spec, draft, edit, portrait }: FaceProps) {
   type Region = (typeof FACE_REGIONS)[number][0];
   const [region, setRegion] = useState<Region>("Head");
   const items = FACE_REGIONS.find(([key]) => key === region)?.[1] ?? FACE_REGIONS[0][1];
-  const inferred = faceValues(spec);
-  const locks = FACE_TRAITS.filter((key) => draft[key] !== null).length;
+  const locks = FACE_REGIONS.flatMap(([region, items]) =>
+    region === "Eyes" ? [] : items.map(([name]) => name),
+  ).filter((key) => draft[key] !== null).length;
   return (
     <Group
       label="Facial features"
@@ -612,10 +676,25 @@ function FaceEditor({
       <Choice
         label="Facial region"
         tip="Pick a part of the face to change. Your edits stay in place as you switch regions."
-        options={FACE_REGIONS.map(([key]) => key)}
+        options={FACE_REGIONS.map(([key]) => key).filter((key) => key !== "Eyes")}
         value={region}
         change={setRegion}
       />
+      <FaceSliders spec={spec} draft={draft} edit={edit} portrait={portrait} items={items} />
+    </Group>
+  );
+}
+
+function FaceSliders({
+  spec,
+  draft,
+  edit,
+  portrait,
+  items,
+}: FaceProps & { items: readonly (readonly [FaceTrait, string])[] }) {
+  const inferred = faceValues(spec);
+  return (
+    <>
       <p className={HELP}>
         Move a slider to lock it. A shift of zero keeps the{" "}
         {portrait ? "portrait" : "generated shape"}. Reset lets it follow the face again.
@@ -657,13 +736,11 @@ function FaceEditor({
           </div>
         );
       })}
-    </Group>
+    </>
   );
 }
 
 type Numeric = { [K in keyof Draft]: Draft[K] extends number ? K : never }[keyof Draft];
-const HAIRCUTS = ["From card", ...HAIR_STYLES] as const;
-const CUSTOM_HAIRCUTS = ["Custom", ...HAIRCUTS] as const;
 const HAIR_DETAILS = [
   "length",
   "sides",
@@ -706,7 +783,9 @@ function pendingBaseline(
   inputs: { [K in FitKey]: Draft[K] | undefined },
 ): Draft {
   let base = original;
-  const before: Partial<Draft> = {};
+  // A length refit creates a temporary hair override. Keep the saved cut
+  // as the comparison point so returning to it also clears the preview.
+  const before: Partial<Draft> = { hairstyle: original.hairstyle };
   const edits: Partial<Draft> = {};
   for (const row of FIT_ORDER) {
     let changed = false;
@@ -743,6 +822,7 @@ export type EditStatus = "unsaved" | "saving" | "review";
  * user-locked overrides.
  */
 export function FigureEditor({
+  shortcut,
   characterId,
   person,
   refit,
@@ -753,6 +833,7 @@ export function FigureEditor({
   appearanceHash,
   onStatus,
 }: {
+  shortcut?: FaceFocus | null;
   characterId: string;
   person: FigurePerson;
   refit: RefitFigure;
@@ -764,6 +845,7 @@ export function FigureEditor({
   onStatus: (id: string, status: EditStatus | null) => void;
 }) {
   const queryClient = useQueryClient();
+  const alongside = useFormFactor() === "desktop";
   const measurements = useRef<HTMLDivElement>(null);
   // Start at the saved portrait's skin, beard and face. Neither preview nor
   // temporary story changes should become the baseline for an edit.
@@ -771,6 +853,18 @@ export function FigureEditor({
     () => applyPortraitFace(person, person.profileSubject?.portraitFace),
     [person],
   );
+  // Resets release just this palette or cut. Resolve the real fallback,
+  // including a portrait sample that may be concealed by a saved edit.
+  const original = useMemo(() => {
+    const locks = person.profileSubject?.overrides;
+    return locks?.hair ||
+      locks?.hairstyle ||
+      locks?.hairCondition ||
+      locks?.hairColour ||
+      locks?.eyeColour
+      ? refit(person, { hairstyle: null, hairCondition: null, hairColour: null, eyeColour: null })
+      : person;
+  }, [person, refit]);
   const [editState, setEditState] = useState<{
     dirty: Partial<Draft>;
     reverted: ReadonlySet<keyof Draft>;
@@ -826,7 +920,30 @@ export function FigureEditor({
   const [pendingFields, setPendingFields] = useState<ReadonlySet<keyof Draft> | null>(null);
   const [saved, setSaved] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // The chosen cut can reveal a portrait colour even on a bald card.
+  // Keep the original cut for resets, and match the palette at the worn length.
+  const defaultHair = original.spec.hair;
+  const length = dirty.length ?? base.length;
+  const source = useMemo(() => {
+    const hair = { ...defaultHair, length };
+    return applyPortraitFace(
+      { ...original, spec: { ...original.spec, hair } },
+      original.profileSubject?.portraitFace,
+    );
+  }, [original, defaultHair, length]);
   const draft: Draft = { ...base, ...dirty };
+  const pigmentSource = (key: "hair" | "eyes") =>
+    source.fit?.[key]
+      ? "Portrait"
+      : source.spec.facts.find((fact) => fact.key === key)?.from === "estimate"
+        ? "Estimated"
+        : "Card";
+  const eyes = draft.eyeColour ?? source.spec.eyes;
+  const hair = draft.hairColour ?? source.spec.hair;
+  const preset =
+    draft.hairstyle === "From card" || draft.hairstyle === "Custom" ? undefined : draft.hairstyle;
+  const shape = preset ? cutFor(preset) : defaultHair;
+  const needed = minimumHairLength(shape.tie, preset ?? defaultHair.style, shape.locks);
   const hasOverrides =
     person.profileSubject?.overrides !== undefined &&
     Object.keys(person.profileSubject.overrides).length > 0;
@@ -839,6 +956,7 @@ export function FigureEditor({
   // The slider and the fitted spec limit each pair for display. Keep the
   // chosen values so lengthening the crown can restore a simultaneous side edit.
   const patch = diffToOverrides(base, draft);
+  const cut = draft.hairstyle === "From card" && patch?.hair ? "Custom" : draft.hairstyle;
 
   const save = useMutation({
     onMutate: () => {
@@ -927,7 +1045,20 @@ export function FigureEditor({
   }, [person.id, status, onStatus]);
 
   const edit = <K extends keyof Draft>(key: K, value: Draft[K]) => {
-    if (previewing) onPreview?.(null);
+    // On wide screens the figure and the swatches share the viewport.
+    // Keep the draft in sight. A phone has an explicit round trip to Preview.
+    if (
+      alongside &&
+      onPreview &&
+      (key === "hairColour" ||
+        key === "eyeColour" ||
+        key === "hairCondition" ||
+        key === "hairstyle")
+    ) {
+      const next = diffToOverrides(base, { ...draft, [key]: value });
+      if (key === "hairstyle" && next) delete next.hair;
+      onPreview(next && Object.keys(next).length ? next : null);
+    } else if (previewing) onPreview?.(null);
     setSaved(false);
     setEditState((prev) => {
       const next = nextDirtyStateAfterEdit(prev, base, key, value, pendingFields);
@@ -1024,7 +1155,7 @@ export function FigureEditor({
           step={step}
           centered={min === -max}
           value={Math.min(max, draft[key])}
-          onValueChange={(v) => edit(key, Number(v.toFixed(2)))}
+          onValueChange={(v) => edit(key, Number(v.toFixed(step < 0.01 ? 3 : 2)))}
         />
       </div>
     );
@@ -1074,6 +1205,11 @@ export function FigureEditor({
         }
         // Until ::details-content opens, the scroller can end halfway through the fields.
         const focus = document.activeElement;
+        if (
+          focus?.hasAttribute("data-look-shortcut") ||
+          (focus && editor.contains(focus) && !focus.closest("summary"))
+        )
+          return;
         const opening = editor
           .getAnimations({ subtree: true })
           .filter((animation) => animation instanceof CSSTransition)
@@ -1274,18 +1410,60 @@ export function FigureEditor({
           {details(draft.anatomy)}
         </Group>
         <FaceEditor spec={spec} portrait={!!fit} draft={draft} edit={edit} />
-        <Group label="Hair" summary={draft.hairstyle}>
-          <Choice
-            label="Hairstyle"
-            tip="A new cut replaces earlier hair adjustments. Choose From card to restore the original style."
-            options={base.hairstyle === "Custom" ? CUSTOM_HAIRCUTS : HAIRCUTS}
-            changed={draft.hairstyle !== base.hairstyle}
-            value={draft.hairstyle}
-            change={(v) => edit("hairstyle", v)}
+        <Group
+          label="Eyes"
+          summary={describeEyes(eyes)}
+          sample={<EyeSwatch eyes={eyes} />}
+          request={shortcut?.feature === "Eyes" ? shortcut.nonce : undefined}
+        >
+          <EyeColours
+            base={source.spec.eyes}
+            value={draft.eyeColour}
+            source={pigmentSource("eyes")}
+            change={(next) => edit("eyeColour", next)}
           />
+          <div className="mt-1 border-rush border-t pt-3 font-medium text-note text-ink">
+            Lashes, iris & pupil
+          </div>
+          <FaceSliders
+            spec={spec}
+            draft={draft}
+            edit={edit}
+            portrait={!!fit}
+            items={eyeFields.filter(([name]) => irisFields.has(name))}
+          />
+          <Group label="Shape & lids" summary="Opening, tilt & folds">
+            <FaceSliders
+              spec={spec}
+              draft={draft}
+              edit={edit}
+              portrait={!!fit}
+              items={eyeFields.filter(([name]) => !irisFields.has(name))}
+            />
+          </Group>
+        </Group>
+        <Group
+          label="Hair"
+          summary={cut === "From card" ? cutName(defaultHair) : cut}
+          sample={draft.length > 0 && <HairSwatch hair={hair} />}
+          request={shortcut?.feature === "Hair" ? shortcut.nonce : undefined}
+        >
+          <div className="grid min-w-0 gap-1">
+            <Caption
+              label="Hairstyle"
+              tip="Choosing a new cut replaces previous length and styling adjustments. Your colour stays in place."
+              changed={draft.hairstyle !== base.hairstyle}
+            />
+            <CutPicker
+              value={cut}
+              original={cutName(defaultHair)}
+              custom={cut === "Custom" || base.hairstyle === "Custom"}
+              change={(v) => edit("hairstyle", v)}
+            />
+          </div>
           {draft.hairstyle !== "Shaved" && (
             <>
-              {onPreview && onStyle && draft.length >= 0.01 && (
+              {onPreview && onStyle && draft.length > 0 && (
                 <Button
                   variant="outline"
                   disabled={save.isPending}
@@ -1320,10 +1498,23 @@ export function FigureEditor({
                   Style hair on figure
                 </Button>
               )}
+              <HairColours
+                base={source.spec.hair}
+                value={draft.hairColour}
+                source={pigmentSource("hair")}
+                change={(next) => edit("hairColour", next)}
+              />
               <Choice
                 label="Hair condition"
                 tip="Change how the strands hang, clump and catch the light."
                 options={CONDITIONS}
+                labels={{
+                  "From card": `${defaultHair.condition ?? "Dry"} · From card`,
+                  Dry: "Dry",
+                  Breezy: "Breezy",
+                  Wet: "Wet",
+                  "Wind and rain": "Wind and rain",
+                }}
                 changed={draft.hairCondition !== base.hairCondition}
                 value={draft.hairCondition}
                 change={(v) => edit("hairCondition", v)}
@@ -1334,8 +1525,13 @@ export function FigureEditor({
                 "Shorten the hair from the crown or set it to zero to shave it. Ties and braids loosen on short cuts and return as the hair grows.",
                 0,
                 1.2,
-                0.01,
-                `${Math.round(draft.length * 100)} cm`,
+                lengthStep(base.length),
+                strandLength(draft.length),
+              )}
+              {draft.length < needed && (
+                <p className={HELP} role="status">
+                  Grow the crown to {strandLength(needed)} to restore this style.
+                </p>
               )}
               {draft.length > 0 &&
                 draft.canTrimSides &&
@@ -1345,8 +1541,8 @@ export function FigureEditor({
                   "Trim the sides and nape up to the length of the crown. Tied styles show this best with very short sides.",
                   0,
                   draft.length,
-                  0.01,
-                  `${Math.round(Math.min(draft.sides, draft.length) * 100)} cm`,
+                  Math.min(lengthStep(base.sides), lengthStep(draft.length)),
+                  strandLength(Math.min(draft.sides, draft.length)),
                 )}
               {slider("curl", "Curl", "Go from straight strands to tight coils.")}
               {slider("volume", "Volume", "Give the hair more body and lift.")}
@@ -1370,6 +1566,33 @@ export function FigureEditor({
                   change={(v) => edit("fringe", v === "On")}
                 />
               </div>
+              <Group label="Strand properties" summary="Fibre, oil & static">
+                <FibreSettings
+                  hair={{
+                    ...spec.hair,
+                    volume: draft.volume,
+                    curl: draft.curl,
+                    mess: draft.mess,
+                    dressing: { ...defaultHair.dressing, ...draft.dressing },
+                  }}
+                  dressing={draft.dressing}
+                  change={(next) => edit("dressing", next)}
+                />
+                {(draft.dressing.diameter !== undefined ||
+                  draft.dressing.oil !== undefined ||
+                  draft.dressing.charge !== undefined) && (
+                  <Button
+                    size="text"
+                    variant="quiet"
+                    onClick={() => {
+                      const { diameter, oil, charge, ...other } = draft.dressing;
+                      edit("dressing", other);
+                    }}
+                  >
+                    Reset strand properties
+                  </Button>
+                )}
+              </Group>
             </>
           )}
           <Choice

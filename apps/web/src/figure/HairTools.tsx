@@ -140,6 +140,46 @@ function Setting({
   );
 }
 
+/** Show the effective material, but submit only the user's own changes. */
+export function FibreSettings({
+  hair,
+  dressing,
+  change,
+}: {
+  hair: FigureHair;
+  dressing: HairDressing;
+  change: (next: HairDressing) => void;
+}) {
+  const { diameter, oil, staticCharge } = fibreOf(hair);
+  return (
+    <>
+      <Setting
+        label="Fibre diameter"
+        value={Math.round(diameter)}
+        unit=" µm"
+        {...DRESSING_LIMITS.diameter}
+        change={(n) => change({ ...dressing, diameter: n })}
+      />
+      <Setting
+        label="Surface oil"
+        value={Math.round(oil * 100)}
+        unit="%"
+        min={0}
+        max={100}
+        change={(n) => change({ ...dressing, oil: n / 100 })}
+      />
+      <Setting
+        label="Static charge"
+        value={Math.round(staticCharge * 100)}
+        unit="%"
+        min={0}
+        max={100}
+        change={(n) => change({ ...dressing, charge: n / 100 })}
+      />
+    </>
+  );
+}
+
 const trigger = buttonVariants({
   variant: "quiet",
   size: "text",
@@ -176,7 +216,6 @@ export function HairTools({
   const { dressing } = present;
   const { strokes = [] } = dressing;
   const full = strokes.length >= DRESSING_LIMITS.strokes;
-  const { diameter, oil, staticCharge } = fibreOf(hair);
   const tied = hair.tie === "ponytail" || hair.tie === "twintails" || hair.tie === "bun";
   const tie = tieOf(hair, 1);
   const tooShort = (tool: Tool) => (tool === "pin" || tool === "tie") && hair.length <= PIN_LENGTH;
@@ -378,29 +417,7 @@ export function HairTools({
                 />
               </>
             )}
-            <Setting
-              label="Fibre diameter"
-              value={Math.round(diameter)}
-              unit=" µm"
-              {...DRESSING_LIMITS.diameter}
-              change={(n) => change({ ...dressing, diameter: n })}
-            />
-            <Setting
-              label="Surface oil"
-              value={Math.round(oil * 100)}
-              unit="%"
-              min={0}
-              max={100}
-              change={(n) => change({ ...dressing, oil: n / 100 })}
-            />
-            <Setting
-              label="Static charge"
-              value={Math.round(staticCharge * 100)}
-              unit="%"
-              min={0}
-              max={100}
-              change={(n) => change({ ...dressing, charge: n / 100 })}
-            />
+            <FibreSettings hair={hair} dressing={dressing} change={change} />
             <div className="flex items-center gap-1 border-rush border-t pt-2">
               <Button
                 variant="outline"
