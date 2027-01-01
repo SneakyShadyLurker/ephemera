@@ -61,6 +61,7 @@ export function Presence({
   const framed = useStoryPortrait();
   const scenes = useSceneColumn(anchorId, framed);
   const below = useBelowPlate();
+  const band = useReplyRoom(banded && !streaming);
   const inReply = anchorId !== undefined;
   if (character === undefined) return null;
   const name = character.name;
@@ -102,7 +103,13 @@ export function Presence({
   if (banded) {
     return (
       <>
-        <div key={character.id} data-presence="" data-stage-band={view} className="stage-band">
+        <div
+          key={character.id}
+          ref={band}
+          data-presence=""
+          data-stage-band={view}
+          className="stage-band"
+        >
           <StageSlot />
           {art && <div className="absolute inset-s-0 top-1/2 -translate-y-1/2">{art}</div>}
         </div>
@@ -208,10 +215,49 @@ function FigureNote({ className }: { className: string }) {
       Set up the figure
     </ChatFigureLink>
   ) : (
-    <Button size="text" className={cn("arrive", className)} onClick={reopen}>
-      Show the figure
-    </Button>
+    <div className={cn("arrive grid justify-items-center text-center", className)}>
+      <p className="text-note text-reed">The 3D preview stopped.</p>
+      <Button size="text" onClick={reopen}>
+        Show the figure
+      </Button>
+    </div>
   );
+}
+
+/**
+ * When Session moves the figure over a short reply, fit both under the
+ * nameplate without moving the reader. A long reply keeps a full-size
+ * figure to scroll back to. Never chase the growing text during a stream.
+ */
+function useReplyRoom(enabled: boolean) {
+  const [band, setBand] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (!band || !enabled) return;
+    const turn = band.closest<HTMLElement>("[data-message]");
+    const story = turn?.closest<HTMLElement>('[role="log"] > div');
+    const frame = story?.firstElementChild;
+    if (!turn || !story || !frame) return;
+    const measureRoom = () => {
+      const style = getComputedStyle(frame);
+      const padding = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
+      const rest = turn.getBoundingClientRect().height - band.getBoundingClientRect().height;
+      const room = Math.floor(story.clientHeight - padding - rest);
+      // Below 13rem there's too little figure left above the camera controls.
+      const next = room >= 13 * Number.parseFloat(style.fontSize) ? `${room}px` : "";
+      if (band.style.getPropertyValue("--room") !== next) band.style.setProperty("--room", next);
+    };
+    measureRoom();
+    // Fit on placement, reply completion and changes to the story viewport.
+    // Following the turn's own height would resize the canvas on every
+    // frame of a reasoning disclosure and every line of an edit.
+    const observer = new ResizeObserver(measureRoom);
+    observer.observe(story);
+    return () => {
+      observer.disconnect();
+      band.style.removeProperty("--room");
+    };
+  }, [band, enabled]);
+  return setBand;
 }
 
 /** Tells the column how tall the nameplate over it is, as `--plate`; a long name wraps to two lines. */

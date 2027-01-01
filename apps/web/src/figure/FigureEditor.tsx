@@ -35,8 +35,17 @@ import {
   type VulvaShape,
 } from "@ephemera/core";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useMemo, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { motionMs } from "@/app/motion-tokens.ts";
+import { scrollBehavior } from "@/app/reduced-motion.ts";
 import { CheckIcon, InfoIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { DisclosureChevron, SUMMARY_LINE, Unfold } from "@/components/ui/disclosure";
@@ -446,21 +455,43 @@ function Group({
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  // Near the end of the editor there is no room to scroll until Unfold
+  // has grown. Measure the panel, including when reduced motion skips growth.
+  const reveal = useCallback(
+    (fields: HTMLDivElement | null) => {
+      const panel = fields?.parentElement;
+      if (!open || !fields || !panel) return;
+      const focus = document.activeElement;
+      const observer = new ResizeObserver(() => {
+        if (!panel.clientHeight || panel.clientHeight < fields.offsetHeight) return;
+        observer.disconnect();
+        if (document.activeElement === focus)
+          trigger.current?.scrollIntoView({ block: "nearest", behavior: scrollBehavior() });
+      });
+      observer.observe(panel);
+      return () => observer.disconnect();
+    },
+    [open],
+  );
   return (
     <div className="min-w-0 border-rush border-t">
       <button
+        ref={trigger}
         type="button"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
-        className="row -mx-1.5 flex min-h-12 w-[calc(100%+0.75rem)] items-center gap-2 rounded-md px-1.5 text-left touch:min-h-14"
+        className="row -mx-1.5 flex min-h-12 w-[calc(100%+0.75rem)] scroll-mb-48 items-center gap-2 rounded-md px-1.5 text-left touch:min-h-14 short:scroll-mb-12"
       >
         <span className="shrink-0 font-medium text-ink text-ui">{label}</span>
         <span className="ml-auto truncate text-note text-reed">{summary}</span>
         <DisclosureChevron className="text-reed" />
       </button>
       <Unfold show={open} id={id}>
-        <div className="grid min-w-0 gap-2 px-1 pt-1 pb-4">{children}</div>
+        <div ref={reveal} className="grid min-w-0 gap-2 px-1 pt-1 pb-4">
+          {children}
+        </div>
       </Unfold>
     </div>
   );
@@ -682,6 +713,8 @@ function pendingBaseline(
   return base;
 }
 
+export type EditStatus = "unsaved" | "saving" | "review";
+
 /**
  * Unobtrusive collapsible anatomy adjuster for one person. Keeps only sparse
  * dirty edits in local state so incoming extraction updates refresh untouched
@@ -696,6 +729,7 @@ export function FigureEditor({
   onPreview,
   revision,
   appearanceHash,
+  onStatus,
 }: {
   characterId: string;
   person: FigurePerson;
@@ -703,9 +737,11 @@ export function FigureEditor({
   previewing: boolean;
   onPreview: ((patch: FigureUserOverrides | null, trigger?: HTMLElement) => void) | undefined;
   revision: number;
-  appearanceHash: string;
+  appearanceHash: string | null;
+  onStatus: (id: string, status: EditStatus | null) => void;
 }) {
   const queryClient = useQueryClient();
+  const measurements = useRef<HTMLDivElement>(null);
   // Start at the saved portrait's skin, beard and face. Neither preview nor
   // temporary story changes should become the baseline for an edit.
   const { spec, fit } = useMemo(
@@ -782,7 +818,12 @@ export function FigureEditor({
   const patch = diffToOverrides(base, draft);
 
   const save = useMutation({
+    onMutate: () => {
+      setSaved(false);
+      setNotice(null);
+    },
     mutationFn: async (mode: "apply" | "reset") => {
+      if (appearanceHash === null) return null;
       const submitted = { ...dirty };
       const submittedHash = appearanceHash;
       if (mode === "reset") {
@@ -853,6 +894,15 @@ export function FigureEditor({
     },
   });
 
+  // A failed reset has no draft. Keep its notice through a person switch
+  // or a pending navigation until the user can see and acknowledge it.
+  const status = save.isPending ? "saving" : patch ? "unsaved" : notice ? "review" : null;
+  useLayoutEffect(() => {
+    if (status === null) return;
+    onStatus(person.id, status);
+    return () => onStatus(person.id, null);
+  }, [person.id, status, onStatus]);
+
   const edit = <K extends keyof Draft>(key: K, value: Draft[K]) => {
     if (previewing) onPreview?.(null);
     setSaved(false);
@@ -882,7 +932,8 @@ export function FigureEditor({
         <NumberField
           label={`${person.name} ${name}`}
           title={tip}
-          inputClassName="px-0"
+          inputMode="numeric"
+          inputClassName="scroll-mb-4 px-0"
           min={min}
           max={max}
           step={key === "breast" ? 25 : 1}
@@ -987,7 +1038,22 @@ export function FigureEditor({
   return (
     <details
       onToggle={(event) => {
-        if (!event.currentTarget.open && previewing) onPreview?.(null);
+        const editor = event.currentTarget;
+        if (!editor.open) {
+          setSaved(false);
+          if (previewing) onPreview?.(null);
+          return;
+        }
+        // Until ::details-content opens, the scroller can end halfway through the fields.
+        const focus = document.activeElement;
+        const opening = editor
+          .getAnimations({ subtree: true })
+          .filter((animation) => animation instanceof CSSTransition)
+          .map((animation) => animation.finished);
+        void Promise.allSettled(opening).then(() => {
+          if (editor.open && document.activeElement === focus)
+            measurements.current?.scrollIntoView({ block: "nearest", behavior: scrollBehavior() });
+        });
       }}
       className="disclosure min-w-0 border-rush border-t pt-1.5"
     >
@@ -997,7 +1063,10 @@ export function FigureEditor({
         {patch && <span className="ml-auto text-dusk text-meta">Unsaved</span>}
       </summary>
       <div className="@container grid min-w-0 pt-1">
-        <div className="grid grid-cols-3 gap-2 pb-4 touch:grid-cols-2 touch:[&>:first-child]:col-span-2 @max-[18.5rem]:grid-cols-1 @max-[18.5rem]:[&>:first-child]:col-span-1">
+        <div
+          ref={measurements}
+          className="grid grid-cols-3 items-end gap-2 pb-4 touch:grid-cols-2 touch:[&>:first-child]:col-span-2 @max-[18.5rem]:grid-cols-1 @max-[18.5rem]:[&>:first-child]:col-span-1"
+        >
           {numberField(
             "age",
             "Age",
@@ -1313,7 +1382,13 @@ export function FigureEditor({
           )}
           {slider("bodyScars", "Body scars", "Make more fine, healed scars visible on the body.")}
         </Group>
-        <div className="sticky bottom-0 z-10 grid gap-2 border-rush border-t bg-canvas py-2">
+        <div
+          className={cn(
+            "grid gap-2 border-rush border-t bg-canvas py-2",
+            (status || saved) &&
+              "sticky bottom-0 z-10 short:py-1 [[data-soft-keyboard]_&]:static touch:[details:has(input[inputmode=numeric]:focus)_&]:static",
+          )}
+        >
           <div className="flex flex-wrap items-center gap-2">
             {patch ? (
               <Button
@@ -1333,7 +1408,7 @@ export function FigureEditor({
                 <Button
                   size="text"
                   variant="quiet"
-                  disabled={save.isPending}
+                  disabled={save.isPending || appearanceHash === null}
                   onClick={() => save.mutate("reset")}
                 >
                   Reset to card
@@ -1351,21 +1426,38 @@ export function FigureEditor({
                 {previewing ? "Show saved" : "Preview"}
               </Button>
             )}
-            <Button
-              className="ml-auto min-w-20"
-              variant="primary"
-              disabled={!patch || save.isPending}
-              onClick={() => save.mutate("apply")}
-            >
-              {save.isPending ? "Saving" : "Apply"}
-            </Button>
+            {status === "review" ? (
+              <Button className="ml-auto" variant="outline" onClick={() => setNotice(null)}>
+                Dismiss
+              </Button>
+            ) : (
+              <Button
+                className="ml-auto min-w-20"
+                variant="primary"
+                disabled={!patch || save.isPending || appearanceHash === null}
+                onClick={() => save.mutate("apply")}
+              >
+                {save.isPending ? "Saving" : "Apply"}
+              </Button>
+            )}
           </div>
-          {notice ? (
+          {appearanceHash === null ? (
+            <p role="status" className={HELP}>
+              Waiting for matching card measurements before saving.
+            </p>
+          ) : notice ? (
             <p role="alert" className={cn(HELP, "text-ink")}>
               {notice}
             </p>
           ) : (
-            <p role="status" className={cn(HELP, "flex items-center gap-1.5")}>
+            <p
+              role="status"
+              className={cn(
+                HELP,
+                "flex items-center gap-1.5",
+                patch && !previewing && "short:sr-only",
+              )}
+            >
               {previewing ? (
                 "Preview only. Apply to save to this card."
               ) : saved && !patch ? (

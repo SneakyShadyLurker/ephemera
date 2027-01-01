@@ -379,6 +379,11 @@ buttons held together, or hold Alt while dragging. Scroll or pinch to zoom.
 Use Shift-drag, right-drag or two fingers to pan. **Front**, **Side**,
 **Back** and **Face** turn and frame the figures for you.
 
+On touch screens with measurements below the figure, swipe up over the
+figure to reach them. Open **Controls** for the camera views, motion,
+state and rendering options. Turn on **Free drag** there to tilt and
+pull in any direction.
+
 In **Settings > 3D**, choose **Default pose** for the opening animation
 and **Starting view** for the camera. **Automatic** uses the usual framing
 for that pose. Choose **Front**, **Side**, **Back** or **Face** to open
@@ -413,6 +418,8 @@ presets each set their own shape on both sides. Sliders show the chosen
 shape before you apply it.
 
 Choose **Preview** to try your changes in 3D and **Show saved** to compare.
+Switching people ends the preview and keeps each person's draft. A dot
+marks people with pending changes. Leaving asks before dropping those edits.
 **Discard** drops unsaved edits. **Apply** saves them to this person's
 figure on the card. They stay in place when you reopen the card or refresh
 the reading. **Reset to card** clears all your anatomy edits for that
@@ -619,7 +626,9 @@ vertical swipe over the band scroll the story. On a touchscreen, select
 **Free drag** to move in all directions over the figure. The controls
 over the figure let you turn it, open its page and choose who appears
 in a group. **Standing** opens with everyone together. For other motions,
-a group of more than three opens on its first person. Pose and starting
+a group of more than three opens on its first person. Your choice of who
+appears follows you between the chat and its figure page until you clear
+the chat or reload the tab. Pose and starting
 view come from **Settings > 3D**, and current changes in the story apply as
 they do on the figure's page.
 

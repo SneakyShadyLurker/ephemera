@@ -1201,9 +1201,10 @@
   & [data-stage-bar] {
     position: absolute;
     bottom: 1.25rem;
-    left: 50%;
+    /* The pool of light can extend under the story. Its buttons cannot. */
+    left: calc(50% + (var(--bar-start, 0rem) - var(--bar-end, 0rem)) / 2);
     width: max-content;
-    max-width: calc(100% - 1rem);
+    max-width: calc(100% - var(--reach, 0rem) - 1rem);
     display: flex;
     gap: 0.125rem;
     padding: 0.125rem;
@@ -1221,8 +1222,8 @@
     @variant touch {
       bottom: 0.75rem;
       left: auto;
-      inset-inline-end: 0.75rem;
-      max-width: calc(100% - 1.5rem);
+      inset-inline-end: calc(0.75rem + var(--bar-end, 0rem));
+      max-width: calc(100% - var(--reach, 0rem) - 1.5rem);
       justify-content: end;
       flex-wrap: wrap;
       /* Keep the selector and both turns together. A third line of
@@ -1363,6 +1364,7 @@
     width: calc(var(--stage) + var(--reach));
   }
   &[data-side="start"] {
+    --bar-end: var(--reach);
     --hold: auto 0;
     --pool-x: 54%;
     --pool-at: 47% 53%;
@@ -1372,6 +1374,7 @@
     margin-inline-end: calc(-1 * var(--reach));
   }
   &[data-side="end"] {
+    --bar-start: var(--reach);
     --hold: 0 auto;
     --pool-x: 52%;
     --pool-at: 56% 53%;
@@ -1430,7 +1433,7 @@ main[data-beside-stage] {
  * of a bar at its foot that a band has no room for.
  */
 @utility stage-band {
-  --band: min(90cqi, 27rem, var(--most, 58dvh));
+  --band: min(90cqi, 27rem, var(--most, 58dvh), var(--room, 100dvh));
   --below: 2.75rem;
   --pool-x: 54%;
   --pool-y: 80%;
@@ -1461,7 +1464,7 @@ main[data-beside-stage] {
     inset-inline: var(--margin);
   }
   &[data-stage-band="both"] {
-    --band: min(74cqi, 20rem, var(--most, 52dvh));
+    --band: min(74cqi, 20rem, var(--most, 52dvh), var(--room, 100dvh));
     /* The portrait at the band's start, clear of its edges; the figure in what is left. */
     --leaf: min(8.25rem, 36cqi, (var(--band) - 3rem) * 2 / 3);
     --pool-x: 60%;

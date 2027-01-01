@@ -443,6 +443,36 @@ test("the chat keeps one figure through its replies, beside the story and over i
     expect(await stage.locator("canvas").evaluate((now, was) => now === was, canvas)).toBe(true);
     expect(await devices()).toBe(opened);
   };
+
+  // The light can reach under the story, but even the outer edges of
+  // the toolbar must still take clicks in the narrow side column.
+  await page.setViewportSize({ width: 1200, height: 768 });
+  for (const colorScheme of ["dark", "light"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await stage.hover();
+    await expect
+      .poll(() =>
+        stage.locator("[data-stage-bar]").evaluate((bar) => {
+          const bounds = bar.getBoundingClientRect();
+          return [...bar.querySelectorAll("a,button")].every((control) => {
+            const { left, right, top, height } = control.getBoundingClientRect();
+            return (
+              !height ||
+              (left >= bounds.left &&
+                right <= bounds.right &&
+                [left + 3, right - 3].every((x) =>
+                  control.contains(document.elementFromPoint(x, top + height / 2)),
+                ))
+            );
+          });
+        }),
+      )
+      .toBe(true);
+  }
+  await page.emulateMedia({ colorScheme: null });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await kept("side");
+
   await send(page, "First.");
   await expect(lastReply(page)).toHaveAttribute("data-status", "complete", { timeout: 15_000 });
 
@@ -505,4 +535,17 @@ test("the chat keeps one figure through its replies, beside the story and over i
     await expect(control).toBeInViewport({ ratio: 1 });
     await expect.poll(async () => (await control.boundingBox())?.width).toBeGreaterThanOrEqual(44);
   }
+
+  await button(page, "Who is shown").click();
+  await page.getByRole("menuitemradio", { name: SHEET_MAN }).click();
+  await stage.getByRole("link", { name: "Open figure" }).click();
+  await ready(page);
+  await expect(button(page, SHEET_MAN)).toHaveAttribute("aria-pressed", "true");
+  await button(page, "Controls").click();
+  await button(page, "Free drag").click();
+  await button(page, "Close controls").click();
+  await expect(plate(page).locator("canvas")).toHaveCSS("touch-action", "none");
+  await button(page, SHEET_WOMAN).click();
+  await page.getByRole("link", { name: "Back to chat" }).click();
+  await expect(button(page, "Who is shown")).toHaveText(SHEET_WOMAN, { timeout: 40_000 });
 });
