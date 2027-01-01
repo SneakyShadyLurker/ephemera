@@ -153,6 +153,7 @@ const cross = (a: Vec, b: Vec): Vec => [
 ];
 
 const IDENTITY_Q: Quat = [0, 0, 0, 1];
+const ZERO_V: Vec = [0, 0, 0];
 
 /** Unit quaternion from axis and angle (radians). */
 function quatAxisAngle(axis: Vec, angle: number): Quat {
@@ -236,33 +237,6 @@ export function quatRotate(q: Quat, v: Vec): Vec {
     vy + qw * ty + (qz * tx - qx * tz),
     vz + qw * tz + (qx * ty - qy * tx),
   ];
-}
-
-/**
- * Exact Swing-Twist decomposition of unit quaternion `q` about unit bone axis `axis`:
- * returns `{ swing, twist, twistAngle }` such that `q === quatMul(swing, twist)`.
- */
-function swingTwist(q: Quat, axis: Vec): { swing: Quat; twist: Quat; twistAngle: number } {
-  const proj = q[0] * axis[0] + q[1] * axis[1] + q[2] * axis[2];
-  let tx = axis[0] * proj;
-  let ty = axis[1] * proj;
-  let tz = axis[2] * proj;
-  let tw = q[3];
-  const len = Math.hypot(tx, ty, tz, tw);
-  if (len < 1e-8) {
-    return { swing: q, twist: IDENTITY_Q, twistAngle: 0 };
-  }
-  const sign = tw < 0 ? -1 : 1;
-  const inv = sign / len;
-  tx *= inv;
-  ty *= inv;
-  tz *= inv;
-  tw *= inv;
-  const twist: Quat = [tx, ty, tz, tw];
-  const swing = quatMul(q, quatConj(twist));
-  const twistSin = tx * axis[0] + ty * axis[1] + tz * axis[2];
-  const twistAngle = 2 * Math.atan2(twistSin, tw);
-  return { swing, twist, twistAngle };
 }
 
 /** Converts a rigid transform `(q, t)` (`p' = q*p*q^-1 + t`) to unit dual quaternion `(qr, qd)`. */
@@ -593,6 +567,31 @@ export class Poser {
   readonly twist: TwistSkinning;
   private readonly jointMap: ReadonlyMap<string, number>;
   private readonly fingers: readonly number[][];
+  private readonly jHips: number;
+  private readonly jLeftEye: number;
+  private readonly jRightEye: number;
+  private readonly jDriver: readonly [
+    lArm: number,
+    rArm: number,
+    lElb: number,
+    rElb: number,
+    lLeg: number,
+    rLeg: number,
+    lKnee: number,
+    rKnee: number,
+    sp1: number,
+    sp2: number,
+    sp3: number,
+  ];
+  // Reusable per-instance scratch arrays eliminating ~450 tiny JS array allocations per frame.
+  private readonly scratchLocalQ: Quat[];
+  private readonly scratchDelta: Vec[];
+  private readonly activeWorldQ: Quat[];
+  private readonly activeWorldT: Vec[];
+  private readonly scratchWorldQ: [number, number, number, number][];
+  private readonly scratchWorldT: [number, number, number][];
+  private readonly scratchEffQ: [number, number, number, number][];
+  private readonly scratchEffT: [number, number, number][];
 
   constructor(model: BodyModel) {
     this.model = model;
@@ -602,6 +601,32 @@ export class Poser {
       map.set(model.jointNames[idx]!, idx);
     }
     this.jointMap = map;
+    this.jHips = map.get("hips") ?? 0;
+    this.jLeftEye = map.get("left_eye") ?? -1;
+    this.jRightEye = map.get("right_eye") ?? -1;
+    const j = (name: string) => map.get(name) ?? 0;
+    this.jDriver = [
+      j("left_arm"),
+      j("right_arm"),
+      j("left_elbow"),
+      j("right_elbow"),
+      j("left_leg"),
+      j("right_leg"),
+      j("left_knee"),
+      j("right_knee"),
+      j("spine_1"),
+      j("spine_2"),
+      j("spine_3"),
+    ];
+    const count = model.jointNames.length;
+    this.scratchLocalQ = Array.from({ length: count }, () => IDENTITY_Q);
+    this.scratchDelta = Array.from({ length: count }, () => ZERO_V);
+    this.scratchWorldQ = Array.from({ length: count }, () => [0, 0, 0, 1]);
+    this.scratchWorldT = Array.from({ length: count }, () => [0, 0, 0]);
+    this.activeWorldQ = this.scratchWorldQ.slice();
+    this.activeWorldT = this.scratchWorldT.slice();
+    this.scratchEffQ = Array.from({ length: count }, () => [0, 0, 0, 1]);
+    this.scratchEffT = Array.from({ length: count }, () => [0, 0, 0]);
     this.fingers = ["left", "right"].map((side) =>
       Object.entries(CURL).flatMap(([finger, angles]) =>
         finger === "thumb" ? [] : angles.map((_, i) => map.get(`${side}_hand_${finger}_${i + 1}`)!),
@@ -998,8 +1023,12 @@ export class Poser {
       drivers: new Float32Array(DRIVER_COUNT),
     };
 
-    const localQ: Quat[] = baseQuats.slice();
-    const deltaAngle: Vec[] = Array.from({ length: count }, () => [0, 0, 0]);
+    const localQ = this.scratchLocalQ;
+    const deltaAngle = this.scratchDelta;
+    for (let j = 0; j < count; j++) {
+      localQ[j] = baseQuats[j]!;
+      deltaAngle[j] = ZERO_V;
+    }
     if (frame !== null) {
       for (const [name, vec] of frame.rotations) {
         const idx = this.jointMap.get(name);
@@ -1016,24 +1045,26 @@ export class Poser {
         }
       }
       if (frame.rootYaw !== undefined && Math.abs(frame.rootYaw) > 1e-6) {
-        const hipsIdx = this.jointMap.get("hips");
-        if (hipsIdx !== undefined) {
-          localQ[hipsIdx] = quatMul(quatAxisAngle([0, 1, 0], frame.rootYaw), localQ[hipsIdx]!);
-        }
+        const hipsIdx = this.jHips;
+        localQ[hipsIdx] = quatMul(quatAxisAngle([0, 1, 0], frame.rootYaw), localQ[hipsIdx]!);
       }
       if (Math.abs(frame.gazeYaw) > 1e-5 || Math.abs(frame.gazePitch) > 1e-5) {
         // Bring the two optical axes to the same fixation, roughly two metres ahead.
         const pitch = quatAxisAngle([1, 0, 0], frame.gazePitch);
-        for (const eyeName of ["left_eye", "right_eye"] as const) {
-          const idx = this.jointMap.get(eyeName);
-          if (idx === undefined) continue;
-          const yaw = frame.gazeYaw - Math.atan2(J[3 * idx]!, 2);
-          localQ[idx] = quatMul(quatMul(quatAxisAngle([0, 1, 0], yaw), pitch), localQ[idx]!);
+        const lIdx = this.jLeftEye;
+        if (lIdx >= 0) {
+          const yaw = frame.gazeYaw - Math.atan2(J[3 * lIdx]!, 2);
+          localQ[lIdx] = quatMul(quatMul(quatAxisAngle([0, 1, 0], yaw), pitch), localQ[lIdx]!);
+        }
+        const rIdx = this.jRightEye;
+        if (rIdx >= 0) {
+          const yaw = frame.gazeYaw - Math.atan2(J[3 * rIdx]!, 2);
+          localQ[rIdx] = quatMul(quatMul(quatAxisAngle([0, 1, 0], yaw), pitch), localQ[rIdx]!);
         }
       }
     }
 
-    const hips = this.jointMap.get("hips")!;
+    const hips = this.jHips;
     // An unkeyed limb need not brace the entire body in the standing
     // stance. Let the lower arm settle and the feet relax. Explicit
     // limb keys, planted steps and gestures always own their joints.
@@ -1116,10 +1147,14 @@ export class Poser {
       }
 
     // 1. Forward kinematics over all 64 control joints in world rigid-transform form `(q_w, t_w)`.
-    const worldQ: Quat[] = new Array<Quat>(count);
-    const worldT: Vec[] = new Array<Vec>(count);
+    const worldQ = this.activeWorldQ;
+    const worldT = this.activeWorldT;
     const hold = frame?.hipHold;
     const reachingArm = hold?.side === "right" ? "right_arm" : "left_arm";
+    const heading = frame?.heading ?? 0;
+    const headHalf = 0.5 * heading;
+    const headSin = heading ? Math.sin(headHalf) : 0;
+    const headCos = heading ? Math.cos(headHalf) : 1;
     for (let j = 0; j < count; j++) {
       if (hold && jointNames[j] === reachingArm) {
         this.reachHip(J, baseQuats, localQ, deltaAngle, hold, worldQ, worldT);
@@ -1130,33 +1165,70 @@ export class Poser {
         deltaAngle[j] = rotationVector(quatMul(localQ[j]!, quatConj(baseQuats[j]!)));
       }
       const q = localQ[j]!;
+      const qx = q[0],
+        qy = q[1],
+        qz = q[2],
+        qw = q[3];
       const jx = J[3 * j]!;
       const jy = J[3 * j + 1]!;
       const jz = J[3 * j + 2]!;
-      const rj = quatRotate(q, [jx, jy, jz]);
-      const lx = jx - rj[0];
-      const ly = jy - rj[1];
-      const lz = jz - rj[2];
+      // Inline rj = quatRotate(q, [jx, jy, jz])
+      const rtx = 2 * (qy * jz - qz * jy);
+      const rty = 2 * (qz * jx - qx * jz);
+      const rtz = 2 * (qx * jy - qy * jx);
+      const lx = jx - (jx + qw * rtx + (qy * rtz - qz * rty));
+      const ly = jy - (jy + qw * rty + (qz * rtx - qx * rtz));
+      const lz = jz - (jz + qw * rtz + (qx * rty - qy * rtx));
       const parent = parents[j]!;
+      const wq = this.scratchWorldQ[j]!;
+      const wt = this.scratchWorldT[j]!;
       if (parent < 0) {
         // Solve footprints in the clip's frame first. Turn the whole stride,
         // including its translation, before building any world-space targets.
-        const t: Vec = [lx + rootDx, ly + rootDy, lz + rootDz];
-        if (frame?.heading) {
-          const turn = quatAxisAngle([0, 1, 0], frame.heading);
-          worldQ[j] = quatMul(turn, q);
-          worldT[j] = quatRotate(turn, t);
+        const tx = lx + rootDx;
+        const ty = ly + rootDy;
+        const tz = lz + rootDz;
+        if (heading) {
+          // turn = [0, headSin, 0, headCos]
+          wq[0] = headCos * qx + headSin * qz;
+          wq[1] = headCos * qy + headSin * qw;
+          wq[2] = headCos * qz - headSin * qx;
+          wq[3] = headCos * qw - headSin * qy;
+          const ttx = 2 * headSin * tz;
+          const ttz = -2 * headSin * tx;
+          wt[0] = tx + headCos * ttx + headSin * ttz;
+          wt[1] = ty;
+          wt[2] = tz + headCos * ttz - headSin * ttx;
         } else {
-          worldQ[j] = q;
-          worldT[j] = t;
+          wq[0] = qx;
+          wq[1] = qy;
+          wq[2] = qz;
+          wq[3] = qw;
+          wt[0] = tx;
+          wt[1] = ty;
+          wt[2] = tz;
         }
       } else {
         const pq = worldQ[parent]!;
         const pt = worldT[parent]!;
-        const rotatedL = quatRotate(pq, [lx, ly, lz]);
-        worldQ[j] = quatMul(pq, q);
-        worldT[j] = [rotatedL[0] + pt[0], rotatedL[1] + pt[1], rotatedL[2] + pt[2]];
+        const px = pq[0],
+          py = pq[1],
+          pz = pq[2],
+          pw = pq[3];
+        // Inline rotatedL = quatRotate(pq, [lx, ly, lz])
+        const ptx = 2 * (py * lz - pz * ly);
+        const pty = 2 * (pz * lx - px * lz);
+        const ptz = 2 * (px * ly - py * lx);
+        wq[0] = pw * qx + px * qw + py * qz - pz * qy;
+        wq[1] = pw * qy - px * qz + py * qw + pz * qx;
+        wq[2] = pw * qz + px * qy - py * qx + pz * qw;
+        wq[3] = pw * qw - px * qx - py * qy - pz * qz;
+        wt[0] = lx + pw * ptx + (py * ptz - pz * pty) + pt[0];
+        wt[1] = ly + pw * pty + (pz * ptx - px * ptz) + pt[1];
+        wt[2] = lz + pw * ptz + (px * pty - py * ptx) + pt[2];
       }
+      worldQ[j] = wq;
+      worldT[j] = wt;
     }
 
     let groundShiftY = 0;
@@ -1233,81 +1305,163 @@ export class Poser {
         );
       }
     }
+    const effQ = this.scratchEffQ;
+    const effT = this.scratchEffT;
     for (let j = 0; j < count; j++) {
-      if (groundShiftY !== 0) {
-        const t = worldT[j]!;
-        worldT[j] = [t[0], t[1] + groundShiftY, t[2]];
-      }
-      const wj = quatRotate(worldQ[j]!, [J[3 * j]!, J[3 * j + 1]!, J[3 * j + 2]!]);
-      result.worldJoints[3 * j] = wj[0] + worldT[j]![0];
-      result.worldJoints[3 * j + 1] = wj[1] + worldT[j]![1];
-      result.worldJoints[3 * j + 2] = wj[2] + worldT[j]![2];
-      writeMat4(result.boneMatrices, j, worldQ[j]!, worldT[j]!);
+      const q = worldQ[j]!;
+      const t = worldT[j]!;
+      const qx = q[0],
+        qy = q[1],
+        qz = q[2],
+        qw = q[3];
+      const tx = t[0],
+        ty = t[1] + groundShiftY,
+        tz = t[2];
+      const jx = J[3 * j]!,
+        jy = J[3 * j + 1]!,
+        jz = J[3 * j + 2]!;
+      const rtx = 2 * (qy * jz - qz * jy);
+      const rty = 2 * (qz * jx - qx * jz);
+      const rtz = 2 * (qx * jy - qy * jx);
+      result.worldJoints[3 * j] = jx + qw * rtx + (qy * rtz - qz * rty) + tx;
+      result.worldJoints[3 * j + 1] = jy + qw * rty + (qz * rtx - qx * rtz) + ty;
+      result.worldJoints[3 * j + 2] = jz + qw * rtz + (qx * rty - qy * rtx) + tz;
+      const eq = effQ[j]!;
+      const et = effT[j]!;
+      eq[0] = qx;
+      eq[1] = qy;
+      eq[2] = qz;
+      eq[3] = qw;
+      et[0] = tx;
+      et[1] = ty;
+      et[2] = tz;
+      writeMat4(result.boneMatrices, j, eq, et);
     }
 
     // 2. Write 64 control dual quaternions, then apply 24 procedural swing-twist limb helpers.
-    const effectiveQ = worldQ.slice();
-    const effectiveT = worldT.slice();
     const { limbs } = this.twist;
-    for (const limb of limbs) {
+    const tmpQ: [number, number, number, number] = [0, 0, 0, 1];
+    const tmpT: [number, number, number] = [0, 0, 0];
+    for (let li = 0; li < limbs.length; li++) {
+      const limb = limbs[li]!;
       const b = limb.bone;
       const c = limb.child;
       const bx = J[3 * b]!;
       const by = J[3 * b + 1]!;
       const bz = J[3 * b + 2]!;
-      const rawAxis: Vec = [J[3 * c]! - bx, J[3 * c + 1]! - by, J[3 * c + 2]! - bz];
-      const axisLen = long(rawAxis[0], rawAxis[1], rawAxis[2]) || 1;
-      const axis: Vec = [rawAxis[0] / axisLen, rawAxis[1] / axisLen, rawAxis[2] / axisLen];
+      const rx = J[3 * c]! - bx;
+      const ry = J[3 * c + 1]! - by;
+      const rz = J[3 * c + 2]! - bz;
+      const invLen = 1 / (long(rx, ry, rz) || 1);
+      const ax = rx * invLen;
+      const ay = ry * invLen;
+      const az = rz * invLen;
 
-      const { twistAngle } = swingTwist(localQ[limb.driver]!, axis);
-      const basePos: Vec = [bx, by, bz];
-      const wBase = quatRotate(worldQ[b]!, basePos);
-      const worldPivot: Vec = [
-        wBase[0] + worldT[b]![0],
-        wBase[1] + worldT[b]![1],
-        wBase[2] + worldT[b]![2],
-      ];
-
-      // For proximal limbs (upper arm, thigh), strip own axial twist at the proximal socket (0%)
-      // and ramp it cleanly across 25% -> 50% -> 75% -> 100% at the distal joint.
-      // For distal limbs (forearm, shin), ramp the child's axial twist across 0% -> 25% -> 50% -> 75% -> 100%.
-      if (limb.stripOwnTwist) {
-        const unTwist = quatAxisAngle(axis, -twistAngle);
-        const q0 = quatMul(worldQ[b]!, unTwist);
-        const r0 = quatRotate(q0, basePos);
-        effectiveQ[b] = q0;
-        effectiveT[b] = [worldPivot[0] - r0[0], worldPivot[1] - r0[1], worldPivot[2] - r0[2]];
+      // Inline twist angle extraction (avoids swing/twist object allocation)
+      const dq = localQ[limb.driver]!;
+      const proj = dq[0] * ax + dq[1] * ay + dq[2] * az;
+      let tqx = ax * proj;
+      let tqy = ay * proj;
+      let tqz = az * proj;
+      let tqw = dq[3];
+      const tLen = Math.hypot(tqx, tqy, tqz, tqw);
+      let twistAngle = 0;
+      if (tLen >= 1e-8) {
+        const inv = (tqw < 0 ? -1 : 1) / tLen;
+        tqx *= inv;
+        tqy *= inv;
+        tqz *= inv;
+        tqw *= inv;
+        twistAngle = 2 * Math.atan2(tqx * ax + tqy * ay + tqz * az, tqw);
       }
+
+      const wqb = effQ[b]!;
+      const wtb = effT[b]!;
+      const wqx = wqb[0],
+        wqy = wqb[1],
+        wqz = wqb[2],
+        wqw = wqb[3];
+      const wtx = wtb[0],
+        wty = wtb[1],
+        wtz = wtb[2];
+      // worldPivot = quatRotate(wqb, [bx, by, bz]) + wtb
+      const btx = 2 * (wqy * bz - wqz * by);
+      const bty = 2 * (wqz * bx - wqx * bz);
+      const btz = 2 * (wqx * by - wqy * bx);
+      const wpx = bx + wqw * btx + (wqy * btz - wqz * bty) + wtx;
+      const wpy = by + wqw * bty + (wqz * btx - wqx * btz) + wty;
+      const wpz = bz + wqw * btz + (wqx * bty - wqy * btx) + wtz;
 
       for (let h = 0; h < 3; h++) {
         const frac = (h + 1) * 0.25;
         const delta = limb.stripOwnTwist ? (frac - 1) * twistAngle : frac * twistAngle;
-        const qh = quatMul(worldQ[b]!, quatAxisAngle(axis, delta));
-        const rh = quatRotate(qh, basePos);
-        const th: Vec = [worldPivot[0] - rh[0], worldPivot[1] - rh[1], worldPivot[2] - rh[2]];
-        writeDualQuat(result.dualQuats, limb.helperBase + h, qh, th);
+        const half = 0.5 * delta;
+        const s = Math.sin(half);
+        const cw = Math.cos(half);
+        const sx = ax * s,
+          sy = ay * s,
+          sz = az * s;
+        // qh = worldQ[b] * [sx, sy, sz, cw]
+        const qhx = wqw * sx + wqx * cw + wqy * sz - wqz * sy;
+        const qhy = wqw * sy - wqx * sz + wqy * cw + wqz * sx;
+        const qhz = wqw * sz + wqx * sy - wqy * sx + wqz * cw;
+        const qhw = wqw * cw - wqx * sx - wqy * sy - wqz * sz;
+        const htx = 2 * (qhy * bz - qhz * by);
+        const hty = 2 * (qhz * bx - qhx * bz);
+        const htz = 2 * (qhx * by - qhy * bx);
+        tmpQ[0] = qhx;
+        tmpQ[1] = qhy;
+        tmpQ[2] = qhz;
+        tmpQ[3] = qhw;
+        tmpT[0] = wpx - (bx + qhw * htx + (qhy * htz - qhz * hty));
+        tmpT[1] = wpy - (by + qhw * hty + (qhz * htx - qhx * htz));
+        tmpT[2] = wpz - (bz + qhw * htz + (qhx * hty - qhy * htx));
+        writeDualQuat(result.dualQuats, limb.helperBase + h, tmpQ, tmpT);
+      }
+
+      if (limb.stripOwnTwist) {
+        const half = -0.5 * twistAngle;
+        const s = Math.sin(half);
+        const cw = Math.cos(half);
+        const sx = ax * s,
+          sy = ay * s,
+          sz = az * s;
+        const q0x = wqw * sx + wqx * cw + wqy * sz - wqz * sy;
+        const q0y = wqw * sy - wqx * sz + wqy * cw + wqz * sx;
+        const q0z = wqw * sz + wqx * sy - wqy * sx + wqz * cw;
+        const q0w = wqw * cw - wqx * sx - wqy * sy - wqz * sz;
+        const rtx = 2 * (q0y * bz - q0z * by);
+        const rty = 2 * (q0z * bx - q0x * bz);
+        const rtz = 2 * (q0x * by - q0y * bx);
+        wqb[0] = q0x;
+        wqb[1] = q0y;
+        wqb[2] = q0z;
+        wqb[3] = q0w;
+        wtb[0] = wpx - (bx + q0w * rtx + (q0y * rtz - q0z * rty));
+        wtb[1] = wpy - (by + q0w * rty + (q0z * rtx - q0x * rtz));
+        wtb[2] = wpz - (bz + q0w * rtz + (q0x * rty - q0y * rtx));
       }
     }
 
     for (let j = 0; j < count; j++) {
-      writeDualQuat(result.dualQuats, j, effectiveQ[j]!, effectiveT[j]!);
+      writeDualQuat(result.dualQuats, j, effQ[j]!, effT[j]!);
     }
 
     // 3. Compute 16 anatomical pose-space corrective & facial expression drivers.
     const d = result.drivers;
     d.fill(0);
-    const rotOf = (name: string): Vec => deltaAngle[this.jointMap.get(name) ?? 0]!;
-    const lArm = rotOf("left_arm");
-    const rArm = rotOf("right_arm");
-    const lElb = rotOf("left_elbow");
-    const rElb = rotOf("right_elbow");
-    const lLeg = rotOf("left_leg");
-    const rLeg = rotOf("right_leg");
-    const lKnee = rotOf("left_knee");
-    const rKnee = rotOf("right_knee");
-    const sp1 = rotOf("spine_1");
-    const sp2 = rotOf("spine_2");
-    const sp3 = rotOf("spine_3");
+    const jd = this.jDriver;
+    const lArm = deltaAngle[jd[0]]!;
+    const rArm = deltaAngle[jd[1]]!;
+    const lElb = deltaAngle[jd[2]]!;
+    const rElb = deltaAngle[jd[3]]!;
+    const lLeg = deltaAngle[jd[4]]!;
+    const rLeg = deltaAngle[jd[5]]!;
+    const lKnee = deltaAngle[jd[6]]!;
+    const rKnee = deltaAngle[jd[7]]!;
+    const sp1 = deltaAngle[jd[8]]!;
+    const sp2 = deltaAngle[jd[9]]!;
+    const sp3 = deltaAngle[jd[10]]!;
 
     d[DRIVER.breathIn] = frame?.breath ?? 0;
     // Standing already has ~0.2..0.27 rad elbow flexion; add extra flexion cleanly.

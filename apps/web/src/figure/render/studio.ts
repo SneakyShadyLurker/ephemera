@@ -22,7 +22,7 @@ import { type N, tsl, type Uniform } from "./nodes.ts";
 import { clearRayIntervals, NEAR, Orbit, type Pose, type View, viewSpan } from "./orbit.ts";
 import { Room } from "./room.ts";
 import { spread } from "./samples.ts";
-import { LARGEST } from "./sieve.ts";
+import { LARGEST, type Sieve } from "./sieve.ts";
 import { FaceAtlas, loadScans, type Scans, uploadScans, wanted } from "./skin.ts";
 import { releaseHairBufferPool } from "./strands.ts";
 import { stageOf } from "./sunlight.ts";
@@ -38,6 +38,7 @@ const FEATURES = [
   "float32-filterable",
   "primitive-index",
   "indirect-first-instance",
+  "subgroups",
 ] as const;
 /** CSS pixels at the foot of the canvas that the page's own bar covers. */
 const BAR = 56;
@@ -119,6 +120,7 @@ export class Studio {
   private slow = false;
   private reduced = false;
   private readonly device: GPUDevice;
+  private readonly subgroupMinSize: number;
   private readonly renderer: THREE.WebGPURenderer;
   private readonly canvas: HTMLCanvasElement;
   /** What every figure is made from; null until the body model is there. */
@@ -131,6 +133,9 @@ export class Studio {
   private readonly camera = new THREE.PerspectiveCamera(24, 1, NEAR, 45);
   private readonly frustum = new THREE.Frustum();
   private readonly viewProj = new THREE.Matrix4();
+  private readonly computeBatch: THREE.ComputeNode[] = [];
+  private readonly activeFigures: Figure[] = [];
+  private readonly activeSieves: (readonly [Sieve, THREE.Matrix4])[] = [];
   private readonly darkroom: Darkroom;
   private readonly room: Room;
   private readonly lightSample = uniform(new THREE.Vector2());
@@ -172,6 +177,7 @@ export class Studio {
   private constructor(
     canvas: HTMLCanvasElement,
     device: GPUDevice,
+    subgroupMinSize: number,
     counting: boolean,
     renderer: THREE.WebGPURenderer,
     scans: Promise<Scans>,
@@ -180,6 +186,7 @@ export class Studio {
   ) {
     this.canvas = canvas;
     this.device = device;
+    this.subgroupMinSize = subgroupMinSize;
     this.renderer = renderer;
     this.scans = scans.then((maps) => {
       if (!this.life.signal.aborted) uploadScans(renderer, maps);
@@ -189,7 +196,7 @@ export class Studio {
     this.cache = cache;
     this.loadHead = loadHead;
     const { map, floor } = skyTexture();
-    this.darkroom = new Darkroom(renderer, counting, floor);
+    this.darkroom = new Darkroom(renderer, counting, floor, subgroupMinSize);
     this.scene.environment = map;
     (this.scene as unknown as Record<string, N>).backgroundNode = backdrop(this.centre, this.edge);
     this.room = new Room(this.scene, this.lightSample, this.darkroom.transport.scene);
@@ -263,6 +270,14 @@ export class Studio {
       throw new NoGraphics();
     }
     const device = await deviceOf(adapter);
+    const wgslFeatures = navigator.gpu?.wgslLanguageFeatures;
+    const hasSubgroupExtensions =
+      wgslFeatures?.has("subgroup_id") === true &&
+      wgslFeatures?.has("subgroup_uniformity") === true;
+    const subgroupMinSize =
+      device.features.has("subgroups") && hasSubgroupExtensions
+        ? ((adapter.info as { subgroupMinSize?: number } | undefined)?.subgroupMinSize ?? 0)
+        : 0;
     // Whatever needs a depth is drawn to a target of its own; the canvas gets the toned picture.
     const renderer = new THREE.WebGPURenderer({ canvas, antialias: false, depth: false, device });
     renderer.toneMapping = THREE.NoToneMapping;
@@ -280,14 +295,23 @@ export class Studio {
       stopLoop(renderer);
       signal.throwIfAborted();
       // Build and compile the room while the model is still on its way.
-      studio = new Studio(canvas, device, counting, renderer, scans, cache, loadHead);
+      studio = new Studio(
+        canvas,
+        device,
+        subgroupMinSize,
+        counting,
+        renderer,
+        scans,
+        cache,
+        loadHead,
+      );
       await paced(studio.room.furnish(studio.centre), until);
       void studio.prepare([]);
       const { engine, topology } = await wanted(loading, signal);
       studio.stock = {
         engine,
         weave: Weave.fromTopology(topology, renderer),
-        dynamics: new DynamicTopology(engine.model),
+        dynamics: new DynamicTopology(engine.model, subgroupMinSize),
       };
       return studio;
     } catch (error) {
@@ -803,6 +827,7 @@ export class Studio {
         done = end;
         this.motionTime += stepDt;
         this.orbit.stepTurn(ticks);
+        // Submit each figure's dynamics in its own compute pass so independent figures overlap on GPU.
         for (const id of this.shown) {
           this.figures
             .get(id)
@@ -863,8 +888,13 @@ export class Studio {
     this.orbit.fingertip.track();
     this.viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.viewProj, camera.coordinateSystem);
-    const figures = this.shown.map((id) => this.figures.get(id)!);
+    const figures = this.activeFigures;
+    figures.length = 0;
+    for (const id of this.shown) figures.push(this.figures.get(id)!);
+    // Batch each figure's Surface + Hair together (cutting submits in half) while keeping
+    // separate figures in distinct passes so multi-person compute overlaps on the GPU.
     for (const figure of figures) {
+      this.computeBatch.length = 0;
       if (
         figure.publishDisplay(
           this.renderer,
@@ -872,20 +902,21 @@ export class Studio {
           this.frustum,
           this.pixel.value,
           this.samples === 0,
+          this.computeBatch,
         )
       ) {
         this.samples = 0;
       }
+      if (this.computeBatch.length > 0) void this.renderer.compute(this.computeBatch);
     }
     if (advanced || this.samples === 0) this.room.light.shadow.needsUpdate = true;
-    this.darkroom.expose(
-      this.scene,
-      camera,
-      this.samples++,
-      advanced,
-      figures,
-      figures.flatMap((fig) => fig.sievesFor(this.frustum)),
-    );
+    const sieves = this.activeSieves;
+    sieves.length = 0;
+    for (const fig of figures) {
+      const list = fig.sievesFor(this.frustum);
+      for (let i = 0; i < list.length; i++) sieves.push(list[i]!);
+    }
+    this.darkroom.expose(this.scene, camera, this.samples++, advanced, figures, sieves);
     // Reveal the canvas only after the GPU finishes this occupied frame.
     // Later rows have their own callback even when one frame is still queued.
     const presented = this.presented;

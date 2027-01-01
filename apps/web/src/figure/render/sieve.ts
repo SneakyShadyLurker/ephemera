@@ -1,6 +1,6 @@
 import * as THREE from "three/webgpu";
 import { blank } from "./blank.ts";
-import { type N, tsl, type Uniform } from "./nodes.ts";
+import { type N, numSubgroups, tsl, type Uniform } from "./nodes.ts";
 
 /*
  * Leaves out the hair nobody sees. Of a head's millions of strand pieces one in
@@ -24,6 +24,7 @@ const {
   If,
   instanceIndex,
   int,
+  invocationSubgroupIndex,
   ivec2,
   localId,
   Loop,
@@ -33,6 +34,9 @@ const {
   smoothstep,
   sqrt,
   storage,
+  subgroupAdd,
+  subgroupExclusiveAdd,
+  subgroupIndex,
   uint,
   uniform,
   vec2,
@@ -70,10 +74,12 @@ export class Depths {
   private readonly from = SQUARES.map(() => uniform(0, "int"));
   private readonly cells: THREE.StorageBufferAttribute;
   readonly renderer: THREE.WebGPURenderer;
+  readonly subgroupMinSize: number;
   readonly passes: readonly THREE.ComputeNode[];
   /** `depth` is the depth texture of what is drawn so far. */
-  constructor(renderer: THREE.WebGPURenderer, depth: N) {
+  constructor(renderer: THREE.WebGPURenderer, depth: N, subgroupMinSize = 0) {
     this.renderer = renderer;
+    this.subgroupMinSize = subgroupMinSize;
     this.cells = blank(renderer, ROOM, 1);
     const out = storage(this.cells, "float");
     this.passes = SQUARES.map((_, k) => {
@@ -464,71 +470,139 @@ export class Sieve {
       const veilListRW = storage(veilListed, "uint");
       const drawsPlain = storage(this.draws, "uint");
 
+      const useSubgroupScan = depths.subgroupMinSize >= 16;
       const blockCountPass = Fn(() => {
-        const shared = workgroupArray("uint", VEIL_BLOCK);
         const tid = localId.x.toVar();
         const idx = workgroupId.x.mul(uint(VEIL_BLOCK)).add(tid).toVar();
         const cnt = uint(0).toVar();
         If(idx.lessThan(veilActivePages), () => {
           cnt.assign(countOneBits(veilMasksRO.element(idx)));
         });
-        shared.element(tid).assign(cnt);
-        workgroupBarrier();
-        for (let step = 1; step < VEIL_BLOCK; step <<= 1) {
-          const add = uint(0).toVar();
-          If(tid.greaterThanEqual(uint(step)), () => {
-            add.assign(shared.element(tid.sub(uint(step))));
+        if (useSubgroupScan) {
+          const sgSums = workgroupArray("uint", VEIL_BLOCK);
+          const sgExcl = subgroupExclusiveAdd(cnt).toVar();
+          const sgSum = subgroupAdd(cnt).toVar();
+          If(invocationSubgroupIndex.equal(uint(0)), () => {
+            sgSums.element(subgroupIndex).assign(sgSum);
           });
           workgroupBarrier();
-          shared.element(tid).addAssign(add);
+          If(tid.equal(uint(0)), () => {
+            const acc = uint(0).toVar();
+            Loop(
+              { name: "sg", start: uint(0), end: numSubgroups, type: "uint", condition: "<" },
+              ({ sg }: { sg: N }) => {
+                const s = sgSums.element(sg).toVar();
+                sgSums.element(sg).assign(acc);
+                acc.addAssign(s);
+              },
+            );
+            blockTotalsRW.element(workgroupId.x).assign(acc);
+          });
           workgroupBarrier();
+          If(idx.lessThan(veilActivePages), () => {
+            veilPageOffRW.element(idx).assign(sgExcl.add(sgSums.element(subgroupIndex)));
+          });
+        } else {
+          const shared = workgroupArray("uint", VEIL_BLOCK);
+          shared.element(tid).assign(cnt);
+          workgroupBarrier();
+          for (let step = 1; step < VEIL_BLOCK; step <<= 1) {
+            const add = uint(0).toVar();
+            If(tid.greaterThanEqual(uint(step)), () => {
+              add.assign(shared.element(tid.sub(uint(step))));
+            });
+            workgroupBarrier();
+            shared.element(tid).addAssign(add);
+            workgroupBarrier();
+          }
+          const excl = shared.element(tid).sub(cnt);
+          If(idx.lessThan(veilActivePages), () => {
+            veilPageOffRW.element(idx).assign(excl);
+          });
+          If(tid.equal(uint(VEIL_BLOCK - 1)), () => {
+            blockTotalsRW.element(workgroupId.x).assign(shared.element(uint(VEIL_BLOCK - 1)));
+          });
         }
-        const excl = shared.element(tid).sub(cnt);
-        If(idx.lessThan(veilActivePages), () => {
-          veilPageOffRW.element(idx).assign(excl);
-        });
-        If(tid.equal(uint(VEIL_BLOCK - 1)), () => {
-          blockTotalsRW.element(workgroupId.x).assign(shared.element(uint(VEIL_BLOCK - 1)));
-        });
         return undefined;
       })().compute(maxVeilBlocks * VEIL_BLOCK, [VEIL_BLOCK]) as unknown as THREE.ComputeNode;
 
       const blockScanPass = Fn(() => {
-        const shared = workgroupArray("uint", VEIL_BLOCK);
         const tid = localId.x.toVar();
         const carry = uint(0).toVar();
         const chunks = veilActiveBlocks
           .add(uint(VEIL_BLOCK - 1))
           .div(uint(VEIL_BLOCK))
           .toVar();
-        Loop(
-          { start: uint(0), end: chunks, type: "uint", condition: "<" },
-          ({ i: c }: { i: N }) => {
-            const bIdx = c.mul(uint(VEIL_BLOCK)).add(tid).toVar();
-            const val = uint(0).toVar();
-            If(bIdx.lessThan(veilActiveBlocks), () => {
-              val.assign(blockTotalsRO.element(bIdx));
-            });
-            shared.element(tid).assign(val);
-            workgroupBarrier();
-            for (let step = 1; step < VEIL_BLOCK; step <<= 1) {
-              const add = uint(0).toVar();
-              If(tid.greaterThanEqual(uint(step)), () => {
-                add.assign(shared.element(tid.sub(uint(step))));
+        if (useSubgroupScan) {
+          const sgSums = workgroupArray("uint", VEIL_BLOCK + 1);
+          Loop(
+            { start: uint(0), end: chunks, type: "uint", condition: "<" },
+            ({ i: c }: { i: N }) => {
+              const bIdx = c.mul(uint(VEIL_BLOCK)).add(tid).toVar();
+              const val = uint(0).toVar();
+              If(bIdx.lessThan(veilActiveBlocks), () => {
+                val.assign(blockTotalsRO.element(bIdx));
+              });
+              const sgExcl = subgroupExclusiveAdd(val).toVar();
+              const sgSum = subgroupAdd(val).toVar();
+              If(invocationSubgroupIndex.equal(uint(0)), () => {
+                sgSums.element(subgroupIndex).assign(sgSum);
               });
               workgroupBarrier();
-              shared.element(tid).addAssign(add);
+              If(tid.equal(uint(0)), () => {
+                const acc = uint(0).toVar();
+                Loop(
+                  { name: "sg", start: uint(0), end: numSubgroups, type: "uint", condition: "<" },
+                  ({ sg }: { sg: N }) => {
+                    const s = sgSums.element(sg).toVar();
+                    sgSums.element(sg).assign(acc);
+                    acc.addAssign(s);
+                  },
+                );
+                sgSums.element(uint(VEIL_BLOCK)).assign(acc);
+              });
               workgroupBarrier();
-            }
-            const excl = shared.element(tid).sub(val).add(carry);
-            If(bIdx.lessThan(veilActiveBlocks), () => {
-              blockOffsetsRW.element(bIdx).assign(excl);
-            });
-            const chunkSum = shared.element(uint(VEIL_BLOCK - 1)).toVar();
-            workgroupBarrier();
-            carry.assign(carry.add(chunkSum));
-          },
-        );
+              If(bIdx.lessThan(veilActiveBlocks), () => {
+                blockOffsetsRW
+                  .element(bIdx)
+                  .assign(sgExcl.add(sgSums.element(subgroupIndex)).add(carry));
+              });
+              const chunkSum = sgSums.element(uint(VEIL_BLOCK)).toVar();
+              workgroupBarrier();
+              carry.assign(carry.add(chunkSum));
+            },
+          );
+        } else {
+          const shared = workgroupArray("uint", VEIL_BLOCK);
+          Loop(
+            { start: uint(0), end: chunks, type: "uint", condition: "<" },
+            ({ i: c }: { i: N }) => {
+              const bIdx = c.mul(uint(VEIL_BLOCK)).add(tid).toVar();
+              const val = uint(0).toVar();
+              If(bIdx.lessThan(veilActiveBlocks), () => {
+                val.assign(blockTotalsRO.element(bIdx));
+              });
+              shared.element(tid).assign(val);
+              workgroupBarrier();
+              for (let step = 1; step < VEIL_BLOCK; step <<= 1) {
+                const add = uint(0).toVar();
+                If(tid.greaterThanEqual(uint(step)), () => {
+                  add.assign(shared.element(tid.sub(uint(step))));
+                });
+                workgroupBarrier();
+                shared.element(tid).addAssign(add);
+                workgroupBarrier();
+              }
+              const excl = shared.element(tid).sub(val).add(carry);
+              If(bIdx.lessThan(veilActiveBlocks), () => {
+                blockOffsetsRW.element(bIdx).assign(excl);
+              });
+              const chunkSum = shared.element(uint(VEIL_BLOCK - 1)).toVar();
+              workgroupBarrier();
+              carry.assign(carry.add(chunkSum));
+            },
+          );
+        }
         If(tid.equal(uint(0)), () => {
           drawsPlain.element(uint(11)).assign(carry);
         });

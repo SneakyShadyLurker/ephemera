@@ -4,7 +4,7 @@ import { BROW, type Lashes, type Lid, UPPER_LASH } from "../body/brows.ts";
 import { sampleIdentity } from "../body/face.ts";
 import { type BodyModel, clamp, inRegion, smooth } from "../body/model.ts";
 import { SUN } from "./daylight.ts";
-import { StudioLighting } from "./light.ts";
+import { BrowLighting, StudioLighting } from "./light.ts";
 import { motionOutput, type N, tsl, type Uniform } from "./nodes.ts";
 import { triangles } from "./subdivide.ts";
 import { reflection } from "./sunlight.ts";
@@ -231,7 +231,8 @@ export function browMesh(
   const tint = varying(strand.yz, "vTint");
   set.colorNode = mix(brow, dark, tint.y).mul(tint.x.mul(0.65).add(0.62));
   set.specularIntensityNode = float(0.55);
-  material.setupLightingModel = () => new StudioLighting(null, false) as never;
+  material.userData.shadowMode = "browVeil";
+  material.setupLightingModel = () => new BrowLighting() as never;
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
   mesh.receiveShadow = true;
@@ -426,7 +427,7 @@ export function mouthMesh(
   );
   nodes.colorNode = mix(flesh, enamel, mask.x).mul(light.mul(0.64).add(0.025));
   nodes.specularIntensityNode = light.mul(0.22);
-  material.setupLightingModel = () => new StudioLighting(null, false) as never;
+  material.setupLightingModel = () => new BrowLighting() as never;
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
   const lip = inRegion(model, "upper_lip", "lower_lip");
@@ -689,106 +690,120 @@ export function eyeMesh(
   const rRaw = p.xy.length().toVar();
   const radius = 0.0077;
   const eta = 1 / 1.336;
-  const capZ = float(radius ** 2)
-    .sub(rRaw.mul(rRaw))
-    .max(1e-10)
-    .sqrt()
-    .toVar();
-  const normal = vec3(p.xy, capZ).normalize().toVar();
-  const cosine = normal.dot(toEye).clamp(0, 1).toVar();
-  const transmitted = cosine
-    .mul(cosine)
-    .mul(eta ** 2)
-    .add(1 - eta ** 2)
-    .sqrt();
-  const direction = normal.mul(cosine.mul(eta).sub(transmitted)).sub(toEye.mul(eta)).toVar();
-  const irisDepth = capZ.sub(radius - 0.0031).max(0);
-  const distance = irisDepth.div(direction.z.negate().max(0.2));
-  const refractedXY = p.xy.add(direction.xy.mul(distance)).div(iris.scale.x).toVar();
-  const r = refractedXY.length().toVar();
-  // Compress the radial fibres as the pupil opens. The limbus stays fixed.
-  const pupilDistance = r.div(iris.scale.y);
-  const radial = r
-    .sub(iris.scale.y.mul(0.00186))
-    .div(float(R).sub(iris.scale.y.mul(0.00186)))
-    .clamp();
-  const fibres = refractedXY.mul(
-    radial
-      .mul(R - 0.00186)
-      .add(0.00186)
-      .div(r.max(0.0001)),
-  );
-
-  // Keep the paired colours while varying the radial fibres of each iris.
-  // Rotate only the texture. Caustics and reflections stay in the light frame.
-  const phase = side === "left" ? iris.seed.x : iris.seed.z;
-  const c = tsl.cos(phase);
-  const s = tsl.sin(phase);
-  const irisUv = vec2(
-    fibres.x.mul(c).sub(fibres.y.mul(s)).mul(eyeSide),
-    fibres.y.mul(c).add(fibres.x.mul(s)).negate(),
-  )
-    .div(R * 2.083)
-    .add(0.5)
-    .clamp(0, 1);
-  const irisTex = texture(irisMap, irisUv);
-  const stroma = irisTex.x;
-  const collarette = irisTex.y;
-  const fiberRelief = irisTex.z.sub(0.5);
-
-  // Recolour photographic stroma fibers and starburst collarette to the person's eye colours.
-  const baseHue = mix(iris.outer, iris.inner, collarette);
-  // The bright side of the concave iris follows the sun as the head turns.
-  const sun = modelWorldMatrixInverse.mul(vec4(vec3(SUN), 0)).xyz.normalize();
-  const bowlCaustic = refractedXY
-    .dot(sun.xy)
-    .negate()
-    .div(R)
-    .clamp(-1, 1)
-    .mul(0.32)
-    .add(1.06)
-    .mul(smoothstep(0.0019, 0.0052, r).mul(0.76).add(0.24));
-  // Crisp dark pupillary ruff rim right around the pupil edge.
-  const ruff = smoothstep(0.00185, 0.0023, pupilDistance).mul(0.36).add(0.64);
-  const irisColour = baseHue
-    .mul(stroma.mul(1.65).add(0.115))
-    .mul(bowlCaustic)
-    .mul(ruff)
-    .add(iris.inner.mul(fiberRelief.max(0)).mul(0.4));
-
-  // Delicate conjunctival micro-capillaries, brighter sclera white, and warm rosy medial caruncle tint.
-  const v1 = smoothstep(0.047, 0, abs(mx_noise_float(p.mul(vec3(140, 400, 280)))));
-  const v2 = smoothstep(0.033, 0, abs(mx_noise_float(p.mul(vec3(280, 720, 510)).add(7.3))));
-  const vessel = v1
-    .mul(0.55)
-    .add(v2.mul(0.45))
-    .mul(smoothstep(0.0072, 0.0125, rRaw));
-  const cornerWarm = smoothstep(0.0058, 0.0113, rRaw);
-  // Medial canthus (inner corner near nose bridge) carries rich rosy vascular caruncle warmth.
-  const medial = p.x.mul(eyeSide).negate();
-  const medialCorner = smoothstep(0.0056, 0.0105, medial).mul(smoothstep(0.006, 0.0024, abs(p.y)));
-  const tearDuct = smoothstep(0.0092, 0.0115, medial.add(p.y.mul(0.24)));
-  const white = mix(
-    vec3(0.79, 0.769, 0.74),
-    vec3(0.56, 0.135, 0.12),
-    vessel
-      .mul(0.46)
-      .add(cornerWarm.mul(0.24))
-      .add(medialCorner.mul(0.53))
-      .add(tearDuct.mul(0.44))
-      .clamp(0, 0.96),
-  ).mul(mx_fractal_noise_float(p.mul(110), 2).mul(0.04).add(1));
-
   const material = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.36 });
-  const limbus = smoothstep(R * 1.07, R * 0.9, r);
-  // Crisp dark blue-grey scleral transition right at the limbal border for natural iris contrast.
-  const limbalRim = smoothstep(R * 1.09, R * 0.97, r)
-    .mul(smoothstep(R * 0.78, R * 0.93, r))
-    .mul(0.46);
   const shaded = shadow.shade;
   const set = material as unknown as Record<string, N>;
-  const globe = mix(white, irisColour, limbus).mul(limbalRim.oneMinus());
-  set.colorNode = mix(globe, vec3(0.002), smoothstep(0.00198, 0.00174, pupilDistance)).mul(shaded);
+  set.colorNode = tsl.Fn(() => {
+    const capZ = float(radius ** 2)
+      .sub(rRaw.mul(rRaw))
+      .max(1e-10)
+      .sqrt()
+      .toVar();
+    const normal = vec3(p.xy, capZ).normalize().toVar();
+    const cosine = normal.dot(toEye).clamp(0, 1).toVar();
+    const transmitted = cosine
+      .mul(cosine)
+      .mul(eta ** 2)
+      .add(1 - eta ** 2)
+      .sqrt();
+    const direction = normal.mul(cosine.mul(eta).sub(transmitted)).sub(toEye.mul(eta)).toVar();
+    const irisDepth = capZ.sub(radius - 0.0031).max(0);
+    const distance = irisDepth.div(direction.z.negate().max(0.2));
+    const refractedXY = p.xy.add(direction.xy.mul(distance)).div(iris.scale.x).toVar();
+    const r = refractedXY.length().toVar();
+    const pupilDistance = r.div(iris.scale.y).toVar();
+
+    // Compute screen-space gradients in uniform control flow so iris sampling inside
+    // the non-uniform limbus guard uses WGSL-legal textureSampleGrad.
+    const dRefX = tsl.dFdx(refractedXY).toVar();
+    const dRefY = tsl.dFdy(refractedXY).toVar();
+
+    // Keep the paired colours while varying the radial fibres of each iris.
+    // Skip iris texture & stroma math on outer sclera pixels.
+    const limbus = smoothstep(R * 1.07, R * 0.9, r).toVar();
+    const irisColour = vec3(0).toVar();
+    tsl.If(limbus.greaterThan(0), () => {
+      // Compress the radial fibres as the pupil opens. The limbus stays fixed.
+      const radial = r
+        .sub(iris.scale.y.mul(0.00186))
+        .div(float(R).sub(iris.scale.y.mul(0.00186)))
+        .clamp();
+      const fibres = refractedXY.mul(
+        radial
+          .mul(R - 0.00186)
+          .add(0.00186)
+          .div(r.max(0.0001)),
+      );
+      const phase = side === "left" ? iris.seed.x : iris.seed.z;
+      const c = tsl.cos(phase).toVar();
+      const s = tsl.sin(phase).toVar();
+      const invSpan = 1 / (R * 2.083);
+      const toUv = (v: N) =>
+        vec2(v.x.mul(c).sub(v.y.mul(s)).mul(eyeSide), v.y.mul(c).add(v.x.mul(s)).negate()).mul(
+          invSpan,
+        );
+      const irisUv = toUv(fibres).add(0.5).clamp(0, 1);
+      const irisTex = texture(irisMap, irisUv).grad(toUv(dRefX), toUv(dRefY));
+      const stroma = irisTex.x;
+      const collarette = irisTex.y;
+      const fiberRelief = irisTex.z.sub(0.5);
+
+      const baseHue = mix(iris.outer, iris.inner, collarette);
+      const sun = modelWorldMatrixInverse.mul(vec4(vec3(SUN), 0)).xyz.normalize();
+      const bowlCaustic = refractedXY
+        .dot(sun.xy)
+        .negate()
+        .div(R)
+        .clamp(-1, 1)
+        .mul(0.32)
+        .add(1.06)
+        .mul(smoothstep(0.0019, 0.0052, r).mul(0.76).add(0.24));
+      const ruff = smoothstep(0.00185, 0.0023, pupilDistance).mul(0.36).add(0.64);
+      irisColour.assign(
+        baseHue
+          .mul(stroma.mul(1.65).add(0.115))
+          .mul(bowlCaustic)
+          .mul(ruff)
+          .add(iris.inner.mul(fiberRelief.max(0)).mul(0.4)),
+      );
+    });
+
+    // Skip scleral Perlin noise octaves inside the opaque iris/pupil core.
+    const white = vec3(0.79, 0.769, 0.74).toVar();
+    tsl.If(limbus.lessThan(1), () => {
+      const v1 = smoothstep(0.047, 0, abs(mx_noise_float(p.mul(vec3(140, 400, 280)))));
+      const v2 = smoothstep(0.033, 0, abs(mx_noise_float(p.mul(vec3(280, 720, 510)).add(7.3))));
+      const vessel = v1
+        .mul(0.55)
+        .add(v2.mul(0.45))
+        .mul(smoothstep(0.0072, 0.0125, rRaw));
+      const cornerWarm = smoothstep(0.0058, 0.0113, rRaw);
+      const medial = p.x.mul(eyeSide).negate();
+      const medialCorner = smoothstep(0.0056, 0.0105, medial).mul(
+        smoothstep(0.006, 0.0024, abs(p.y)),
+      );
+      const tearDuct = smoothstep(0.0092, 0.0115, medial.add(p.y.mul(0.24)));
+      white.assign(
+        mix(
+          vec3(0.79, 0.769, 0.74),
+          vec3(0.56, 0.135, 0.12),
+          vessel
+            .mul(0.46)
+            .add(cornerWarm.mul(0.24))
+            .add(medialCorner.mul(0.53))
+            .add(tearDuct.mul(0.44))
+            .clamp(0, 0.96),
+        ).mul(mx_fractal_noise_float(p.mul(110), 2).mul(0.04).add(1)),
+      );
+    });
+
+    // Crisp dark blue-grey scleral transition right at the limbal border for natural iris contrast.
+    const limbalRim = smoothstep(R * 1.09, R * 0.97, r)
+      .mul(smoothstep(R * 0.78, R * 0.93, r))
+      .mul(0.46);
+    const globe = mix(white, irisColour, limbus).mul(limbalRim.oneMinus());
+    return mix(globe, vec3(0.002), smoothstep(0.00198, 0.00174, pupilDistance)).mul(shaded);
+  })();
 
   // The wet surface: a steep glassy cornea over the iris, the round globe elsewhere.
   const curve = mix(float(radius), float(0.0118), smoothstep(0.0052, 0.0068, rRaw));

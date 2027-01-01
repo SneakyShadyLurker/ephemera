@@ -36,7 +36,6 @@ const {
 
 /** Cells along each side of the hair's box. */
 const SIDE = [112, 144, 112] as const;
-const CELLS = SIDE[0] * SIDE[1] * SIDE[2];
 /** Fixed point for the sum of strand areas, in square millimetres. */
 const FIXED = 4096;
 /** Directions looked in, and places on the way. */
@@ -52,7 +51,7 @@ export interface Shelter {
   /** Run once, in order, when the strands have their places. */
   passes: THREE.ComputeNode[];
   /** Runs them the first time it is asked, and gives back what only they needed. */
-  settle(renderer: THREE.WebGPURenderer): void;
+  settle(renderer: THREE.WebGPURenderer, batch?: THREE.ComputeNode[]): void;
   /** Gives that back without running them. */
   forget(): void;
   dispose(): void;
@@ -88,47 +87,50 @@ export function shelter(
   bounds: THREE.Box3,
   skull: Grid = NOWHERE,
 ): Shelter {
-  const open = blank(renderer, count * points, 1, Uint32Array);
-  const grid = blank(renderer, CELLS, 1, Uint32Array);
+  const totalPoints = count * points;
+  // Right-size the occupancy grid for small grooming patches (pubic/brows) while keeping full resolution for scalp.
+  const side: readonly [number, number, number] = totalPoints < 120_000 ? [64, 64, 64] : SIDE;
+  const gridCells = side[0] * side[1] * side[2];
+  const open = blank(renderer, totalPoints, 1, Uint32Array);
+  // WebGPU buffers are guaranteed zero-initialized on creation, so no explicit clear pass is needed.
+  const grid = blank(renderer, gridCells, 1, Uint32Array);
   const solid = new THREE.StorageBufferAttribute(skull.distance, 1);
   const size = bounds.getSize(new THREE.Vector3()).addScalar(0.012);
   const low = uniform(bounds.min.clone().subScalar(0.006));
-  const cell = uniform(new THREE.Vector3(size.x / SIDE[0], size.y / SIDE[1], size.z / SIDE[2]));
-  const volume = uniform((size.x * size.y * size.z) / CELLS);
+  const cell = uniform(new THREE.Vector3(size.x / side[0], size.y / side[1], size.z / side[2]));
+  const volume = uniform((size.x * size.y * size.z) / gridCells);
   const each = uniform(points, "uint");
   const places = storage(at, "vec4").toReadOnly();
   const strands = storage(own, "vec4").toReadOnly();
-  const sides = vec3(...SIDE);
+  const sides = vec3(...side);
   const index = (p: N) => {
     const c = p.clamp(vec3(0), sides.sub(1)).toVar();
-    return uint(c.x.add(c.y.mul(SIDE[0])).add(c.z.mul(SIDE[0] * SIDE[1])));
+    return uint(c.x.add(c.y.mul(side[0])).add(c.z.mul(side[0] * side[1])));
   };
   // One node each: every other would bind the same buffer once more.
-  const cells = storage(grid, "uint");
   const tally = storage(grid, "uint").toAtomic();
   const density = storage(grid, "uint").toReadOnly();
   const depths = storage(solid, "float").toReadOnly();
-  const clear = Fn(() => {
-    cells.element(instanceIndex).assign(uint(0));
-    return undefined;
-  })().compute(CELLS, [128]);
 
   // What a cell holds of hair, as the area its pieces show from the side.
   const splat = Fn(() => {
     const id = instanceIndex;
     const strand = id.div(each);
-    const i = id.mod(each);
-    const here = places.element(id).xyz.toVar();
-    const next = places.element(id.add(i.lessThan(each.sub(1)).select(uint(1), uint(0)))).xyz;
-    const area = next
-      .sub(here)
-      .length()
-      .mul(strands.element(strand).w)
-      .mul(1e6 * FIXED);
-    const cellOf = floor(here.sub(low).div(cell));
-    atomicAdd(tally.element(index(cellOf)), uint(area.add(0.5)));
+    const width = strands.element(strand).w.toVar();
+    If(width.greaterThan(0), () => {
+      const i = id.mod(each);
+      const here = places.element(id).xyz.toVar();
+      const next = places.element(id.add(i.lessThan(each.sub(1)).select(uint(1), uint(0)))).xyz;
+      const area = next
+        .sub(here)
+        .length()
+        .mul(width)
+        .mul(1e6 * FIXED);
+      const cellOf = floor(here.sub(low).div(cell));
+      atomicAdd(tally.element(index(cellOf)), uint(area.add(0.5)));
+    });
     return undefined;
-  })().compute(count * points, [128]);
+  })().compute(totalPoints, [128]);
 
   const corner = uniform(new THREE.Vector3(...skull.low));
   const cube = uniform(skull.cell);
@@ -147,68 +149,93 @@ export function shelter(
 
   const look = Fn(() => {
     const id = instanceIndex;
-    const here = places.element(id).xyz.toVar();
-    // Neighbours look in other directions, and are averaged where they are drawn.
-    const seed = fract(sin(float(id.mod(65_521)).mul(12.9898)).mul(43_758.5453)).toVar();
-    const sum = vec4(0).toVar();
-    Loop({ start: int(0), end: int(LOOKS), type: "int", name: "k" }, ({ k }: { k: N }) => {
-      const y = float(k)
-        .add(0.5)
-        .mul(-2 / LOOKS)
-        .add(1)
-        .toVar();
-      const flat = sqrt(y.mul(y).oneMinus());
-      const turn = float(k).mul(2.399_963).add(seed.mul(6.283_185));
-      const way = vec3(cos(turn).mul(flat), y, sin(turn).mul(flat)).toVar();
-      const depth = float(0).toVar();
-      const from = float(0).toVar();
-      const to = float(0.0016).toVar();
-      Loop({ start: int(0), end: int(STEPS), type: "int", name: "step" }, () => {
-        const p = here.add(way.mul(mix(from, to, seed.mul(0.6).add(0.3)))).toVar();
-        If(inside(p).lessThan(-0.001), () => {
-          depth.assign(12);
-          Break();
+    const width = strands.element(id.div(each)).w;
+    If(width.greaterThan(0), () => {
+      const here = places.element(id).xyz.toVar();
+      // Neighbours look in other directions, and are averaged where they are drawn.
+      const seed = fract(sin(float(id.mod(65_521)).mul(12.9898)).mul(43_758.5453)).toVar();
+      const sum = vec4(0).toVar();
+      Loop({ start: int(0), end: int(LOOKS), type: "int", name: "k" }, ({ k }: { k: N }) => {
+        const y = float(k)
+          .add(0.5)
+          .mul(-2 / LOOKS)
+          .add(1)
+          .toVar();
+        const flat = sqrt(y.mul(y).oneMinus());
+        const turn = float(k).mul(2.399_963).add(seed.mul(6.283_185));
+        const way = vec3(cos(turn).mul(flat), y, sin(turn).mul(flat)).toVar();
+        const depth = float(0).toVar();
+        const from = float(0).toVar();
+        const to = float(0.0016).toVar();
+        Loop({ start: int(0), end: int(STEPS), type: "int", name: "step" }, () => {
+          const p = here.add(way.mul(mix(from, to, seed.mul(0.6).add(0.3)))).toVar();
+          If(inside(p).lessThan(-0.001), () => {
+            depth.assign(12);
+            Break();
+          });
+          const q = p.sub(low).div(cell).toVar();
+          const out = max(max(q.x.sub(sides.x), q.y.sub(sides.y)), q.z.sub(sides.z));
+          If(max(out, min(min(q.x, q.y), q.z).negate()).lessThan(0), () => {
+            const area = float(density.element(index(floor(q)))).mul(1e-6 / FIXED);
+            depth.addAssign(area.div(volume).mul(to.sub(from)));
+          });
+          from.assign(to);
+          to.mulAssign(1.78);
         });
-        const q = p.sub(low).div(cell).toVar();
-        const out = max(max(q.x.sub(sides.x), q.y.sub(sides.y)), q.z.sub(sides.z));
-        If(max(out, min(min(q.x, q.y), q.z).negate()).lessThan(0), () => {
-          const area = float(density.element(index(floor(q)))).mul(1e-6 / FIXED);
-          depth.addAssign(area.div(volume).mul(to.sub(from)));
-        });
-        from.assign(to);
-        to.mulAssign(1.78);
+        const light = exp(depth.mul(-STOPPED)).toVar();
+        sum.addAssign(vec4(way.mul(light).mul(3), light));
       });
-      const light = exp(depth.mul(-STOPPED)).toVar();
-      sum.addAssign(vec4(way.mul(light).mul(3), light));
+      const mean = sum.div(LOOKS).toVar();
+      // The slope can reach past one near the surface. Halve it to fit.
+      storage(open, "uint")
+        .element(id)
+        .assign(pack(vec4(mean.xyz.mul(0.5), mean.w)));
     });
-    const mean = sum.div(LOOKS).toVar();
-    // The slope can reach past one near the surface. Halve it to fit.
-    storage(open, "uint")
-      .element(id)
-      .assign(pack(vec4(mean.xyz.mul(0.5), mean.w)));
     return undefined;
-  })().compute(count * points, [128]);
+  })().compute(totalPoints, [128]);
 
-  const passes = [clear, splat, look] as unknown as THREE.ComputeNode[];
+  const passes = [splat, look] as unknown as THREE.ComputeNode[];
   let settled = false;
-  const forget = () => {
-    if (settled) return;
-    settled = true;
+  let pendingForget = false;
+  const disposeScratch = () => {
     for (const pass of passes) pass.dispose();
     grid.dispose();
     solid.dispose();
   };
+  const forget = () => {
+    if (settled && !pendingForget) return;
+    settled = true;
+    pendingForget = false;
+    disposeScratch();
+  };
   return {
     open,
     passes,
-    settle(renderer) {
+    settle(renderer, batch) {
+      if (pendingForget) {
+        // Scratch buffers were queued in the prior frame's batch and have now executed.
+        pendingForget = false;
+        disposeScratch();
+        return;
+      }
       if (settled) return;
+      if (batch !== undefined) {
+        // Run strictly after hair:expand inside the same batch, then release scratch on the next frame.
+        batch.push(...passes);
+        settled = true;
+        pendingForget = true;
+        return;
+      }
       void renderer.compute(passes);
       forget();
     },
     forget,
     dispose() {
-      forget();
+      if (!settled || pendingForget) {
+        pendingForget = false;
+        disposeScratch();
+      }
+      settled = true;
       open.dispose();
     },
   };

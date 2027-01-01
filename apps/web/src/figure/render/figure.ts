@@ -78,7 +78,14 @@ import {
   scalpMeshes,
 } from "./strands.ts";
 import { CASTERS } from "./sunlight.ts";
-import { bandOfRest, personal, SKIN_BAND_COUNT, Surface, type Weave } from "./surface.ts";
+import {
+  bandOfRest,
+  type MeshTier,
+  personal,
+  SKIN_BAND_COUNT,
+  Surface,
+  type Weave,
+} from "./surface.ts";
 import {
   type AttachedKind,
   type AttachedLiveTransform,
@@ -407,9 +414,9 @@ export class Figure {
     motion: Exclude<PlaybackMotion, "relaxedIdle">;
     time: number;
   } | null = null;
-  private usingMedium = false;
+  private meshTier: MeshTier = 0;
   private lastSurfBandMask = 0;
-  private lastSurfMedium = false;
+  private lastSurfTier: MeshTier = 0;
   private readonly blinkUniform: Uniform<number> = uniform(0.13);
   private hairDynamics: HairDynamics | null = null;
   private readonly leftToeDelta: Uniform<THREE.Matrix4> = uniform(new THREE.Matrix4());
@@ -434,6 +441,8 @@ export class Figure {
   private pelvis!: PelvisRig;
   private leftNippleSeen!: AttachedSeen;
   private rightNippleSeen!: AttachedSeen;
+  private leftFootSeen!: AttachedSeen;
+  private rightFootSeen!: AttachedSeen;
   private pelvisSeen!: AttachedSeen;
   private readonly bareOnly: THREE.Mesh[] = [];
   private readonly toppedHide: THREE.Mesh[] = [];
@@ -444,6 +453,8 @@ export class Figure {
   private majoraPubicMesh: HairMeshes | null = null;
   private bodyBoxes: readonly BoundsBox[] = [];
   private liveBoxes: readonly BoundsBox[] = [];
+  private leftFootBox!: BoundsBox;
+  private rightFootBox!: BoundsBox;
   private pelvisBox!: BoundsBox;
   private livePelvisBox!: BoundsBox;
   private nippleBox!: BoundsBox;
@@ -454,13 +465,46 @@ export class Figure {
 
   // Live motion & GPU soft-tissue state
   private readonly poser: Poser;
+  private posePool: readonly [EvaluatedPose, EvaluatedPose] | null = null;
   private gpuDynamics: GpuDynamics | null = null;
+  private readonly scratchEuler = new THREE.Euler();
+  private readonly scratchInvToe = new Float32Array(16);
+  private readonly scratchActiveOffsets: number[] = [];
+  private readonly scratchSieves: (readonly [Sieve, THREE.Matrix4])[] = [];
+  private readonly scratchLiveBands: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    minZ: number;
+    maxZ: number;
+  }[] = Array.from({ length: 6 }, () => ({
+    minX: 0,
+    maxX: 0,
+    minY: 0,
+    maxY: 0,
+    minZ: 0,
+    maxZ: 0,
+  }));
+  private readonly liveBoxList: BoundsBox[] = [];
   private readonly standMats = new Map<number, THREE.Matrix4>();
   private readonly standInvMats = new Map<number, THREE.Matrix4>();
   private readonly seedPhase: number;
   private idle: IdleStyle = "relaxed";
   private part: EnsemblePart | undefined;
-  private readonly jointIdx: Readonly<Record<string, number>>;
+  private readonly jointIdx: Readonly<{
+    hips: number;
+    spine3: number;
+    head: number;
+    leftLeg: number;
+    rightLeg: number;
+    leftEye: number;
+    rightEye: number;
+    leftFoot: number;
+    rightFoot: number;
+    leftToe: number;
+    rightToe: number;
+  }>;
   private readonly pelvisSpring = createSpring();
   private pelvisPivot = new THREE.Vector3(0, 0.8, 0.08);
   /** The pose already evaluated for skinning, for indirect rays outside the camera. */
@@ -494,14 +538,24 @@ export class Figure {
       !this.clothed && rayBoxInterval(p.x, p.y, p.z, d.x, d.y, d.z, this.livePelvisBox, 0)
         ? {
             mesh: this.pelvis.shown,
+            // Pass the live matrix: pick() samples it synchronously before awaiting, and
+            // Response reads it live across the entire hold as setMountMatrix updates it.
             matrix: this.pelvisMount.shown.matrix,
-            joint: this.jointIdx.hips!,
+            joint: this.jointIdx.hips,
           }
         : undefined;
+    // Snapshot the pooled pose buffers so subsequent simulation ticks cannot overwrite
+    // the bone transforms while the async GPU skin readback is in flight.
+    const poseSnapshot: EvaluatedPose = {
+      dualQuats: this.lastPose.dualQuats.slice(),
+      boneMatrices: this.lastPose.boneMatrices.slice(),
+      worldJoints: this.lastPose.worldJoints.slice(),
+      drivers: this.lastPose.drivers.slice(),
+    };
     return pick(
       (buffer) => this.shared.renderer.getArrayBufferAsync(buffer),
       this.shared.model,
-      this.lastPose,
+      poseSnapshot,
       this.surface.skinControl,
       guides,
       local,
@@ -907,7 +961,7 @@ export class Figure {
       if (chin(v)) bottom = Math.min(bottom, y);
       if (ears(v)) side = Math.max(side, Math.abs(skin[4 * v]!));
     }
-    const target = rig.joints[3 * this.jointIdx.head! + 1]! + HEAD_TARGET_RISE;
+    const target = rig.joints[3 * this.jointIdx.head + 1]! + HEAD_TARGET_RISE;
     this.faceFrame.halfHeight = clamp(
       Math.max((top - bottom) * 0.75, top - target + 0.04),
       0.164,
@@ -969,7 +1023,7 @@ export class Figure {
       const vertBands = new Uint8Array(model.skinCount);
       for (let v = 0; v < model.skinCount; v++) {
         const v3 = 3 * v;
-        const b = bandOfRest(tpl[v3]!, tpl[v3 + 1]!);
+        const b = bandOfRest(tpl[v3]!, tpl[v3 + 1]!, tpl[v3 + 2]!);
         vertBands[v] = b;
         addBandVert(b, v);
       }
@@ -983,8 +1037,10 @@ export class Figure {
         const cx = 0.25 * (tpl[3 * v0]! + tpl[3 * v1]! + tpl[3 * v2]! + tpl[3 * v3]!);
         const cy =
           0.25 * (tpl[3 * v0 + 1]! + tpl[3 * v1 + 1]! + tpl[3 * v2 + 1]! + tpl[3 * v3 + 1]!);
+        const cz =
+          0.25 * (tpl[3 * v0 + 2]! + tpl[3 * v1 + 2]! + tpl[3 * v2 + 2]! + tpl[3 * v3 + 2]!);
         const touched =
-          (1 << bandOfRest(cx, cy)) |
+          (1 << bandOfRest(cx, cy, cz)) |
           (1 << vertBands[v0]!) |
           (1 << vertBands[v1]!) |
           (1 << vertBands[v2]!) |
@@ -1006,7 +1062,10 @@ export class Figure {
       );
       this.bandDeltaReady = new Uint8Array(model.jointNames.length);
     }
-    this.skinSeen.setMesh(false, null);
+    this.skinSeen.setMesh(0, null);
+    this.meshTier = 0;
+    this.lastSurfBandMask = 0;
+    this.lastSurfTier = 0;
     const [left, right] = [shape.nippleLeft, shape.nippleRight];
     look.nipples.value.set(left[0], left[1], -right[0], right[1]);
     look.areolaLeft.value.set(...areolaMetric(nippleAnchors[0], spec, 1));
@@ -1054,7 +1113,7 @@ export class Figure {
       const inv = invertRigidMat4(standEval.boneMatrices, idx);
       this.standInvMats.set(idx, new THREE.Matrix4().fromArray(inv));
     }
-    const headIdx = this.jointIdx.head!;
+    const headIdx = this.jointIdx.head;
     if (headIdx >= 0) {
       this.liveHead.set(
         standEval.worldJoints[3 * headIdx]!,
@@ -1167,11 +1226,11 @@ export class Figure {
     // Independent left & right high-poly bare 5-toe feet bound to `left_foot`/`right_foot` with live `toe_base` articulation.
     const leftFoot = bareFootMesh(model, shape.skin, 1, PLACEHOLDER_MATERIAL);
     const rightFoot = bareFootMesh(model, shape.skin, -1, PLACEHOLDER_MATERIAL);
-    const lToe = this.jointIdx.leftToe!;
-    const rToe = this.jointIdx.rightToe!;
+    const lToe = this.jointIdx.leftToe;
+    const rToe = this.jointIdx.rightToe;
     if (lToe >= 0) this.leftToePivotZ.value = standEval.worldJoints[3 * lToe + 2]!;
     if (rToe >= 0) this.rightToePivotZ.value = standEval.worldJoints[3 * rToe + 2]!;
-    addAttached(
+    this.leftFootSeen = addAttached(
       leftFoot.shown.geometry,
       leftFoot.caster,
       "foot",
@@ -1179,7 +1238,7 @@ export class Figure {
       this.leftFootMount,
       { kind: "toe", mat: this.leftToeDelta, pivotZ: this.leftToePivotZ },
     );
-    addAttached(
+    this.rightFootSeen = addAttached(
       rightFoot.shown.geometry,
       rightFoot.caster,
       "foot",
@@ -1187,6 +1246,8 @@ export class Figure {
       this.rightFootMount,
       { kind: "toe", mat: this.rightToeDelta, pivotZ: this.rightToePivotZ },
     );
+    this.leftFootBox = geometryBounds(leftFoot.shown.geometry);
+    this.rightFootBox = geometryBounds(rightFoot.shown.geometry);
 
     this.pelvisSeen = addAttached(
       this.pelvis.shown.geometry,
@@ -1327,27 +1388,25 @@ export class Figure {
   /** Computes conservative posed bounds from live joints so camera clearance & near-plane track reaching limbs. */
   private refreshLiveBounds(pose: EvaluatedPose): void {
     const wj = pose.worldJoints;
-    const count = this.shared.model.jointNames.length;
-    const bands: readonly (readonly [number, number])[] = [
-      [-0.1, 0.35],
-      [0.35, 0.72],
-      [0.72, 1.08],
-      [1.08, 1.45],
-      [1.45, 2.5],
-    ];
-    const boxes = bands.map(() => ({
-      minX: Infinity,
-      maxX: -Infinity,
-      minY: Infinity,
-      maxY: -Infinity,
-      minZ: Infinity,
-      maxZ: -Infinity,
-    }));
+    const jointNames = this.shared.model.jointNames;
+    const count = jointNames.length;
+    const loY: readonly number[] = [-0.1, 0.35, 0.72, 1.08, 1.45];
+    const hiY: readonly number[] = [0.35, 0.72, 1.08, 1.45, 2.5];
+    const pool = this.scratchLiveBands;
+    for (let b = 0; b < 5; b++) {
+      const box = pool[b]!;
+      box.minX = Infinity;
+      box.maxX = -Infinity;
+      box.minY = Infinity;
+      box.maxY = -Infinity;
+      box.minZ = Infinity;
+      box.maxZ = -Infinity;
+    }
     for (let j = 0; j < count; j++) {
       const x = wj[3 * j]!;
       const y = wj[3 * j + 1]!;
       const z = wj[3 * j + 2]!;
-      const name = this.shared.model.jointNames[j]!;
+      const name = jointNames[j]!;
       const pad =
         name === "hips" || name.startsWith("spine_")
           ? 0.21
@@ -1358,10 +1417,9 @@ export class Figure {
               : name.includes("foot") || name.includes("toe")
                 ? 0.11
                 : 0.09;
-      for (let b = 0; b < bands.length; b++) {
-        const [lo, hi] = bands[b]!;
-        if (y + pad >= lo && y - pad <= hi) {
-          const box = boxes[b]!;
+      for (let b = 0; b < 5; b++) {
+        if (y + pad >= loY[b]! && y - pad <= hiY[b]!) {
+          const box = pool[b]!;
           if (x - pad < box.minX) box.minX = x - pad;
           if (x + pad > box.maxX) box.maxX = x + pad;
           if (y - pad < box.minY) box.minY = y - pad;
@@ -1372,11 +1430,27 @@ export class Figure {
       }
     }
     this.livePelvisBox = this.transformBounds(this.pelvisBox, this.pelvisMount.shown.matrix);
-    const dSpine3 = this.deltaBone(pose, this.jointIdx.spine3!, this.scratchMatA);
+    const dSpine3 = this.deltaBone(pose, this.jointIdx.spine3, this.scratchMatA);
+    const out = this.liveBoxList;
+    out.length = 0;
+    for (let b = 0; b < 5; b++) {
+      const box = pool[b]!;
+      if (Number.isFinite(box.minX)) out.push(box);
+    }
     // Joint padding alone misses the free surface when zooming or
     // placing the near plane. Follow the ribs without a GPU readback.
-    if (!this.chest.isEmpty()) boxes.push(this.transformBounds(this.chest, dSpine3));
-    this.liveBoxes = boxes.filter((b) => Number.isFinite(b.minX));
+    if (!this.chest.isEmpty()) {
+      const c = this.transformBounds(this.chest, dSpine3);
+      const slot = pool[5]!;
+      slot.minX = c.minX;
+      slot.maxX = c.maxX;
+      slot.minY = c.minY;
+      slot.maxY = c.maxY;
+      slot.minZ = c.minZ;
+      slot.maxZ = c.maxZ;
+      out.push(slot);
+    }
+    this.liveBoxes = out;
     this.liveNippleBox = this.transformBounds(this.nippleBox, dSpine3);
   }
 
@@ -1391,7 +1465,7 @@ export class Figure {
 
   liveTrunkPoint(): THREE.Vector3 {
     const p = new THREE.Vector3();
-    if (this.lastPose) p.fromArray(this.lastPose.worldJoints, 3 * this.jointIdx.spine3!);
+    if (this.lastPose) p.fromArray(this.lastPose.worldJoints, 3 * this.jointIdx.spine3);
     p.x += this.group.position.x;
     return p;
   }
@@ -1409,7 +1483,7 @@ export class Figure {
       out.identity();
       return;
     }
-    const footLiveInv = invertRigidMat4(pose.boneMatrices, footJoint);
+    const footLiveInv = invertRigidMat4(pose.boneMatrices, footJoint, this.scratchInvToe);
     this.scratchMatA.fromArray(footLiveInv);
     this.scratchMatB.fromArray(pose.boneMatrices, 16 * toeJoint);
     this.scratchMatC.multiplyMatrices(footStand, this.scratchMatA);
@@ -1428,6 +1502,7 @@ export class Figure {
     dt: number,
     heading: number,
     phase: "rebase" | "solve" | "display" = "display",
+    batch?: THREE.ComputeNode[],
   ): void {
     const { body, gpuDynamics } = this;
     if (body === null || gpuDynamics === null) return;
@@ -1477,13 +1552,21 @@ export class Figure {
     this.drive.accents.value.set(...action.accents);
     this.drive.sides.value.set(...action.sides);
     this.irisScale.value.y = this.pupil * action.pupil;
+    const makePose = (): EvaluatedPose => ({
+      dualQuats: new Float32Array(8 * 88),
+      boneMatrices: new Float32Array(16 * this.shared.model.jointNames.length),
+      worldJoints: new Float32Array(3 * this.shared.model.jointNames.length),
+      drivers: new Float32Array(16),
+    });
+    if (this.posePool === null) this.posePool = [makePose(), makePose()];
+    const nextBuf = this.lastPose === this.posePool[0] ? this.posePool[1] : this.posePool[0];
     const poseOf = (current: PoseFrame) =>
       this.poser.evaluate(
         body.rig.joints,
         body.rig.standingQuats,
         current,
         body.rig.floorY,
-        undefined,
+        this.response ? undefined : nextBuf,
         body.rig.ground,
       );
     const current = { ...frame, blink: action.blink, heading };
@@ -1495,13 +1578,21 @@ export class Figure {
       this.pelvisSpring.p.set(0, 0, 0);
       this.pelvisSpring.v.set(0, 0, 0);
     }
-    gpuDynamics.step(renderer, pose, clampedDt, discontinuous, display, this.response?.skinLoad);
-    const dHips = this.deltaBone(pose, this.jointIdx.hips!, this.scratchMatHips);
+    gpuDynamics.step(
+      renderer,
+      pose,
+      clampedDt,
+      discontinuous,
+      display,
+      this.response?.skinLoad,
+      batch,
+    );
+    const dHips = this.deltaBone(pose, this.jointIdx.hips, this.scratchMatHips);
     const tissue = this.pelvis.tissue;
     const contact = this.response?.mountForce;
     if (tissue) {
-      const left = this.deltaBone(pose, this.jointIdx.leftLeg!, this.scratchMatA);
-      const right = this.deltaBone(pose, this.jointIdx.rightLeg!, this.scratchMatC);
+      const left = this.deltaBone(pose, this.jointIdx.leftLeg, this.scratchMatA);
+      const right = this.deltaBone(pose, this.jointIdx.rightLeg, this.scratchMatC);
       // Use the same fitted base that was submitted with the skin pass.
       const base = gpuDynamics.pelvicFrame!.delta;
       tissue.step(
@@ -1525,8 +1616,8 @@ export class Figure {
       this.hairDynamics?.update(
         renderer,
         this.headMount.shown.matrix,
-        this.deltaBone(pose, this.jointIdx.spine3!, this.scratchMatA),
-        body.rig.joints[3 * this.jointIdx.head! + 1]! - body.rig.floorY,
+        this.deltaBone(pose, this.jointIdx.spine3, this.scratchMatA),
+        body.rig.joints[3 * this.jointIdx.head + 1]! - body.rig.floorY,
         windAt(motion, time),
         clampedDt,
         discontinuous,
@@ -1535,30 +1626,32 @@ export class Figure {
     }
 
     // 2. Drive live eyelid blink on upper & lower lashes.
-    this.blinkUniform.value = action.blink;
+    if (display || phase === "rebase") {
+      this.blinkUniform.value = action.blink;
 
-    // 3. Transform rigid skeletal mounts (`ΔM = M_live * M_stand⁻¹`) and distal bare toe articulation.
-    const { head, leftEye, rightEye, leftFoot, rightFoot, leftToe, rightToe } = this.jointIdx;
-    const dHead = this.deltaBone(pose, head!, this.scratchMatA);
-    setMountMatrix(this.headMount, dHead);
-    setMountMatrix(this.leftEyeMount, this.deltaBone(pose, leftEye!, this.scratchMatA));
-    setMountMatrix(this.rightEyeMount, this.deltaBone(pose, rightEye!, this.scratchMatA));
-    const headInverse = this.scratchMatC.copy(this.headMount.shown.matrix).invert();
-    this.leftEyeToHead.value.multiplyMatrices(headInverse, this.leftEyeMount.shown.matrix);
-    this.rightEyeToHead.value.multiplyMatrices(headInverse, this.rightEyeMount.shown.matrix);
-    setMountMatrix(this.hipsMount, dHips);
-    setMountMatrix(this.leftFootMount, this.deltaBone(pose, leftFoot!, this.scratchMatA));
-    setMountMatrix(this.rightFootMount, this.deltaBone(pose, rightFoot!, this.scratchMatA));
-    this.computeLocalToeDelta(pose, leftFoot!, leftToe!, this.leftToeDelta.value);
-    this.computeLocalToeDelta(pose, rightFoot!, rightToe!, this.rightToeDelta.value);
+      // 3. Transform rigid skeletal mounts (`ΔM = M_live * M_stand⁻¹`) and distal bare toe articulation.
+      const { head, leftEye, rightEye, leftFoot, rightFoot, leftToe, rightToe } = this.jointIdx;
+      const dHead = this.deltaBone(pose, head, this.scratchMatA);
+      setMountMatrix(this.headMount, dHead);
+      setMountMatrix(this.leftEyeMount, this.deltaBone(pose, leftEye, this.scratchMatA));
+      setMountMatrix(this.rightEyeMount, this.deltaBone(pose, rightEye, this.scratchMatA));
+      const headInverse = this.scratchMatC.copy(this.headMount.shown.matrix).invert();
+      this.leftEyeToHead.value.multiplyMatrices(headInverse, this.leftEyeMount.shown.matrix);
+      this.rightEyeToHead.value.multiplyMatrices(headInverse, this.rightEyeMount.shown.matrix);
+      setMountMatrix(this.hipsMount, dHips);
+      setMountMatrix(this.leftFootMount, this.deltaBone(pose, leftFoot, this.scratchMatA));
+      setMountMatrix(this.rightFootMount, this.deltaBone(pose, rightFoot, this.scratchMatA));
+      this.computeLocalToeDelta(pose, leftFoot, leftToe, this.leftToeDelta.value);
+      this.computeLocalToeDelta(pose, rightFoot, rightToe, this.rightToeDelta.value);
 
-    // Track live head center (slightly forward of head joint toward face) for Face preset camera tracking.
-    if (head! >= 0) {
-      this.liveHead.set(
-        pose.worldJoints[3 * head!]!,
-        pose.worldJoints[3 * head! + 1]! + HEAD_TARGET_RISE,
-        pose.worldJoints[3 * head! + 2]!,
-      );
+      // Track live head center (slightly forward of head joint toward face) for Face preset camera tracking.
+      if (head >= 0) {
+        this.liveHead.set(
+          pose.worldJoints[3 * head]!,
+          pose.worldJoints[3 * head + 1]! + HEAD_TARGET_RISE,
+          pose.worldJoints[3 * head + 2]!,
+        );
+      }
     }
 
     // 4. Male pendulous pelvic secondary inertia (subtle authentic sway on relaxed/cold male anatomy).
@@ -1582,7 +1675,7 @@ export class Figure {
       );
       const pMat = this.scratchMatB
         .makeTranslation(this.pelvisPivot.x, this.pelvisPivot.y, this.pelvisPivot.z)
-        .multiply(this.scratchMatC.makeRotationFromEuler(new THREE.Euler(pitch, 0, roll)))
+        .multiply(this.scratchMatC.makeRotationFromEuler(this.scratchEuler.set(pitch, 0, roll)))
         .multiply(
           this.scratchMatA.makeTranslation(
             -this.pelvisPivot.x,
@@ -1605,15 +1698,18 @@ export class Figure {
       this.response?.track(pose, this.group.position.x);
       this.liveJoints = pose.worldJoints;
     }
-    this.refreshLiveBounds(pose);
-    this.group.updateMatrixWorld(true);
-    this.counted.updateMatrixWorld(true);
+    if (display || phase === "rebase") {
+      this.refreshLiveBounds(pose);
+      this.group.updateMatrixWorld(true);
+      this.counted.updateMatrixWorld(true);
+    }
   }
 
   /**
-   * Selects the sub-pixel Nyquist mesh tier (L2 at full-body distance vs full L6 with
-   * 15-band frustum culling on close-ups) and executes deferred `Surface` and `HairDynamics`
-   * updates against the exact current-frame frustum. Returns true if TAA history must reset.
+   * Selects the three-tier conforming mesh LOD (L6 with 15-band frustum culling on close-ups,
+   * L3 at high-DPI full-body solo distances, L2 for wide groups and lower-DPI views) and
+   * executes deferred `Surface` and `HairDynamics` updates against the exact current-frame
+   * frustum. Returns true if TAA history must reset.
    */
   publishDisplay(
     renderer: THREE.WebGPURenderer,
@@ -1621,6 +1717,7 @@ export class Figure {
     frustum: THREE.Frustum,
     pixel: number,
     reset: boolean,
+    batch?: THREE.ComputeNode[],
   ): boolean {
     const { body, lastPose } = this;
     if (body === null || lastPose === null) return false;
@@ -1640,18 +1737,27 @@ export class Figure {
     }
     const minDist = Number.isFinite(minDistSq) ? Math.sqrt(minDistSq) : 0;
     const mmPerPx = minDist * pixel;
+    const canMid = weave.mid !== null && counting !== null;
     const canMedium = weave.medium !== null && counting !== null;
-    // Hysteresis around 2.65 mm/px: single and pair full-body views render the full
-    // refined sculpted mesh (5.03M tris, L3 trunk/limbs + L4-L6 features), while far-out
-    // multi-person ensemble views drop cleanly to conforming L2 (1.02M tris).
-    const nextMedium = canMedium && (this.usingMedium ? mmPerPx >= 0.0025 : mmPerPx >= 0.0028);
-    const tierChanged = nextMedium !== this.usingMedium;
-    this.usingMedium = nextMedium;
+    // Three-tier mesh hysteresis:
+    // - Tier 0 (Fine L6, 5.03M tris + 15-band culling): all close-ups (< 0.90 mm/px, back at < 0.80 mm/px).
+    // - Tier 1 (Mid L3, 2.41M tris): high-DPI full-body solo views (0.90..1.85 mm/px, back at < 1.70 mm/px).
+    // - Tier 2 (Coarse L2, 1.02M tris): wide group & lower-DPI views (>= 1.85 mm/px, back at < 1.70 mm/px).
+    let nextTier: MeshTier = this.meshTier;
+    if (canMedium && (nextTier === 2 ? mmPerPx >= 0.0017 : mmPerPx >= 0.00185)) {
+      nextTier = 2;
+    } else if (canMid && (nextTier >= 1 ? mmPerPx >= 0.0008 : mmPerPx >= 0.0009)) {
+      nextTier = 1;
+    } else {
+      nextTier = 0;
+    }
+    const tierChanged = nextTier !== this.meshTier;
+    this.meshTier = nextTier;
 
     let visReqMask = 0xffff;
     let surfBandMask = 0xffff;
-    if (nextMedium) {
-      this.skinSeen.setMesh(true, null);
+    if (nextTier !== 0) {
+      this.skinSeen.setMesh(nextTier, null);
     } else if (
       counting !== null &&
       weave.canBandCull &&
@@ -1661,7 +1767,8 @@ export class Figure {
       this.bandDeltaReady.fill(0);
       visReqMask = 0x8000;
       surfBandMask = 0x8000;
-      const activeOffsets: number[] = [];
+      const activeOffsets = this.scratchActiveOffsets;
+      activeOffsets.length = 0;
       for (let b = 0; b < SKIN_BAND_COUNT; b++) {
         const band = weave.bands[b]!;
         if (band.count === 0) continue;
@@ -1679,39 +1786,94 @@ export class Figure {
         }
         union.min.x += fx;
         union.max.x += fx;
-        // Conservative padding: rigid limbs/head need 3 cm (6 cm surf lookahead), soft chest/pelvis 6 cm (10 cm surf).
-        const isSoftBand = b >= 2 && b <= 7;
-        const visPad = isSoftBand ? 0.06 : 0.03;
-        const surfPad = isSoftBand ? 0.1 : 0.06;
+        // Conservative padding: rigid limbs/head/upper-chest need 2.5 cm (4 cm surf lookahead),
+        // soft breasts/pelvis need 4.5 cm (6 cm surf); mid/lower chest bands keep enough upward
+        // clearance for breathing, emboss lift, and vertical breast rebound (and lift caps during grabs).
+        const isSoftBand = b >= 5 && b <= 8;
+        const grabbing = this.response !== undefined;
+        const visPad = isSoftBand ? 0.045 : 0.025;
+        const surfPad = isSoftBand ? 0.06 : 0.04;
         this.scratchBox.copy(union).expandByScalar(visPad);
+        if (!grabbing) {
+          if (b === 4 || b === 12 || b === 14) this.scratchBox.max.y = union.max.y + 0.015;
+          else if (b === 5) this.scratchBox.max.y = union.max.y + 0.035;
+        }
         if (frustum.intersectsBox(this.scratchBox)) {
           visReqMask |= band.adjMask;
           activeOffsets.push(b * 20);
           surfBandMask |= band.adjMask;
-        } else {
+        } else if ((surfBandMask & (1 << b)) === 0) {
           this.scratchBox.copy(union).expandByScalar(surfPad);
+          if (!grabbing) {
+            if (b === 4 || b === 12 || b === 14) this.scratchBox.max.y = union.max.y + 0.025;
+            else if (b === 5) this.scratchBox.max.y = union.max.y + 0.05;
+          }
           if (frustum.intersectsBox(this.scratchBox)) {
             surfBandMask |= band.adjMask;
           }
         }
       }
       if (reset || tierChanged) surfBandMask = 0xffff;
-      this.skinSeen.setMesh(false, activeOffsets);
+      this.skinSeen.setMesh(0, activeOffsets);
     } else {
-      this.skinSeen.setMesh(false, null);
+      this.skinSeen.setMesh(0, null);
     }
 
-    const uncovered = !nextMedium && (visReqMask & ~this.lastSurfBandMask) !== 0;
+    // Frustum-cull off-screen attached organs (pelvis, feet, nipples) from visibility & shading
+    // passes without touching shadow casters, saving >500k off-screen triangles on close-ups.
+    const setAttachedVisible = (seen: AttachedSeen, visible: boolean) => {
+      seen.shown.visible = visible;
+      for (let i = 0; i < seen.counted.length; i++) seen.counted[i]!.visible = visible;
+    };
+    const boxInFrustum = (box: BoundsBox, worldMat: THREE.Matrix4, pad: number): boolean => {
+      this.scratchBox.min.set(box.minX, box.minY, box.minZ);
+      this.scratchBox.max.set(box.maxX, box.maxY, box.maxZ);
+      this.scratchBox.applyMatrix4(worldMat).expandByScalar(pad);
+      return frustum.intersectsBox(this.scratchBox);
+    };
+    if (!this.clothed) {
+      setAttachedVisible(
+        this.pelvisSeen,
+        boxInFrustum(this.pelvisBox, this.pelvisMount.shown.matrixWorld, 0.06),
+      );
+      setAttachedVisible(
+        this.leftFootSeen,
+        boxInFrustum(this.leftFootBox, this.leftFootMount.shown.matrixWorld, 0.05),
+      );
+      setAttachedVisible(
+        this.rightFootSeen,
+        boxInFrustum(this.rightFootBox, this.rightFootMount.shown.matrixWorld, 0.05),
+      );
+    }
+    if (!(this.clothed && this.isTopped)) {
+      const dChest = this.deltaBone(lastPose, this.jointIdx.spine3, this.scratchMatA);
+      const extra = this.response !== undefined ? 0.08 : 0;
+      this.scratchBox.min.set(this.nippleBox.minX, this.nippleBox.minY, this.nippleBox.minZ);
+      this.scratchBox.max.set(this.nippleBox.maxX, this.nippleBox.maxY, this.nippleBox.maxZ);
+      this.scratchBox.applyMatrix4(dChest);
+      this.scratchBox.min.x += fx - (0.12 + extra);
+      this.scratchBox.max.x += fx + (0.12 + extra);
+      this.scratchBox.min.y -= 0.18 + extra;
+      this.scratchBox.max.y += 0.08 + extra;
+      this.scratchBox.min.z -= 0.12 + extra;
+      this.scratchBox.max.z += 0.12 + extra;
+      const nipVis = frustum.intersectsBox(this.scratchBox);
+      setAttachedVisible(this.leftNippleSeen, nipVis);
+      setAttachedVisible(this.rightNippleSeen, nipVis);
+    }
+
+    const uncovered = nextTier === 0 && (visReqMask & ~this.lastSurfBandMask) !== 0;
     const pending = this.pendingDisplay;
     this.pendingDisplay = null;
     if (pending !== null) {
       // Suppress hair contact travel only on bands whose surface representation (or 1-ring)
       // changed between the previous and current displayed poses.
-      const prevEff = this.lastSurfMedium ? 0 : this.lastSurfBandMask & 0x7fff;
-      const nextEff = nextMedium ? 0 : surfBandMask & 0x7fff;
+      const tierDiff = this.lastSurfTier !== nextTier;
+      const prevEff = this.lastSurfTier !== 0 ? 0 : this.lastSurfBandMask & 0x7fff;
+      const nextEff = nextTier !== 0 ? 0 : surfBandMask & 0x7fff;
       const diff = prevEff ^ nextEff;
-      let changedBandMask = 0;
-      if (diff !== 0) {
+      let changedBandMask = tierDiff ? 0xffff : 0;
+      if (!tierDiff && diff !== 0) {
         if (weave.bands !== null) {
           for (let b = 0; b < SKIN_BAND_COUNT; b++) {
             if ((diff & weave.bands[b]!.adjMask) !== 0) changedBandMask |= 1 << b;
@@ -1720,25 +1882,26 @@ export class Figure {
           changedBandMask = 0xffff;
         }
       }
-      this.surface.update(renderer, this.clothed, nextMedium, surfBandMask, true);
+      this.surface.update(renderer, this.clothed, nextTier, surfBandMask, true, batch);
       this.hairDynamics?.update(
         renderer,
         this.headMount.shown.matrix,
-        this.deltaBone(pending.pose, this.jointIdx.spine3!, this.scratchMatA),
-        body.rig.joints[3 * this.jointIdx.head! + 1]! - body.rig.floorY,
+        this.deltaBone(pending.pose, this.jointIdx.spine3, this.scratchMatA),
+        body.rig.joints[3 * this.jointIdx.head + 1]! - body.rig.floorY,
         windAt(pending.motion, pending.time),
         pending.clampedDt,
         pending.discontinuous,
         true,
         changedBandMask,
+        batch,
       );
-      for (const { shelter } of this.strands) shelter.settle(renderer);
-      this.lastSurfBandMask = nextMedium ? 0x8000 : surfBandMask;
-      this.lastSurfMedium = nextMedium;
+      for (const { shelter } of this.strands) shelter.settle(renderer, batch);
+      this.lastSurfBandMask = nextTier !== 0 ? 0x8000 : surfBandMask;
+      this.lastSurfTier = nextTier;
     } else if (tierChanged || uncovered) {
-      this.surface.update(renderer, this.clothed, nextMedium, surfBandMask, false);
-      this.lastSurfBandMask = nextMedium ? 0x8000 : surfBandMask;
-      this.lastSurfMedium = nextMedium;
+      this.surface.update(renderer, this.clothed, nextTier, surfBandMask, false, batch);
+      this.lastSurfBandMask = nextTier !== 0 ? 0x8000 : surfBandMask;
+      this.lastSurfTier = nextTier;
     }
     return tierChanged || uncovered;
   }
@@ -1771,7 +1934,8 @@ export class Figure {
 
   /** What sifts the strands that fall inside `frustum` right now, with each volume's live transform matrix. */
   sievesFor(frustum: THREE.Frustum): (readonly [Sieve, THREE.Matrix4])[] {
-    const out: (readonly [Sieve, THREE.Matrix4])[] = [];
+    const out = this.scratchSieves;
+    out.length = 0;
     for (let i = 0; i < this.strands.length; i++) {
       const hair = this.strands[i]!;
       if (!hair.enabled) continue;
@@ -1916,18 +2080,18 @@ export class Figure {
 
   /** Metres from a place in the studio to the figure's body; hair may hang a little nearer. */
   away({ x, y, z }: THREE.Vector3): number {
-    const beyond = (v: number, low: number, high: number) => Math.max(low - v, 0, v - high);
     const own = x - this.group.position.x;
     const boxes = this.motionActive ? this.liveBoxes : this.bodyBoxes;
-    return Math.min(
-      ...boxes.map((box) =>
-        Math.hypot(
-          beyond(own, box.minX, box.maxX),
-          beyond(y, box.minY, box.maxY),
-          beyond(z, box.minZ, box.maxZ),
-        ),
-      ),
-    );
+    let best = Infinity;
+    for (let i = 0; i < boxes.length; i++) {
+      const box = boxes[i]!;
+      const dx = Math.max(box.minX - own, 0, own - box.maxX);
+      const dy = Math.max(box.minY - y, 0, y - box.maxY);
+      const dz = Math.max(box.minZ - z, 0, z - box.maxZ);
+      const d = Math.hypot(dx, dy, dz);
+      if (d < best) best = d;
+    }
+    return best;
   }
 
   /** Radial extent during a turn, and space to reach between neighbours. */
@@ -1950,6 +2114,7 @@ export class Figure {
         if (!(object instanceof THREE.Mesh)) return;
         if (
           object.geometry !== shared.fine &&
+          object.geometry !== shared.mid &&
           object.geometry !== shared.medium &&
           object.geometry !== shared.caster
         )

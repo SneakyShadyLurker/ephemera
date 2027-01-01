@@ -526,6 +526,7 @@ export class HairDynamics {
     reset: boolean,
     display = true,
     changedBandMask = 0,
+    batch?: THREE.ComputeNode[],
   ) {
     this.rebase ||= reset;
     this.elapsed += dt;
@@ -546,7 +547,10 @@ export class HairDynamics {
         : 12
       : Math.max(1, Math.ceil(duration * 120 - 1e-6));
     this.step.value = this.rebase ? 1 / 120 : duration / this.steps.value;
-    if (this.rebase || !this.pinned) void renderer.compute(this.passes);
+    if (this.rebase || !this.pinned) {
+      if (batch !== undefined) batch.push(...this.passes);
+      else void renderer.compute(this.passes);
+    }
     this.elapsed = 0;
     this.rebase = false;
   }

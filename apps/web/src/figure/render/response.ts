@@ -119,7 +119,7 @@ export class Response {
   private readonly force = new Vector3();
   private readonly chain = new Set<number>();
   private readonly arms = new Set<string>();
-  private supports?: ReturnType<typeof handSupports>;
+  private supports: ReturnType<typeof handSupports> | undefined;
   private readonly jointAt = new Vector3();
   private readonly work = new Vector3();
   private readonly goal = new Vector3();
@@ -163,6 +163,8 @@ export class Response {
     this.point.copy(hit.point).applyMatrix4(inverse);
     this.normal.copy(hit.normal).negate().transformDirection(inverse);
     this.chain.clear();
+    this.arms.clear();
+    this.supports = undefined;
     const { parents, jointNames } = this.model;
     if (!this.lock) {
       // The hips are supported. A load below the waist can still bend

@@ -72,7 +72,7 @@ import { COMPRESSION_START, GRAVITY, RECRUITMENT } from "../sim/tissue.ts";
 import { type FacialDrive, facialOffset } from "./facial.ts";
 import { foldDiscs, foldVisibility } from "./folds.ts";
 import { attachmentFrame, type SurfaceAnchor } from "./nipples.ts";
-import { type N, tsl, type Uniform, workgroupUniformLoad } from "./nodes.ts";
+import { type N, numSubgroups, tsl, type Uniform, workgroupUniformLoad } from "./nodes.ts";
 import { type Load, Pressure } from "./pressure.ts";
 
 /*
@@ -99,6 +99,7 @@ import { type Load, Pressure } from "./pressure.ts";
 
 const {
   abs,
+  array,
   atomicAdd,
   atomicLoad,
   atomicOr,
@@ -106,6 +107,8 @@ const {
   atomicSub,
   bool,
   clamp,
+  countOneBits,
+  countTrailingZeros,
   cross,
   dot,
   exp,
@@ -114,6 +117,7 @@ const {
   Fn,
   If,
   instanceIndex,
+  invocationSubgroupIndex,
   localId,
   Loop,
   max,
@@ -124,6 +128,10 @@ const {
   sqrt,
   storage,
   storageBarrier,
+  subgroupAdd,
+  subgroupIndex,
+  subgroupMax,
+  subgroupMin,
   uint,
   uniform,
   uniformArray,
@@ -136,7 +144,13 @@ const {
 } = tsl;
 
 const DYN_WG: [number] = [128];
-const TAIL_MAX = 512;
+const TET_WG: [number] = [64];
+const COL_WG: [number] = [64];
+const COL_TAIL_MAX = 128;
+const PATCH_LANES = 8;
+const PATCH_WG: [number] = [64];
+const FIBRE_TAIL_MAX = 800;
+const STAR_CACHE = 32;
 
 /** Layout of the packed per-frame `frameBuf` (4 KB uploaded per frame):
  *  - `[0..175]`   : 88 dual quaternions `(qr, qd)` (2 vec4s per joint)
@@ -194,6 +208,7 @@ export function identityNippleXform(): THREE.StorageBufferAttribute {
 export class DynamicTopology {
   readonly model: BodyModel;
   readonly colored: ColoredCage;
+  readonly subgroupMinSize: number;
   readonly boneIndex: THREE.StorageBufferAttribute;
   readonly boneWeight: THREE.StorageBufferAttribute;
   readonly templateRest: THREE.StorageBufferAttribute;
@@ -206,6 +221,7 @@ export class DynamicTopology {
   readonly cageNodeVert: THREE.StorageBufferAttribute;
   readonly contactTag: THREE.StorageBufferAttribute;
   readonly tetNodes: THREE.StorageBufferAttribute;
+  readonly colTris: THREE.StorageBufferAttribute;
   readonly vTetOffset: THREE.StorageBufferAttribute;
   readonly vTetIndex: THREE.StorageBufferAttribute;
   readonly fibreNodes: THREE.StorageBufferAttribute;
@@ -218,13 +234,15 @@ export class DynamicTopology {
   readonly folds: ReturnType<typeof foldDiscs>;
   private readonly all: readonly THREE.StorageBufferAttribute[];
 
-  constructor(model: BodyModel) {
+  constructor(model: BodyModel, subgroupMinSize = 0) {
     this.model = model;
+    this.subgroupMinSize = subgroupMinSize;
     this.colored = coloredCageOf(model);
     const twist = twistSkinningOf(model);
     const { skinCount, template: T, skinQuads, closed, cage } = model;
     const {
       tetNodes,
+      colTris,
       nodeColorOrder,
       nodeColorBatches,
       vTetOffset,
@@ -232,7 +250,6 @@ export class DynamicTopology {
       fibreNodes,
       contactTag,
       softMap,
-      fibreCount,
     } = this.colored;
 
     const bIdx = new Uint32Array(4 * skinCount);
@@ -312,11 +329,7 @@ export class DynamicTopology {
       sBary[v4 + 2] = cage.bary[c3 + 2]!;
     }
 
-    const fNodes4 = new Uint32Array(4 * fibreCount);
-    for (let e = 0; e < fibreCount; e++) {
-      fNodes4[4 * e] = fibreNodes[2 * e]!;
-      fNodes4[4 * e + 1] = fibreNodes[2 * e + 1]!;
-    }
+    const fNodes2 = Uint32Array.from(fibreNodes);
 
     this.boneIndex = new THREE.StorageBufferAttribute(bIdx, 4);
     this.boneWeight = new THREE.StorageBufferAttribute(bWt, 4);
@@ -330,6 +343,7 @@ export class DynamicTopology {
     this.cageNodeVert = new THREE.StorageBufferAttribute(Uint32Array.from(cage.nodes), 1);
     this.contactTag = new THREE.StorageBufferAttribute(Uint32Array.from(contactTag), 1);
     this.tetNodes = new THREE.StorageBufferAttribute(Uint32Array.from(tetNodes), 4);
+    this.colTris = new THREE.StorageBufferAttribute(Uint32Array.from(colTris), 4);
     // Pack each node's color index into bits 24..31 of its GPU CSR offset (offsets are < 2^18).
     const packedVTetOff = Uint32Array.from(vTetOffset);
     for (let c = 0; c < nodeColorBatches.length; c++) {
@@ -342,7 +356,7 @@ export class DynamicTopology {
     }
     this.vTetOffset = new THREE.StorageBufferAttribute(packedVTetOff, 1);
     this.vTetIndex = new THREE.StorageBufferAttribute(Uint32Array.from(vTetIndex), 1);
-    this.fibreNodes = new THREE.StorageBufferAttribute(fNodes4, 4);
+    this.fibreNodes = new THREE.StorageBufferAttribute(fNodes2, 2);
     this.softCorner = new THREE.StorageBufferAttribute(sCorner, 4);
     this.softBary = new THREE.StorageBufferAttribute(sBary, 4);
     this.adjOffset = new THREE.StorageBufferAttribute(Uint32Array.from(softMap.adjOffset), 1);
@@ -364,6 +378,7 @@ export class DynamicTopology {
       this.cageNodeVert,
       this.contactTag,
       this.tetNodes,
+      this.colTris,
       this.vTetOffset,
       this.vTetIndex,
       this.fibreNodes,
@@ -752,6 +767,8 @@ export class GpuDynamics {
   private readonly palms: Palms;
   private readonly spine3StandMat: Float32Array;
   private readonly spine3StandInv: Float32Array;
+  private readonly scratchInvMat = new Float32Array(16);
+  private readonly scratchMedial = new Float32Array(8);
 
   constructor(
     topology: DynamicTopology,
@@ -774,7 +791,7 @@ export class GpuDynamics {
     this.rig = rig;
     const { model, colored } = topology;
     const { skinCount, cage } = model;
-    const { baseNodes, nodeCount, tetCount, tetBatches, nodeColorBatches, fibreBatches, softMap } =
+    const { baseNodes, nodeCount, tetCount, colBatches, nodeColorBatches, fibreBatches, softMap } =
       colored;
 
     const j = (name: string) => model.jointNames.indexOf(name);
@@ -903,6 +920,7 @@ export class GpuDynamics {
     for (let e = 0; e < tetCount; e++) {
       const s = 9 * e;
       const d = 12 * e;
+      const rest6 = rig.tetMat[4 * e]! * 6;
       tetInvPacked[d] = rig.tetInvRest[s]!;
       tetInvPacked[d + 1] = rig.tetInvRest[s + 1]!;
       tetInvPacked[d + 2] = rig.tetInvRest[s + 2]!;
@@ -910,9 +928,11 @@ export class GpuDynamics {
       tetInvPacked[d + 4] = rig.tetInvRest[s + 3]!;
       tetInvPacked[d + 5] = rig.tetInvRest[s + 4]!;
       tetInvPacked[d + 6] = rig.tetInvRest[s + 5]!;
+      tetInvPacked[d + 7] = rest6 > 0 ? 1 / rest6 : 0;
       tetInvPacked[d + 8] = rig.tetInvRest[s + 6]!;
       tetInvPacked[d + 9] = rig.tetInvRest[s + 7]!;
       tetInvPacked[d + 10] = rig.tetInvRest[s + 8]!;
+      tetInvPacked[d + 11] = rest6;
     }
 
     // All four blocks describe the same tissue column. One binding leaves
@@ -999,6 +1019,13 @@ export class GpuDynamics {
       for (let i = 0; i < baseNodes; i++) {
         if (rig.patches[4 * i + 1]! > rig.patches[4 * i]!) activePatchList.push(i);
       }
+      // Sort descending by pair count so 32-lane warps share uniform loop lengths with minimal tail stall.
+      activePatchList.sort(
+        (a, b) =>
+          rig.patches[4 * b + 1]! -
+          rig.patches[4 * b]! -
+          (rig.patches[4 * a + 1]! - rig.patches[4 * a]!),
+      );
     }
     const patchActiveOffset = rig.patches.length / 4;
     const patchActiveCount = Math.max(1, activePatchList.length);
@@ -1100,10 +1127,11 @@ export class GpuDynamics {
     const cageVertRO = storage(topology.cageNodeVert, "uint").toReadOnly();
     const contactTagRO = storage(topology.contactTag, "uint").toReadOnly();
     const tetNodesRO = storage(topology.tetNodes, "uvec4").toReadOnly();
+    const colTrisRO = storage(topology.colTris, "uvec4").toReadOnly();
     const vTetOffRO = storage(topology.vTetOffset, "uint").toReadOnly();
     const vTetIdxRO = storage(topology.vTetIndex, "uint").toReadOnly();
     const activeAtomic = storage(this.activeAttr, "uint").toAtomic();
-    const fibreNodesRO = storage(topology.fibreNodes, "uvec4").toReadOnly();
+    const fibreNodesRO = storage(topology.fibreNodes, "uvec2").toReadOnly();
     const softCornerRO = storage(topology.softCorner, "uvec4").toReadOnly();
     const softBaryRO = storage(topology.softBary, "vec4").toReadOnly();
     const adjOffRO = storage(topology.adjOffset, "uint").toReadOnly();
@@ -1260,12 +1288,19 @@ export class GpuDynamics {
       return undefined;
     })().compute(nodeCount, DYN_WG) as unknown as THREE.ComputeNode;
 
-    // 2b3. Record the final unfolded offset after all corrections.
-    const recordKinOffPass = Fn(() => {
-      const v = instanceIndex;
-      kinOffRW.element(v).assign(vec4(kinCageRO.element(v).xyz.sub(kinRawRO.element(v).xyz), 0));
+    // 2b3+2c. Record the final unfolded offset across all 3 layers and sync Layer 0 back into
+    // `wallTarget` in one fused pass over columns (4 buffers, saves 1 dispatch + barrier/frame).
+    const recordKinAndSyncWallPass = Fn(() => {
+      const i = instanceIndex;
+      const i1 = i.add(baseU);
+      const i2 = i.add(base2U);
+      const p0 = kinCageRO.element(i).xyz.toVar();
+      wallTargetRW.element(i).assign(vec4(p0, 0));
+      kinOffRW.element(i).assign(vec4(p0.sub(kinRawRO.element(i).xyz), 0));
+      kinOffRW.element(i1).assign(vec4(kinCageRO.element(i1).xyz.sub(kinRawRO.element(i1).xyz), 0));
+      kinOffRW.element(i2).assign(vec4(kinCageRO.element(i2).xyz.sub(kinRawRO.element(i2).xyz), 0));
       return undefined;
-    })().compute(nodeCount, DYN_WG) as unknown as THREE.ComputeNode;
+    })().compute(baseNodes, DYN_WG) as unknown as THREE.ComputeNode;
 
     // 2b4+2b5. Bound continuous-frame kinematic offset rate (`<= 0.18 * dtFrame`) and preserve
     // >= 1.8 mm column layer separation in one fused pass over columns (5 buffers).
@@ -1306,13 +1341,6 @@ export class GpuDynamics {
       kinCageRW.element(i).assign(vec4(p0, 0));
       kinCageRW.element(i1).assign(vec4(p1, 0));
       kinCageRW.element(i2).assign(vec4(p2, 0));
-      return undefined;
-    })().compute(baseNodes, DYN_WG) as unknown as THREE.ComputeNode;
-
-    // 2c. Sync unfolded kinematic Layer 0 back into `wallTarget` (2 buffers).
-    const syncWallFromKinPass = Fn(() => {
-      const i = instanceIndex;
-      wallTargetRW.element(i).assign(kinCageRO.element(i));
       return undefined;
     })().compute(baseNodes, DYN_WG) as unknown as THREE.ComputeNode;
 
@@ -1554,128 +1582,242 @@ export class GpuDynamics {
       return undefined;
     })().compute(baseNodes, DYN_WG) as unknown as THREE.ComputeNode;
 
-    // 4c. Graph-colored Stable Neo-Hookean XPBD tetrahedral solve helper (6 buffers).
-    const solveTet = (e: N) => {
-      const mat = tetMatRO.element(e).toVar();
-      const vol = mat.x;
-      If(vol.greaterThan(0), () => {
-        const nodes = tetNodesRO.element(e).toVar();
-        const wa = invMassRO.element(nodes.x).toVar();
-        const wb = invMassRO.element(nodes.y).toVar();
-        const wc = invMassRO.element(nodes.z).toVar();
-        const wd = invMassRO.element(nodes.w).toVar();
-        If(wa.add(wb).add(wc).add(wd).greaterThan(0), () => {
-          const invDt2 = frameRO.element(OFF_TIME).y;
-          const e3 = e.mul(uint(3));
-          const first = tetInvRO.element(e3).toVar();
-          const r0 = first.xyz;
-          const r1 = tetInvRO.element(e3.add(uint(1))).xyz.toVar();
-          const r2 = tetInvRO.element(e3.add(uint(2))).xyz.toVar();
+    // 4c. Triangle-column fused Stable Neo-Hookean XPBD tetrahedral solve (6 buffers).
+    // Solves all 6 tets across LAYERS=2 in two phased scalar-register halves (p0..p5 then p3..p8;
+    // zero thread-local arrays) with stride-1 coalesced tetMat/tetInv reads.
+    const COL_PHASE0: readonly (readonly [number, number, number, number])[] = [
+      [0, 1, 2, 5],
+      [0, 4, 1, 5],
+      [0, 3, 4, 5],
+    ];
+    const COL_PHASE1: readonly (readonly [number, number, number, number])[] = [
+      [3, 4, 5, 8],
+      [3, 7, 4, 8],
+      [3, 6, 7, 8],
+    ];
+    const solveColumn = (col: N, tetBase: N, stride: N, localIdx: N) => {
+      const tri = colTrisRO.element(col).toVar();
+      const v0 = tri.x;
+      const v1 = tri.y;
+      const v2 = tri.z;
+      const isEven = tri.w.notEqual(uint(0));
+      const g0 = v0,
+        g1 = v1,
+        g2 = v2;
+      const g3 = v0.add(baseU).toVar(),
+        g4 = v1.add(baseU).toVar(),
+        g5 = v2.add(baseU).toVar();
+      const g6 = v0.add(base2U).toVar(),
+        g7 = v1.add(base2U).toVar(),
+        g8 = v2.add(base2U).toVar();
+      const w0 = invMassRO.element(g0).toVar();
+      const w1 = invMassRO.element(g1).toVar();
+      const w2 = invMassRO.element(g2).toVar();
+      const w3 = invMassRO.element(g3).toVar();
+      const w4 = invMassRO.element(g4).toVar();
+      const w5 = invMassRO.element(g5).toVar();
+      const w6 = invMassRO.element(g6).toVar();
+      const w7 = invMassRO.element(g7).toVar();
+      const w8 = invMassRO.element(g8).toVar();
+      const anyW = w0.add(w1).add(w2).add(w3).add(w4).add(w5).add(w6).add(w7).add(w8);
+      If(anyW.greaterThan(0), () => {
+        const time = frameRO.element(OFF_TIME).toVar();
+        const invDt2 = time.y;
+        const compression = time.z;
+        const ws = [w0, w1, w2, w3, w4, w5, w6, w7, w8] as const;
 
-          const pa = posRW.element(nodes.x).xyz.toVar();
-          const pb = posRW.element(nodes.y).xyz.toVar();
-          const pc = posRW.element(nodes.z).xyz.toVar();
-          const pd = posRW.element(nodes.w).xyz.toVar();
+        const solveSlot = (
+          slot: number,
+          ia: number,
+          eb: number,
+          ec: number,
+          id: number,
+          ps: readonly (N | null)[],
+        ) => {
+          const e = tetBase
+            .add(stride.mul(uint(slot)))
+            .add(localIdx)
+            .toVar();
+          const mat = tetMatRO.element(e).toVar();
+          const vol = mat.x;
+          If(vol.greaterThan(0), () => {
+            const wa = ws[ia]!;
+            const wEb = ws[eb]!;
+            const wEc = ws[ec]!;
+            const wd = ws[id]!;
+            const wb = isEven.select(wEb, wEc).toVar();
+            const wc = isEven.select(wEc, wEb).toVar();
+            If(wa.add(wb).add(wc).add(wd).greaterThan(0), () => {
+              const e3 = e.mul(uint(3));
+              const first = tetInvRO.element(e3).toVar();
+              const second = tetInvRO.element(e3.add(uint(1))).toVar();
+              const r0 = first.xyz;
+              const r1 = second.xyz;
+              const r2 = tetInvRO.element(e3.add(uint(2))).xyz.toVar();
 
-          const u = pb.sub(pa).toVar();
-          const v = pc.sub(pa).toVar();
-          const w = pd.sub(pa).toVar();
-          const f0 = u.mul(r0.x).add(v.mul(r1.x)).add(w.mul(r2.x)).toVar();
-          const f1 = u.mul(r0.y).add(v.mul(r1.y)).add(w.mul(r2.y)).toVar();
-          const f2 = u.mul(r0.z).add(v.mul(r1.z)).add(w.mul(r2.z)).toVar();
-          // Coupled distortional / volume solve, matching DynamicTissueCpu.
-          const frob2 = dot(f0, f0).add(dot(f1, f1)).add(dot(f2, f2)).toVar();
-          const grad = (row: N) => f0.mul(row.x).add(f1.mul(row.y)).add(f2.mul(row.z)).toVar();
-          const g1 = grad(r0),
-            g2 = grad(r1),
-            g3 = grad(r2);
-          const g0 = g1.add(g2).add(g3).negate().toVar();
-          const invDet = float(1).div(vol.mul(6)).toVar();
-          const h1 = cross(v, w).mul(invDet).toVar();
-          const h2 = cross(w, u).mul(invDet).toVar();
-          const h3 = cross(u, v).mul(invDet).toVar();
-          const h0 = h1.add(h2).add(h3).negate().toVar();
-          const J = dot(u, h1).toVar();
-          const mobile = smoothstep(0.08, 0.55, J).toVar();
-          const compression = frameRO.element(OFF_TIME).z;
-          const loss = max(0, float(COMPRESSION_START).sub(J)).toVar();
-          const hardening = compression
-            .mul(loss)
-            .mul(loss)
-            .div(max(0.5, mat.w.sub(J)))
-            .add(1)
-            .toVar();
-          const alphaH = invDt2.div(mat.z.mul(vol).mul(hardening)).toVar();
-          const alphaD = invDt2.div(mat.y.mul(vol));
-          const sum = (a: N, b: N, c: N, d: N) =>
-            wa.mul(a).add(wb.mul(b)).add(wc.mul(c)).add(wd.mul(d)).toVar();
-          const hh = sum(dot(h0, h0), dot(h1, h1), dot(h2, h2), dot(h3, h3));
-          const gh = sum(dot(g0, h0), dot(g1, h1), dot(g2, h2), dot(g3, h3));
-          const ratio = gh.div(hh.add(alphaH)).toVar();
-          const drive = mat.w.sub(J).div(hh.add(alphaH)).toVar();
-          // Same per-cell shear limit as the CPU. The first inverse
-          // row's spare component holds the squared frequency bound.
-          const relax = invDt2.div(max(invDt2, first.w)).toVar();
-          const pressure = drive
-            .sub(relax.oneMinus().mul(mat.w.sub(1)).div(hh.add(alphaH)))
-            .toVar();
-          const rA = g0.sub(h0.mul(ratio)).toVar();
-          const rB = g1.sub(h1.mul(ratio)).toVar();
-          const rC = g2.sub(h2.mul(ratio)).toVar();
-          const rD = g3.sub(h3.mul(ratio)).toVar();
-          const rr = sum(dot(rA, rA), dot(rB, rB), dot(rC, rC), dot(rD, rD));
-          const scale = frob2
-            .add(gh.mul(drive))
-            .negate()
-            .mul(relax)
-            .mul(mobile)
-            .div(
-              alphaD
-                .mul(frob2)
-                .add(rr.add(ratio.mul(ratio).mul(alphaH)).mul(mobile))
-                .add(1e-18),
-            )
-            .toVar();
-          const step = (weight: N, h: N, r: N) =>
-            h.mul(pressure).add(r.mul(scale)).mul(weight).toVar();
-          const da = step(wa, h0, rA),
-            db = step(wb, h1, rB);
-          const dc = step(wc, h2, rC),
-            dd = step(wd, h3, rD);
-          const maxStep2 = max(
-            max(dot(da, da), dot(db, db)),
-            max(dot(dc, dc), dot(dd, dd)),
-          ).toVar();
-          const limit = float(1).toVar();
-          If(maxStep2.greaterThan(MAX_ELASTIC_STEP * MAX_ELASTIC_STEP), () => {
-            limit.assign(float(MAX_ELASTIC_STEP).div(sqrt(maxStep2)));
+              const pA = ps[ia]!;
+              const pEb = ps[eb]!;
+              const pEc = ps[ec]!;
+              const pD = ps[id]!;
+              const pa = pA.toVar();
+              const pb = isEven.select(pEb, pEc).toVar();
+              const pc = isEven.select(pEc, pEb).toVar();
+              const pd = pD.toVar();
+
+              const u = pb.sub(pa).toVar();
+              const v = pc.sub(pa).toVar();
+              const w = pd.sub(pa).toVar();
+              const f0 = u.mul(r0.x).add(v.mul(r1.x)).add(w.mul(r2.x)).toVar();
+              const f1 = u.mul(r0.y).add(v.mul(r1.y)).add(w.mul(r2.y)).toVar();
+              const f2 = u.mul(r0.z).add(v.mul(r1.z)).add(w.mul(r2.z)).toVar();
+              // Coupled distortional / volume solve, matching DynamicTissueCpu.
+              const frob2 = dot(f0, f0).add(dot(f1, f1)).add(dot(f2, f2)).toVar();
+              const grad = (row: N) => f0.mul(row.x).add(f1.mul(row.y)).add(f2.mul(row.z)).toVar();
+              const gr1 = grad(r0),
+                gr2 = grad(r1),
+                gr3 = grad(r2);
+              const gr0 = gr1.add(gr2).add(gr3).negate().toVar();
+              const invDet = second.w;
+              const h1 = cross(v, w).mul(invDet).toVar();
+              const h2 = cross(w, u).mul(invDet).toVar();
+              const h3 = cross(u, v).mul(invDet).toVar();
+              const h0 = h1.add(h2).add(h3).negate().toVar();
+              const J = dot(u, h1).toVar();
+              const mobile = smoothstep(0.08, 0.55, J).toVar();
+              const loss = max(0, float(COMPRESSION_START).sub(J)).toVar();
+              const hardening = compression
+                .mul(loss)
+                .mul(loss)
+                .div(max(0.5, mat.w.sub(J)))
+                .add(1)
+                .toVar();
+              const alphaH = invDt2.div(mat.z.mul(vol).mul(hardening)).toVar();
+              const alphaD = invDt2.div(mat.y.mul(vol));
+              const sum = (a: N, b: N, c: N, d: N) =>
+                wa.mul(a).add(wb.mul(b)).add(wc.mul(c)).add(wd.mul(d)).toVar();
+              const hh = sum(dot(h0, h0), dot(h1, h1), dot(h2, h2), dot(h3, h3));
+              const gh = sum(dot(gr0, h0), dot(gr1, h1), dot(gr2, h2), dot(gr3, h3));
+              const ratio = gh.div(hh.add(alphaH)).toVar();
+              const drive = mat.w.sub(J).div(hh.add(alphaH)).toVar();
+              // Same per-cell shear limit as the CPU. The first inverse
+              // row's spare component holds the squared frequency bound.
+              const relax = invDt2.div(max(invDt2, first.w)).toVar();
+              const pressure = drive
+                .sub(relax.oneMinus().mul(mat.w.sub(1)).div(hh.add(alphaH)))
+                .toVar();
+              const rA = gr0.sub(h0.mul(ratio)).toVar();
+              const rB = gr1.sub(h1.mul(ratio)).toVar();
+              const rC = gr2.sub(h2.mul(ratio)).toVar();
+              const rD = gr3.sub(h3.mul(ratio)).toVar();
+              const rr = sum(dot(rA, rA), dot(rB, rB), dot(rC, rC), dot(rD, rD));
+              const scale = frob2
+                .add(gh.mul(drive))
+                .negate()
+                .mul(relax)
+                .mul(mobile)
+                .div(
+                  alphaD
+                    .mul(frob2)
+                    .add(rr.add(ratio.mul(ratio).mul(alphaH)).mul(mobile))
+                    .add(1e-18),
+                )
+                .toVar();
+              const step = (weight: N, h: N, r: N) =>
+                h.mul(pressure).add(r.mul(scale)).mul(weight).toVar();
+              const da = step(wa, h0, rA),
+                db = step(wb, h1, rB);
+              const dc = step(wc, h2, rC),
+                dd = step(wd, h3, rD);
+              const maxStep2 = max(
+                max(dot(da, da), dot(db, db)),
+                max(dot(dc, dc), dot(dd, dd)),
+              ).toVar();
+              const limit = float(1).toVar();
+              If(maxStep2.greaterThan(MAX_ELASTIC_STEP * MAX_ELASTIC_STEP), () => {
+                limit.assign(float(MAX_ELASTIC_STEP).div(sqrt(maxStep2)));
+              });
+              If(wa.greaterThan(0), () => {
+                pA.assign(pa.add(da.mul(limit)));
+              });
+              const dEb = isEven.select(db, dc);
+              const dEc = isEven.select(dc, db);
+              If(wEb.greaterThan(0), () => {
+                pEb.addAssign(dEb.mul(limit));
+              });
+              If(wEc.greaterThan(0), () => {
+                pEc.addAssign(dEc.mul(limit));
+              });
+              If(wd.greaterThan(0), () => {
+                pD.assign(pd.add(dd.mul(limit)));
+              });
+            });
           });
-          If(wa.greaterThan(0), () => {
-            posRW.element(nodes.x).assign(vec4(pa.add(da.mul(limit)), 0));
-          });
-          If(wb.greaterThan(0), () => {
-            posRW.element(nodes.y).assign(vec4(pb.add(db.mul(limit)), 0));
-          });
-          If(wc.greaterThan(0), () => {
-            posRW.element(nodes.z).assign(vec4(pc.add(dc.mul(limit)), 0));
-          });
-          If(wd.greaterThan(0), () => {
-            posRW.element(nodes.w).assign(vec4(pd.add(dd.mul(limit)), 0));
-          });
+        };
+
+        // Phase 0: Layer 0..1 (tets 0..2), only 6 vec3 registers live.
+        const p0 = posRW.element(g0).xyz.toVar();
+        const p1 = posRW.element(g1).xyz.toVar();
+        const p2 = posRW.element(g2).xyz.toVar();
+        const p3 = posRW.element(g3).xyz.toVar();
+        const p4 = posRW.element(g4).xyz.toVar();
+        const p5 = posRW.element(g5).xyz.toVar();
+        const ps0 = [p0, p1, p2, p3, p4, p5, null, null, null] as const;
+        for (let s = 0; s < 3; s++) {
+          const [ia, eb, ec, id] = COL_PHASE0[s]!;
+          solveSlot(s, ia, eb, ec, id, ps0);
+        }
+        If(w0.greaterThan(0), () => {
+          posRW.element(g0).assign(vec4(p0, 0));
+        });
+        If(w1.greaterThan(0), () => {
+          posRW.element(g1).assign(vec4(p1, 0));
+        });
+        If(w2.greaterThan(0), () => {
+          posRW.element(g2).assign(vec4(p2, 0));
+        });
+
+        // Phase 1: Layer 1..2 (tets 3..5), p0..p2 dead -> still only 6 vec3 registers live.
+        const p6 = posRW.element(g6).xyz.toVar();
+        const p7 = posRW.element(g7).xyz.toVar();
+        const p8 = posRW.element(g8).xyz.toVar();
+        const ps1 = [null, null, null, p3, p4, p5, p6, p7, p8] as const;
+        for (let s = 0; s < 3; s++) {
+          const [ia, eb, ec, id] = COL_PHASE1[s]!;
+          solveSlot(s + 3, ia, eb, ec, id, ps1);
+        }
+        If(w3.greaterThan(0), () => {
+          posRW.element(g3).assign(vec4(p3, 0));
+        });
+        If(w4.greaterThan(0), () => {
+          posRW.element(g4).assign(vec4(p4, 0));
+        });
+        If(w5.greaterThan(0), () => {
+          posRW.element(g5).assign(vec4(p5, 0));
+        });
+        If(w6.greaterThan(0), () => {
+          posRW.element(g6).assign(vec4(p6, 0));
+        });
+        If(w7.greaterThan(0), () => {
+          posRW.element(g7).assign(vec4(p7, 0));
+        });
+        If(w8.greaterThan(0), () => {
+          posRW.element(g8).assign(vec4(p8, 0));
         });
       });
     };
 
-    const makeTetBatchPass = (offset: number, count: number) => {
+    const makeColBatchPass = (offset: number, count: number) => {
       const offU = uniform(offset, "uint");
+      const tetBaseU = uniform(6 * offset, "uint");
+      const cntU = uniform(count, "uint");
       return Fn(() => {
-        solveTet(offU.add(instanceIndex));
+        solveColumn(offU.add(instanceIndex), tetBaseU, cntU, instanceIndex);
         return undefined;
-      })().compute(count, DYN_WG) as unknown as THREE.ComputeNode;
+      })().compute(count, COL_WG) as unknown as THREE.ComputeNode;
     };
 
-    const makeFusedTetTailPass = (batches: readonly { offset: number; count: number }[]) => {
-      const WG = 256;
+    const makeFusedColTailPass = (batches: readonly { offset: number; count: number }[]) => {
+      const WG = 64;
       const offs = uniformArray(
         batches.map((b) => b.offset),
         "uint",
@@ -1691,6 +1833,7 @@ export class GpuDynamics {
           ({ b }: { b: N }) => {
             const off = offs.element(b).toVar();
             const cnt = cnts.element(b).toVar();
+            const tetBase = off.mul(uint(6)).toVar();
             const steps = cnt
               .add(uint(WG - 1))
               .div(uint(WG))
@@ -1700,7 +1843,7 @@ export class GpuDynamics {
               ({ it }: { it: N }) => {
                 const idx = it.mul(uint(WG)).add(lane).toVar();
                 If(idx.lessThan(cnt), () => {
-                  solveTet(off.add(idx));
+                  solveColumn(off.add(idx), tetBase, cnt, idx);
                 });
               },
             );
@@ -1785,6 +1928,10 @@ export class GpuDynamics {
       const listOffU = uint(activeListOff);
       const parityOffU = uint(1 + numNodeColors);
       const baseOffStartU = uint(1 + 2 * numNodeColors);
+      const colorBases = uniformArray(
+        nodeColorBatches.map((b) => b.offset),
+        "uint",
+      );
       const nodeCountU = uint(nodeCount);
       const mask24 = uint(0x00ffffff);
 
@@ -1823,7 +1970,7 @@ export class GpuDynamics {
             const c = vTetOffRO.element(uNode).shiftRight(uint(24)).toVar();
             const bank = atomicLoad(activeAtomic.element(parityOffU.add(c)));
             const slot = atomicAdd(activeAtomic.element(uint(1).add(c)), uint(1));
-            const base = atomicLoad(activeAtomic.element(baseOffStartU.add(c)));
+            const base = colorBases.element(c);
             atomicStore(
               activeAtomic.element(listOffU.add(bank.mul(nodeCountU)).add(base).add(slot)),
               uNode,
@@ -1865,17 +2012,25 @@ export class GpuDynamics {
                   condition: "<",
                 },
                 ({ colIdx }: { colIdx: N }) => {
-                  const cnt = atomicLoad(activeAtomic.element(uint(1).add(colIdx))).toVar();
-                  const bank = atomicLoad(activeAtomic.element(parityOffU.add(colIdx))).toVar();
-                  const cBase = atomicLoad(activeAtomic.element(baseOffStartU.add(colIdx))).toVar();
-                  storageBarrier();
-                  If(lane.equal(uint(0)).and(cnt.greaterThan(uint(0))), () => {
-                    atomicStore(activeAtomic.element(parityOffU.add(colIdx)), uint(1).sub(bank));
-                    atomicStore(activeAtomic.element(uint(1).add(colIdx)), uint(0));
-                    atomicSub(activeAtomic.element(uint(0)), cnt);
+                  // Single-lane header read + reset removes 256-lane atomic contention and avoids
+                  // any global storageBarrier on empty colors.
+                  If(lane.equal(uint(0)), () => {
+                    const c = atomicLoad(activeAtomic.element(uint(1).add(colIdx))).toVar();
+                    const b = atomicLoad(activeAtomic.element(parityOffU.add(colIdx))).toVar();
+                    If(c.greaterThan(uint(0)), () => {
+                      atomicStore(activeAtomic.element(parityOffU.add(colIdx)), uint(1).sub(b));
+                      atomicStore(activeAtomic.element(uint(1).add(colIdx)), uint(0));
+                      atomicSub(activeAtomic.element(uint(0)), c);
+                    });
+                    wgActive.element(uint(0)).assign(c.bitOr(b.shiftLeft(uint(31))));
                   });
-                  storageBarrier();
+                  const hdr = workgroupUniformLoad(wgActive.element(uint(0))).toVar();
+                  const cnt = hdr.bitAnd(uint(0x7fffffff)).toVar();
                   If(cnt.greaterThan(uint(0)), () => {
+                    // Order lane 0's storage atomic bank flip and count reset before other lanes enqueue.
+                    storageBarrier();
+                    const bank = hdr.shiftRight(uint(31));
+                    const cBase = colorBases.element(colIdx);
                     const readOff = listOffU.add(bank.mul(nodeCountU)).add(cBase).toVar();
                     const steps = cnt
                       .add(uint(WG - 1))
@@ -1930,6 +2085,47 @@ export class GpuDynamics {
                                   )
                                   .toVar()
                               : float(0);
+
+                            // Incident tets are invariant throughout vertex `v`'s local solve:
+                            // cache `(g, J0)` once for 99.8% of nodes (deg <= STAR_CACHE), avoiding
+                            // 10-14x repeated global memory gathers and cross products.
+                            const deg = en.sub(s);
+                            const useCache = deg.lessThanEqual(uint(STAR_CACHE)).toVar();
+                            const cached = array("vec4", STAR_CACHE);
+                            const cacheLen = uint(0).toVar();
+                            If(useCache, () => {
+                              Loop(
+                                { start: s, end: en, type: "uint", condition: "<" },
+                                ({ i }: { i: N }) => {
+                                  const { active, J0, g } = evalTet(vTetIdxRO.element(i), v);
+                                  If(active, () => {
+                                    cached.element(cacheLen).assign(vec4(g, J0));
+                                    cacheLen.addAssign(uint(1));
+                                  });
+                                },
+                              );
+                            });
+                            const forEachTet = (body: (J0: N, g: N) => void) => {
+                              If(useCache, () => {
+                                Loop(
+                                  { start: uint(0), end: cacheLen, type: "uint", condition: "<" },
+                                  ({ i }: { i: N }) => {
+                                    const row = cached.element(i).toVar();
+                                    body(row.w, row.xyz);
+                                  },
+                                );
+                              }).Else(() => {
+                                Loop(
+                                  { start: s, end: en, type: "uint", condition: "<" },
+                                  ({ i }: { i: N }) => {
+                                    const { active, J0, g } = evalTet(vTetIdxRO.element(i), v);
+                                    If(active, () => {
+                                      body(J0, g);
+                                    });
+                                  },
+                                );
+                              });
+                            };
 
                             const clampD = (dVar: N) => {
                               const dl = dVar.length().toVar();
@@ -1992,31 +2188,22 @@ export class GpuDynamics {
                             };
                             const evalE = (dVal: N): N => {
                               const E = dot(dVal, dVal).mul(kAnchorF.mul(0.5)).toVar();
-                              Loop(
-                                { start: s, end: en, type: "uint", condition: "<" },
-                                ({ i }: { i: N }) => {
-                                  const e = vTetIdxRO.element(i);
-                                  const { active, J0, g } = evalTet(e, v);
-                                  If(active, () => {
-                                    const gL = g.length().toVar();
-                                    If(gL.greaterThan(1e-9), () => {
-                                      const invG = float(1).div(gL).toVar();
-                                      const h2F = widthSquared(invG);
-                                      const Jc = J0.add(dot(g, dVal)).toVar();
-                                      const sd = Jc.sub(tauF).mul(invG).toVar();
-                                      const ov = Jc.sub(jHiF).mul(invG).toVar();
-                                      E.addAssign(
-                                        sqrt(sd.mul(sd).add(h2F))
-                                          .sub(sd)
-                                          .mul(0.5)
-                                          .add(
-                                            sqrt(ov.mul(ov).add(h2F)).add(ov).mul(wHiF.mul(0.5)),
-                                          ),
-                                      );
-                                    });
-                                  });
-                                },
-                              );
+                              forEachTet((J0, g) => {
+                                const gL = g.length().toVar();
+                                If(gL.greaterThan(1e-9), () => {
+                                  const invG = float(1).div(gL).toVar();
+                                  const h2F = widthSquared(invG);
+                                  const Jc = J0.add(dot(g, dVal)).toVar();
+                                  const sd = Jc.sub(tauF).mul(invG).toVar();
+                                  const ov = Jc.sub(jHiF).mul(invG).toVar();
+                                  E.addAssign(
+                                    sqrt(sd.mul(sd).add(h2F))
+                                      .sub(sd)
+                                      .mul(0.5)
+                                      .add(sqrt(ov.mul(ov).add(h2F)).add(ov).mul(wHiF.mul(0.5))),
+                                  );
+                                });
+                              });
                               return E;
                             };
 
@@ -2026,39 +2213,35 @@ export class GpuDynamics {
                                 : float(0);
                               const project = (first: boolean, reserve: boolean) => {
                                 const target = reserve ? float(RECOVERY.live.reserve) : tauF;
-                                Loop(
-                                  { start: s, end: en, type: "uint", condition: "<" },
-                                  ({ i }: { i: N }) => {
-                                    const { active, J0, g } = evalTet(vTetIdxRO.element(i), v);
-                                    if (liveMode && first) {
-                                      If(active.and(J0.lessThan(0)), () => {
-                                        stepLimit.assign(MAX_ELASTIC_STEP);
-                                      });
-                                    }
-                                    const norm2 = dot(g, g).toVar();
-                                    If(active.and(norm2.greaterThan(1e-18)), () => {
-                                      const gap = target.sub(J0).sub(dot(g, d)).toVar();
-                                      const amount = max(0, gap)
-                                        .div(reserve ? norm2 : norm2.add(regularization))
-                                        .toVar();
-                                      if (liveMode) {
-                                        const y = ox.y.add(d.y).sub(groundY).toVar();
-                                        If(y.add(amount.mul(g.y)).lessThan(0), () => {
-                                          const tangent = vec3(g.x, 0, g.z).toVar();
-                                          const denom = dot(tangent, tangent)
-                                            .add(reserve ? 0 : regularization)
-                                            .add(1e-10);
-                                          d.addAssign(
-                                            tangent.mul(max(0, gap.add(y.mul(g.y))).div(denom)),
-                                          );
-                                          d.y.assign(groundY.sub(ox.y));
-                                        }).Else(() => {
-                                          d.addAssign(g.mul(amount));
-                                        });
-                                      } else d.addAssign(g.mul(amount));
+                                forEachTet((J0, g) => {
+                                  if (liveMode && first) {
+                                    If(J0.lessThan(0), () => {
+                                      stepLimit.assign(MAX_ELASTIC_STEP);
                                     });
-                                  },
-                                );
+                                  }
+                                  const norm2 = dot(g, g).toVar();
+                                  If(norm2.greaterThan(1e-18), () => {
+                                    const gap = target.sub(J0).sub(dot(g, d)).toVar();
+                                    const amount = max(0, gap)
+                                      .div(reserve ? norm2 : norm2.add(regularization))
+                                      .toVar();
+                                    if (liveMode) {
+                                      const y = ox.y.add(d.y).sub(groundY).toVar();
+                                      If(y.add(amount.mul(g.y)).lessThan(0), () => {
+                                        const tangent = vec3(g.x, 0, g.z).toVar();
+                                        const denom = dot(tangent, tangent)
+                                          .add(reserve ? 0 : regularization)
+                                          .add(1e-10);
+                                        d.addAssign(
+                                          tangent.mul(max(0, gap.add(y.mul(g.y))).div(denom)),
+                                        );
+                                        d.y.assign(groundY.sub(ox.y));
+                                      }).Else(() => {
+                                        d.addAssign(g.mul(amount));
+                                      });
+                                    } else d.addAssign(g.mul(amount));
+                                  });
+                                });
                                 clampD(d);
                               };
                               for (let pass = 0; pass < RECOVERY.live.passes - 1; pass++) {
@@ -2083,47 +2266,40 @@ export class GpuDynamics {
                                   const h11 = kAnchorF.toVar();
                                   const h12 = float(0).toVar();
                                   const h22 = kAnchorF.toVar();
-                                  Loop(
-                                    { start: s, end: en, type: "uint", condition: "<" },
-                                    ({ i }: { i: N }) => {
-                                      const e = vTetIdxRO.element(i);
-                                      const { active, J0, g } = evalTet(e, v);
-                                      If(active, () => {
-                                        const gL = g.length().toVar();
-                                        If(gL.greaterThan(1e-9), () => {
-                                          const invG = float(1).div(gL).toVar();
-                                          const h2F = widthSquared(invG);
-                                          const uVec = g.mul(invG).toVar();
-                                          const Jc = J0.add(dot(g, d)).toVar();
-                                          const sd = Jc.sub(tauF).mul(invG).toVar();
-                                          const rLo = sqrt(sd.mul(sd).add(h2F)).toVar();
-                                          const ov = Jc.sub(jHiF).mul(invG).toVar();
-                                          const rHi = sqrt(ov.mul(ov).add(h2F)).toVar();
-                                          const fp = sd
-                                            .div(rLo)
-                                            .sub(1)
-                                            .mul(0.5)
-                                            .add(ov.div(rHi).add(1).mul(wHiF.mul(0.5)))
-                                            .toVar();
-                                          const fpp = h2F
-                                            .mul(0.5)
-                                            .mul(
-                                              float(1)
-                                                .div(rLo.mul(rLo).mul(rLo))
-                                                .add(wHiF.div(rHi.mul(rHi).mul(rHi))),
-                                            )
-                                            .toVar();
-                                          gSum.addAssign(uVec.mul(fp));
-                                          h00.addAssign(fpp.mul(uVec.x).mul(uVec.x));
-                                          h01.addAssign(fpp.mul(uVec.x).mul(uVec.y));
-                                          h02.addAssign(fpp.mul(uVec.x).mul(uVec.z));
-                                          h11.addAssign(fpp.mul(uVec.y).mul(uVec.y));
-                                          h12.addAssign(fpp.mul(uVec.y).mul(uVec.z));
-                                          h22.addAssign(fpp.mul(uVec.z).mul(uVec.z));
-                                        });
-                                      });
-                                    },
-                                  );
+                                  forEachTet((J0, g) => {
+                                    const gL = g.length().toVar();
+                                    If(gL.greaterThan(1e-9), () => {
+                                      const invG = float(1).div(gL).toVar();
+                                      const h2F = widthSquared(invG);
+                                      const uVec = g.mul(invG).toVar();
+                                      const Jc = J0.add(dot(g, d)).toVar();
+                                      const sd = Jc.sub(tauF).mul(invG).toVar();
+                                      const rLo = sqrt(sd.mul(sd).add(h2F)).toVar();
+                                      const ov = Jc.sub(jHiF).mul(invG).toVar();
+                                      const rHi = sqrt(ov.mul(ov).add(h2F)).toVar();
+                                      const fp = sd
+                                        .div(rLo)
+                                        .sub(1)
+                                        .mul(0.5)
+                                        .add(ov.div(rHi).add(1).mul(wHiF.mul(0.5)))
+                                        .toVar();
+                                      const fpp = h2F
+                                        .mul(0.5)
+                                        .mul(
+                                          float(1)
+                                            .div(rLo.mul(rLo).mul(rLo))
+                                            .add(wHiF.div(rHi.mul(rHi).mul(rHi))),
+                                        )
+                                        .toVar();
+                                      gSum.addAssign(uVec.mul(fp));
+                                      h00.addAssign(fpp.mul(uVec.x).mul(uVec.x));
+                                      h01.addAssign(fpp.mul(uVec.x).mul(uVec.y));
+                                      h02.addAssign(fpp.mul(uVec.x).mul(uVec.z));
+                                      h11.addAssign(fpp.mul(uVec.y).mul(uVec.y));
+                                      h12.addAssign(fpp.mul(uVec.y).mul(uVec.z));
+                                      h22.addAssign(fpp.mul(uVec.z).mul(uVec.z));
+                                    });
+                                  });
                                   const reg = h00.add(h11).add(h22).mul(0.02).add(1.0).toVar();
                                   const a00 = h00.add(reg).toVar();
                                   const a11 = h11.add(reg).toVar();
@@ -2174,25 +2350,16 @@ export class GpuDynamics {
                             const moved = float(0).toVar();
                             if (strictNoFlip) {
                               const fraction = float(1).toVar();
-                              Loop(
-                                { start: s, end: en, type: "uint", condition: "<" },
-                                ({ i }: { i: N }) => {
-                                  const { active, J0, g } = evalTet(vTetIdxRO.element(i), v);
-                                  const change = dot(g, d).toVar();
-                                  const limit = min(
-                                    J0.mul(0.95),
-                                    max(J0.mul(0.5), J0.sub(RECOVERY.live.reserve)),
-                                  ).toVar();
-                                  If(
-                                    active
-                                      .and(J0.greaterThan(0))
-                                      .and(change.lessThan(limit.negate())),
-                                    () => {
-                                      fraction.assign(min(fraction, limit.negate().div(change)));
-                                    },
-                                  );
-                                },
-                              );
+                              forEachTet((J0, g) => {
+                                const change = dot(g, d).toVar();
+                                const limit = min(
+                                  J0.mul(0.95),
+                                  max(J0.mul(0.5), J0.sub(RECOVERY.live.reserve)),
+                                ).toVar();
+                                If(J0.greaterThan(0).and(change.lessThan(limit.negate())), () => {
+                                  fraction.assign(min(fraction, limit.negate().div(change)));
+                                });
+                              });
                               const ad = d.mul(fraction).toVar();
                               const ok = float(0).toVar();
                               for (const frac of [1.0, 0.5, 0.25]) {
@@ -2202,23 +2369,17 @@ export class GpuDynamics {
                                   const next = ox.add(cand).toVar();
                                   const stored = next.sub(ox).toVar();
                                   const flipped = float(0).toVar();
-                                  Loop(
-                                    { start: s, end: en, type: "uint", condition: "<" },
-                                    ({ i }: { i: N }) => {
-                                      If(flipped.lessThan(0.5), () => {
-                                        const e = vTetIdxRO.element(i);
-                                        const { active, J0, g } = evalTet(e, v);
-                                        If(
-                                          active
-                                            .and(J0.greaterThan(0))
-                                            .and(J0.add(dot(g, stored)).lessThanEqual(0)),
-                                          () => {
-                                            flipped.assign(1);
-                                          },
-                                        );
-                                      });
-                                    },
-                                  );
+                                  forEachTet((J0, g) => {
+                                    If(
+                                      flipped
+                                        .lessThan(0.5)
+                                        .and(J0.greaterThan(0))
+                                        .and(J0.add(dot(g, stored)).lessThanEqual(0)),
+                                      () => {
+                                        flipped.assign(1);
+                                      },
+                                    );
+                                  });
                                   If(flipped.lessThan(0.5), () => {
                                     bufRW.element(v).assign(vec4(next, 0));
                                     ok.assign(1);
@@ -2262,8 +2423,8 @@ export class GpuDynamics {
                         });
                       },
                     );
+                    storageBarrier();
                   });
-                  storageBarrier();
                 },
               );
             },
@@ -2283,10 +2444,16 @@ export class GpuDynamics {
                 condition: "<",
               },
               ({ colIdx }: { colIdx: N }) => {
-                const cnt = atomicLoad(activeAtomic.element(uint(1).add(colIdx))).toVar();
+                If(lane.equal(uint(0)), () => {
+                  const c = atomicLoad(activeAtomic.element(uint(1).add(colIdx)));
+                  const b = atomicLoad(activeAtomic.element(parityOffU.add(colIdx)));
+                  wgActive.element(uint(0)).assign(c.bitOr(b.shiftLeft(uint(31))));
+                });
+                const hdr = workgroupUniformLoad(wgActive.element(uint(0))).toVar();
+                const cnt = hdr.bitAnd(uint(0x7fffffff)).toVar();
                 If(cnt.greaterThan(uint(0)), () => {
-                  const bank = atomicLoad(activeAtomic.element(parityOffU.add(colIdx))).toVar();
-                  const cBase = atomicLoad(activeAtomic.element(baseOffStartU.add(colIdx))).toVar();
+                  const bank = hdr.shiftRight(uint(31));
+                  const cBase = colorBases.element(colIdx);
                   const readOff = listOffU.add(bank.mul(nodeCountU)).add(cBase).toVar();
                   const steps = cnt
                     .add(uint(WG - 1))
@@ -2360,7 +2527,7 @@ export class GpuDynamics {
       return Fn(() => {
         solveFibre(offU.add(instanceIndex));
         return undefined;
-      })().compute(count, DYN_WG) as unknown as THREE.ComputeNode;
+      })().compute(count, TET_WG) as unknown as THREE.ComputeNode;
     };
 
     const makeFusedFibreTailPass = (batches: readonly { offset: number; count: number }[]) => {
@@ -2509,135 +2676,199 @@ export class GpuDynamics {
       return undefined;
     })().compute(baseNodes, DYN_WG) as unknown as THREE.ComputeNode;
 
-    // Each work item writes only its own skin point. Symmetric neighbour
-    // rows see the same snapshot, including when several contacts overlap.
+    // 8-lane coalesced cooperative Jacobi patch contact: each active node uses 8 consecutive lanes
+    // reading contiguous `patchesRO[k..k+7]` entries (8x occupancy + 100% cache-line coalescing),
+    // then reduces `delta` in workgroup shared memory (portable across all subgroup lane orderings).
+    const patchReduce = workgroupArray("vec3", PATCH_WG[0]);
     const patchPass = Fn(() => {
       const contact = contactFrame();
-      const i = uint(patchesRO.element(instanceIndex.add(uint(patchActiveOffset))).x).toVar();
-      const row = patchesRO.element(i).toVar();
-      If(row.y.greaterThan(row.x), () => {
-        const a = i.add(base2U);
-        const point = snapshotRO.element(i).xyz.toVar();
-        const previous = posPrevRO.element(a).xyz.toVar();
-        const delta = vec3(0).toVar();
-        const dt = frameRO.element(OFF_TIME).x;
-        const invDt2 = float(1).div(dt.mul(dt)).toVar();
-        const armStart = uint(row.z).toVar();
-        const armEnd = uint(row.y).toVar();
-        // Hoist row-constant arm capsule axis and chest normal out of the inner pair loop.
-        const shoulder = vec3(0).toVar();
-        const axis = vec3(0).toVar();
-        const invAxis2 = float(0).toVar();
-        const isChest = row.w.greaterThan(0).toVar();
-        const chestNormal = vec3(0).toVar();
-        If(armEnd.greaterThan(armStart), () => {
-          const start = uint(abs(row.w))
-            .mul(uint(2))
-            .add(uint(OFF_CAPSULES - 2));
-          shoulder.assign(contact.element(start).xyz);
-          axis.assign(contact.element(start.add(uint(1))).xyz.sub(shoulder));
-          invAxis2.assign(float(1).div(max(1e-8, dot(axis, axis))));
-          If(isChest, () => {
-            const r = point.sub(shoulder).toVar();
-            const t = clamp(dot(axis, r).mul(invAxis2), 0, 1);
-            const radial = r.sub(axis.mul(t)).toVar();
-            chestNormal.assign(radial.div(max(1e-8, radial.length())));
-          });
-        });
-        Loop(
-          { start: uint(row.x), end: armEnd, type: "uint", condition: "<" },
-          ({ i: k }: { i: N }) => {
-            const pair = patchesRO.element(k).toVar();
-            const j = uint(pair.x);
-            const peerPos = snapshotRO.element(j).xyz.toVar();
-            const sep = point.sub(peerPos).toVar();
-            const d2 = dot(sep, sep).toVar();
-            const normal = vec3(0).toVar();
-            const push = float(0).toVar();
-            const travel = vec3(0).toVar();
-            const denominator = pair.w.mul(invDt2).add(1);
-            If(k.greaterThanEqual(armStart), () => {
-              // Orient the same two-way surface contact as resolvePatches.
-              // The arm points define the skin. Its bone supplies the axis.
-              If(d2.lessThan(0.12 ** 2), () => {
-                If(isChest, () => {
-                  normal.assign(chestNormal);
-                }).Else(() => {
-                  const r = peerPos.sub(shoulder).toVar();
-                  const t = clamp(dot(axis, r).mul(invAxis2), 0, 1);
-                  const radial = r.sub(axis.mul(t)).toVar();
-                  normal.assign(radial.negate().div(max(1e-8, radial.length())));
-                });
-                const signed = dot(normal, sep).toVar();
-                const support = max(
-                  0,
-                  float(1).sub(d2.sub(signed.mul(signed)).div(ARM_PATCH * ARM_PATCH)),
-                ).toVar();
-                If(signed.lessThan(pair.y).and(support.greaterThan(0)), () => {
-                  const old = previous.sub(posPrevRO.element(j.add(base2U)).xyz);
-                  travel.assign(sep.sub(old));
-                  // Same two elastic contributions as resolvePatches.
-                  const depth = pair.y.sub(signed).toVar();
-                  const pressure = min(depth, MAX_CONTACT_STEP).div(denominator).toVar();
-                  If(pair.y.equal(FLANK_GAP), () => {
-                    const index = k.sub(armStart).toVar();
-                    const depths = patchesRO.element(armEnd.add(index.shiftRight(uint(2))));
-                    const rest = depths.element(index.bitAnd(uint(3)));
-                    const extra = clamp(depth.sub(rest), 0, MAX_CONTACT_STEP);
-                    pressure.addAssign(extra.div(pair.w.mul(invDt2).div(FLANK_STIFFENING).add(1)));
-                  });
-                  push.assign(support.mul(support).mul(pressure));
-                });
-              });
-            }).Else(() => {
-              const old = previous.sub(posPrevRO.element(j.add(base2U)).xyz).toVar();
-              travel.assign(sep.sub(old));
-              const gap2 = pair.y.mul(pair.y).toVar();
-              const align = dot(sep, old).toVar();
-              If(d2.lessThan(gap2).or(align.lessThan(gap2)), () => {
-                const old2 = dot(old, old).toVar();
-                const from = old2.sub(gap2).toVar();
-                const axis = sep.toVar();
-                const hit = d2.lessThan(gap2).toVar();
-                If(from.greaterThanEqual(0), () => {
-                  // Same swept contact and stable first root as resolvePatches.
-                  const approach = dot(old, travel).negate().toVar();
-                  const disc = approach.mul(approach).sub(dot(travel, travel).mul(from)).toVar();
-                  const denom = approach.add(sqrt(max(0, disc))).toVar();
-                  hit.assign(
-                    approach.greaterThan(0).and(disc.greaterThan(0)).and(from.lessThan(denom)),
-                  );
-                  axis.assign(old.add(travel.mul(from.div(max(1e-16, denom)))));
-                }).Else(() => {
-                  If(align.lessThanEqual(0).and(old2.greaterThan(1e-16)), () => {
-                    axis.assign(old);
-                    hit.assign(true);
-                  });
-                });
-                If(hit, () => {
-                  normal.assign(axis.div(max(1e-8, axis.length())));
-                  const signed = dot(normal, sep).toVar();
-                  const depth = clamp(pair.y.sub(max(0, signed)), 0, MAX_CONTACT_STEP).toVar();
-                  push.assign(max(0, signed.negate()).add(depth.div(denominator)));
-                });
-              });
-            });
+      const nodeIdx = instanceIndex.shiftRight(uint(3)).toVar();
+      const lane = instanceIndex.bitAnd(uint(PATCH_LANES - 1)).toVar();
+      const delta = vec3(0).toVar();
+      const point = vec3(0).toVar();
+      const a = uint(0).toVar();
+      const active = bool(false).toVar();
+      If(nodeIdx.lessThan(uint(patchActiveCount)), () => {
+        const i = uint(patchesRO.element(nodeIdx.add(uint(patchActiveOffset))).x).toVar();
+        const row = patchesRO.element(i).toVar();
+        If(row.y.greaterThan(row.x), () => {
+          active.assign(bool(true));
+          a.assign(i.add(base2U));
+          point.assign(snapshotRO.element(i).xyz);
+          const previous = posPrevRO.element(a).xyz.toVar();
+          const invDt2 = frameRO.element(OFF_TIME).y.toVar();
+          const skinStart = uint(row.x).toVar();
+          const armStart = uint(row.z).toVar();
+          const armEnd = uint(row.y).toVar();
+          const applyPush = (normal: N, push: N, travel: N, weight: N) => {
             If(push.greaterThan(0), () => {
               const tangent = normal.mul(dot(normal, travel)).sub(travel).toVar();
               const stick = min(1, push.mul(SKIN_FRICTION).div(max(1e-8, tangent.length())));
-              delta.addAssign(normal.mul(push).add(tangent.mul(stick)).mul(pair.z));
+              delta.addAssign(normal.mul(push).add(tangent.mul(stick)).mul(weight));
             });
-          },
-        );
-        posRW.element(a).assign(vec4(point.add(delta), 0));
+          };
+          // Loop 1: pure skin-to-skin swept contact (8-lane coalesced stride).
+          If(armStart.greaterThan(skinStart), () => {
+            const skinSteps = armStart
+              .sub(skinStart)
+              .add(uint(PATCH_LANES - 1))
+              .shiftRight(uint(3));
+            Loop(
+              { name: "sk", start: uint(0), end: skinSteps, type: "uint", condition: "<" },
+              ({ sk }: { sk: N }) => {
+                const k = skinStart
+                  .add(sk.shiftLeft(uint(3)))
+                  .add(lane)
+                  .toVar();
+                If(k.lessThan(armStart), () => {
+                  const pair = patchesRO.element(k).toVar();
+                  const j = uint(pair.x);
+                  const peerPos = snapshotRO.element(j).xyz;
+                  const sep = point.sub(peerPos).toVar();
+                  const d2 = dot(sep, sep).toVar();
+                  const old = previous.sub(posPrevRO.element(j.add(base2U)).xyz).toVar();
+                  const travel = sep.sub(old).toVar();
+                  const gap2 = pair.y.mul(pair.y).toVar();
+                  const align = dot(sep, old).toVar();
+                  If(d2.lessThan(gap2).or(align.lessThan(gap2)), () => {
+                    const old2 = dot(old, old).toVar();
+                    const from = old2.sub(gap2).toVar();
+                    const axis = sep.toVar();
+                    const hit = d2.lessThan(gap2).toVar();
+                    If(from.greaterThanEqual(0), () => {
+                      // Same swept contact and stable first root as resolvePatches.
+                      const approach = dot(old, travel).negate().toVar();
+                      const disc = approach
+                        .mul(approach)
+                        .sub(dot(travel, travel).mul(from))
+                        .toVar();
+                      const denom = approach.add(sqrt(max(0, disc))).toVar();
+                      hit.assign(
+                        approach.greaterThan(0).and(disc.greaterThan(0)).and(from.lessThan(denom)),
+                      );
+                      axis.assign(old.add(travel.mul(from.div(max(1e-16, denom)))));
+                    }).Else(() => {
+                      If(align.lessThanEqual(0).and(old2.greaterThan(1e-16)), () => {
+                        axis.assign(old);
+                        hit.assign(true);
+                      });
+                    });
+                    If(hit, () => {
+                      const normal = axis.div(max(1e-8, axis.length())).toVar();
+                      const signed = dot(normal, sep).toVar();
+                      const depth = clamp(pair.y.sub(max(0, signed)), 0, MAX_CONTACT_STEP).toVar();
+                      const denominator = pair.w.mul(invDt2).add(1);
+                      const push = max(0, signed.negate()).add(depth.div(denominator)).toVar();
+                      applyPush(normal, push, travel, pair.z);
+                    });
+                  });
+                });
+              },
+            );
+          });
+          // Loop 2: arm-chest two-way surface contact with hoisted capsule frame + early bound skip.
+          If(armEnd.greaterThan(armStart), () => {
+            const isChest = row.w.greaterThan(0).toVar();
+            const start = uint(abs(row.w))
+              .mul(uint(2))
+              .add(uint(OFF_CAPSULES - 2));
+            const shoulder = contact.element(start).xyz.toVar();
+            const axis = contact
+              .element(start.add(uint(1)))
+              .xyz.sub(shoulder)
+              .toVar();
+            const invAxis2 = float(1)
+              .div(max(1e-8, dot(axis, axis)))
+              .toVar();
+            const chestNormal = vec3(0).toVar();
+            const nearArm = bool(true).toVar();
+            If(isChest, () => {
+              const r = point.sub(shoulder).toVar();
+              const t = clamp(dot(axis, r).mul(invAxis2), 0, 1);
+              const radial = r.sub(axis.mul(t)).toVar();
+              const radLen = radial.length().toVar();
+              // Conservative upper bound on any arm surface point + 0.12 m contact range.
+              const maxReach = frameRO.element(OFF_RADII).x.mul(2.4).add(0.13);
+              nearArm.assign(radLen.lessThan(maxReach));
+              chestNormal.assign(radial.div(max(1e-8, radLen)));
+            });
+            If(nearArm, () => {
+              const armSteps = armEnd
+                .sub(armStart)
+                .add(uint(PATCH_LANES - 1))
+                .shiftRight(uint(3));
+              Loop(
+                { name: "ak", start: uint(0), end: armSteps, type: "uint", condition: "<" },
+                ({ ak }: { ak: N }) => {
+                  const k = armStart
+                    .add(ak.shiftLeft(uint(3)))
+                    .add(lane)
+                    .toVar();
+                  If(k.lessThan(armEnd), () => {
+                    const pair = patchesRO.element(k).toVar();
+                    const j = uint(pair.x);
+                    const peerPos = snapshotRO.element(j).xyz.toVar();
+                    const sep = point.sub(peerPos).toVar();
+                    const d2 = dot(sep, sep).toVar();
+                    If(d2.lessThan(0.12 ** 2), () => {
+                      const normal = vec3(0).toVar();
+                      If(isChest, () => {
+                        normal.assign(chestNormal);
+                      }).Else(() => {
+                        const r = peerPos.sub(shoulder).toVar();
+                        const t = clamp(dot(axis, r).mul(invAxis2), 0, 1);
+                        const radial = r.sub(axis.mul(t)).toVar();
+                        normal.assign(radial.negate().div(max(1e-8, radial.length())));
+                      });
+                      const signed = dot(normal, sep).toVar();
+                      const support = max(
+                        0,
+                        float(1).sub(d2.sub(signed.mul(signed)).div(ARM_PATCH * ARM_PATCH)),
+                      ).toVar();
+                      If(signed.lessThan(pair.y).and(support.greaterThan(0)), () => {
+                        const old = previous.sub(posPrevRO.element(j.add(base2U)).xyz);
+                        const travel = sep.sub(old).toVar();
+                        const denominator = pair.w.mul(invDt2).add(1);
+                        const depth = pair.y.sub(signed).toVar();
+                        const pressure = min(depth, MAX_CONTACT_STEP).div(denominator).toVar();
+                        If(pair.y.equal(FLANK_GAP), () => {
+                          const index = k.sub(armStart).toVar();
+                          const depths = patchesRO.element(armEnd.add(index.shiftRight(uint(2))));
+                          const rest = depths.element(index.bitAnd(uint(3)));
+                          const extra = clamp(depth.sub(rest), 0, MAX_CONTACT_STEP);
+                          pressure.addAssign(
+                            extra.div(pair.w.mul(invDt2).div(FLANK_STIFFENING).add(1)),
+                          );
+                        });
+                        const push = support.mul(support).mul(pressure).toVar();
+                        applyPush(normal, push, travel, pair.z);
+                      });
+                    });
+                  });
+                },
+              );
+            });
+          });
+        });
+      });
+      const lid = localId.x;
+      patchReduce.element(lid).assign(delta);
+      workgroupBarrier();
+      If(active.and(lane.equal(uint(0))), () => {
+        const sum = patchReduce.element(lid).toVar();
+        for (let s = 1; s < PATCH_LANES; s++) {
+          sum.addAssign(patchReduce.element(lid.add(uint(s))));
+        }
+        posRW.element(a).assign(vec4(point.add(sum), 0));
       });
       return undefined;
-    })().compute(patchActiveCount, DYN_WG) as unknown as THREE.ComputeNode;
+    })().compute(patchActiveCount * PATCH_LANES, PATCH_WG) as unknown as THREE.ComputeNode;
 
     const sternumZ = rig.trunkField?.sternumZ ?? 0;
-    // One workgroup balances both sides. Cache the few medial samples
-    // per lane so the active-set iterations need no more buffer reads.
-    const lanes = 64;
+    // One workgroup balances both sides. When `subgroups` supports >=32 lanes, a single
+    // 32-lane SIMD group reduces in registers with zero barriers (falling back across subgroups if split).
+    const useSubgroupInterface = topology.subgroupMinSize >= 32;
+    const lanes = useSubgroupInterface ? 32 : 64;
     const scan = workgroupArray("vec2", lanes);
     const siteCount = rig.breastSites.length / 4;
     const interfacePass = Fn(() => {
@@ -2684,28 +2915,61 @@ export class GpuDynamics {
               });
             });
           }
-          const here = scan.element(lane);
-          here.assign(sum);
-          workgroupBarrier();
-          for (let stride = lanes / 2; stride >= 1; stride /= 2) {
-            If(lane.lessThan(uint(stride)), () => {
-              const other = scan.element(lane.add(uint(stride))).toVar();
-              const bounds = vec2(min(here.x, other.x), max(here.y, other.y));
-              here.assign(first.select(bounds, here.add(other)));
+          if (useSubgroupInterface) {
+            const sgMinX = subgroupMin(sum.x);
+            const sgMaxY = subgroupMax(sum.y);
+            const sgTotal = subgroupAdd(sum);
+            const res = first.select(vec2(sgMinX, sgMaxY), sgTotal).toVar();
+            If(numSubgroups.greaterThan(uint(1)), () => {
+              If(invocationSubgroupIndex.equal(uint(0)), () => {
+                scan.element(subgroupIndex).assign(res);
+              });
+              workgroupBarrier();
+              const acc = scan.element(uint(0)).toVar();
+              Loop(
+                { name: "sg", start: uint(1), end: numSubgroups, type: "uint", condition: "<" },
+                ({ sg }: { sg: N }) => {
+                  const other = scan.element(sg).toVar();
+                  const bounds = vec2(min(acc.x, other.x), max(acc.y, other.y));
+                  acc.assign(first.select(bounds, acc.add(other)));
+                },
+              );
+              res.assign(acc);
+              workgroupBarrier();
+            });
+            If(first, () => {
+              const mid = res.x.add(res.y).mul(0.5);
+              overlap.assign(res.x.lessThan(res.y));
+              slope.assign(overlap.select(mid, max(res.y, min(res.x, slope))).clamp(-1, 1));
+            }).Else(() => {
+              If(overlap.and(res.y.greaterThan(0)), () => {
+                slope.assign(res.x.div(res.y).clamp(-1, 1));
+              });
+            });
+          } else {
+            const here = scan.element(lane);
+            here.assign(sum);
+            workgroupBarrier();
+            for (let stride = lanes / 2; stride >= 1; stride /= 2) {
+              If(lane.lessThan(uint(stride)), () => {
+                const other = scan.element(lane.add(uint(stride))).toVar();
+                const bounds = vec2(min(here.x, other.x), max(here.y, other.y));
+                here.assign(first.select(bounds, here.add(other)));
+              });
+              workgroupBarrier();
+            }
+            const result = scan.element(uint(0)).toVar();
+            If(first, () => {
+              const mid = result.x.add(result.y).mul(0.5);
+              overlap.assign(result.x.lessThan(result.y));
+              slope.assign(overlap.select(mid, max(result.y, min(result.x, slope))).clamp(-1, 1));
+            }).Else(() => {
+              If(overlap.and(result.y.greaterThan(0)), () => {
+                slope.assign(result.x.div(result.y).clamp(-1, 1));
+              });
             });
             workgroupBarrier();
           }
-          const result = scan.element(uint(0)).toVar();
-          If(first, () => {
-            const mid = result.x.add(result.y).mul(0.5);
-            overlap.assign(result.x.lessThan(result.y));
-            slope.assign(overlap.select(mid, max(result.y, min(result.x, slope))).clamp(-1, 1));
-          }).Else(() => {
-            If(overlap.and(result.y.greaterThan(0)), () => {
-              slope.assign(result.x.div(result.y).clamp(-1, 1));
-            });
-          });
-          workgroupBarrier();
         },
       );
       If(lane.equal(uint(0)), () => {
@@ -3040,10 +3304,11 @@ export class GpuDynamics {
       return undefined;
     })().compute(baseNodes, DYN_WG) as unknown as THREE.ComputeNode;
 
-    // Group consecutive small color batches (<= TAIL_MAX) into a single fused workgroup pass
+    // Group consecutive small color batches (<= maxCount) into a single fused workgroup pass
     // while keeping large batches multi-workgroup for full GPU occupancy.
     const packColorPasses = (
       batches: readonly { offset: number; count: number }[],
+      maxCount: number,
       makeSingle: (offset: number, count: number) => THREE.ComputeNode,
       makeFused: (run: readonly { offset: number; count: number }[]) => THREE.ComputeNode,
     ): THREE.ComputeNode[] => {
@@ -3055,7 +3320,7 @@ export class GpuDynamics {
         run = [];
       };
       for (const b of batches) {
-        if (b.count <= TAIL_MAX) run.push(b);
+        if (b.count <= maxCount) run.push(b);
         else {
           flush();
           out.push(makeSingle(b.offset, b.count));
@@ -3065,8 +3330,18 @@ export class GpuDynamics {
       return out;
     };
 
-    const tetPasses = packColorPasses(tetBatches, makeTetBatchPass, makeFusedTetTailPass);
-    const fibrePasses = packColorPasses(fibreBatches, makeFibreBatchPass, makeFusedFibreTailPass);
+    const tetPasses = packColorPasses(
+      colBatches,
+      COL_TAIL_MAX,
+      makeColBatchPass,
+      makeFusedColTailPass,
+    );
+    const fibrePasses = packColorPasses(
+      fibreBatches,
+      FIBRE_TAIL_MAX,
+      makeFibreBatchPass,
+      makeFusedFibreTailPass,
+    );
 
     const kinRelaxPasses: THREE.ComputeNode[] = [
       makeMarkDistortedPass(kinCageRO, false, false),
@@ -3103,16 +3378,14 @@ export class GpuDynamics {
       initKinFromRawPass,
       ...kinRelaxPasses,
       ...kinStrictPasses,
-      recordKinOffPass,
-      syncWallFromKinPass,
+      recordKinAndSyncWallPass,
     ];
     const kinUnfoldStep: THREE.ComputeNode[] = [
       warmStartKinPass,
       ...kinRelaxPasses,
       boundAndClampKinPass,
       ...kinStrictPasses,
-      recordKinOffPass,
-      syncWallFromKinPass,
+      recordKinAndSyncWallPass,
     ];
 
     const substepBlock: THREE.ComputeNode[] = [
@@ -3278,47 +3551,19 @@ export class GpuDynamics {
       const count = rawSites.length / 4 - 4;
       const { thickness, smoothing, connected, separate, near2, far2, chestShare } = SKIN_CONTACT;
       const curvature = patchCurvature(rig.radii.arm);
-      const sample = (smoothed: boolean) =>
-        Fn(() => {
-          const i = instanceIndex;
-          const site = sites.element(i.add(uint(4))).toVar();
-          const v = uint(site.x);
-          const point = targetSkinRO.element(v).xyz.toVar();
-          if (smoothed) {
-            const mean = vec3(0).toVar();
-            Loop(
-              {
-                start: adjOffRO.element(v),
-                end: adjOffRO.element(v.add(uint(1))),
-                type: "uint",
-                condition: "<",
-              },
-              ({ i: k }: { i: N }) => {
-                mean.addAssign(
-                  targetSkinRO.element(adjIdxRO.element(k)).xyz.mul(adjWtRO.element(k)),
-                );
-              },
-            );
-            point.assign(mix(point, mean, smoothing));
-          }
-          const start = uint(sites.element(uint(site.w)).z).add(uint(OFF_CAPSULES));
-          const shoulder = frameRO.element(start).xyz.toVar();
-          const axis = frameRO
-            .element(start.add(uint(1)))
-            .xyz.sub(shoulder)
-            .toVar();
-          const r = point.sub(shoulder).toVar();
-          const t = clamp(dot(axis, r).div(max(1e-8, dot(axis, axis))), 0, 1);
-          const radial = r.sub(axis.mul(t)).toVar();
-          dispARW.element(i).assign(vec4(point, radial.length()));
-          dispBRW.element(i).assign(vec4(radial, 0));
-          return undefined;
-        })().compute(count, DYN_WG) as unknown as THREE.ComputeNode;
 
-      // Build contiguous per-group workgroup dispatch map so every workgroup tiles its exact
-      // peer range in shared memory (128x fewer global reads of dispARO).
+      // Build contiguous per-group workgroup dispatch map shared by both `sample` and `restore`
+      // so `sample` precomputes exact 4D `(minXYZ, minW)` / `(maxXYZ, maxW)` tile bounds into
+      // the unused tail of `dispA`/`dispB` (`[count..count+wgCursor)`) with zero extra bindings.
       const TILE = 128;
-      const groupRanges: { myStart: number; myEnd: number; wgEnd: number; gIdx: number }[] = [];
+      const groupRanges: {
+        myStart: number;
+        myEnd: number;
+        wgStart: number;
+        wgEnd: number;
+        gIdx: number;
+      }[] = [];
+      const groupWgStart = new Int32Array(4);
       let wgCursor = 0;
       for (let g = 0; g < 4; g++) {
         let lo = count;
@@ -3330,11 +3575,127 @@ export class GpuDynamics {
           }
         }
         if (hi > lo) {
+          groupWgStart[g] = wgCursor;
+          const startWg = wgCursor;
           wgCursor += Math.ceil((hi - lo) / TILE);
-          groupRanges.push({ myStart: lo, myEnd: hi, wgEnd: wgCursor, gIdx: g });
+          groupRanges.push({ myStart: lo, myEnd: hi, wgStart: startWg, wgEnd: wgCursor, gIdx: g });
         }
       }
+      const maxGroupWgs = groupRanges.reduce((m, gr) => Math.max(m, gr.wgEnd - gr.wgStart), 0);
+      const hasTileBounds = count + wgCursor <= skinCount && maxGroupWgs <= 32;
+      const useSubgroupReduce = hasTileBounds && topology.subgroupMinSize >= 16;
+
+      const sample = (smoothed: boolean) => {
+        const wgMin = hasTileBounds ? workgroupArray("vec4", TILE) : null;
+        const wgMax = hasTileBounds ? workgroupArray("vec4", TILE) : null;
+        return Fn(() => {
+          const lane = localId.x;
+          const wg = workgroupId.x;
+          const myStart = uint(0).toVar();
+          const myEnd = uint(0).toVar();
+          const localWg = uint(0).toVar();
+          for (let r = 0; r < groupRanges.length; r++) {
+            const gr = groupRanges[r]!;
+            const hit = wg.greaterThanEqual(uint(gr.wgStart)).and(wg.lessThan(uint(gr.wgEnd)));
+            If(hit, () => {
+              myStart.assign(uint(gr.myStart));
+              myEnd.assign(uint(gr.myEnd));
+              localWg.assign(wg.sub(uint(gr.wgStart)));
+            });
+          }
+          const i = myStart
+            .add(localWg.mul(uint(TILE)))
+            .add(lane)
+            .toVar();
+          const active = i.lessThan(myEnd);
+          const pMin = vec4(1e9).toVar();
+          const pMax = vec4(-1e9).toVar();
+          If(active, () => {
+            const site = sites.element(i.add(uint(4))).toVar();
+            const v = uint(site.x);
+            const point = targetSkinRO.element(v).xyz.toVar();
+            if (smoothed) {
+              const mean = vec3(0).toVar();
+              Loop(
+                {
+                  start: adjOffRO.element(v),
+                  end: adjOffRO.element(v.add(uint(1))),
+                  type: "uint",
+                  condition: "<",
+                },
+                ({ i: k }: { i: N }) => {
+                  mean.addAssign(
+                    targetSkinRO.element(adjIdxRO.element(k)).xyz.mul(adjWtRO.element(k)),
+                  );
+                },
+              );
+              point.assign(mix(point, mean, smoothing));
+            }
+            const start = uint(sites.element(uint(site.w)).z).add(uint(OFF_CAPSULES));
+            const shoulder = frameRO.element(start).xyz.toVar();
+            const axis = frameRO
+              .element(start.add(uint(1)))
+              .xyz.sub(shoulder)
+              .toVar();
+            const r = point.sub(shoulder).toVar();
+            const t = clamp(dot(axis, r).div(max(1e-8, dot(axis, axis))), 0, 1);
+            const radial = r.sub(axis.mul(t)).toVar();
+            const packed = vec4(point, radial.length()).toVar();
+            dispARW.element(i).assign(packed);
+            dispBRW.element(i).assign(vec4(radial, 0));
+            pMin.assign(packed);
+            pMax.assign(packed);
+          });
+          if (hasTileBounds && wgMin && wgMax) {
+            if (useSubgroupReduce) {
+              const sMin = subgroupMin(pMin).toVar();
+              const sMax = subgroupMax(pMax).toVar();
+              If(invocationSubgroupIndex.equal(uint(0)), () => {
+                wgMin.element(subgroupIndex).assign(sMin);
+                wgMax.element(subgroupIndex).assign(sMax);
+              });
+              workgroupBarrier();
+              If(lane.equal(uint(0)), () => {
+                const bMin = wgMin.element(uint(0)).toVar();
+                const bMax = wgMax.element(uint(0)).toVar();
+                Loop(
+                  { name: "sg", start: uint(1), end: numSubgroups, type: "uint", condition: "<" },
+                  ({ sg }: { sg: N }) => {
+                    bMin.assign(min(bMin, wgMin.element(sg)));
+                    bMax.assign(max(bMax, wgMax.element(sg)));
+                  },
+                );
+                dispARW.element(uint(count).add(wg)).assign(bMin);
+                dispBRW.element(uint(count).add(wg)).assign(bMax);
+              });
+            } else {
+              wgMin.element(lane).assign(pMin);
+              wgMax.element(lane).assign(pMax);
+              workgroupBarrier();
+              for (let stride = TILE >> 1; stride >= 1; stride >>= 1) {
+                If(lane.lessThan(uint(stride)), () => {
+                  wgMin
+                    .element(lane)
+                    .assign(min(wgMin.element(lane), wgMin.element(lane.add(uint(stride)))));
+                  wgMax
+                    .element(lane)
+                    .assign(max(wgMax.element(lane), wgMax.element(lane.add(uint(stride)))));
+                });
+                workgroupBarrier();
+              }
+              If(lane.equal(uint(0)), () => {
+                dispARW.element(uint(count).add(wg)).assign(wgMin.element(uint(0)));
+                dispBRW.element(uint(count).add(wg)).assign(wgMax.element(uint(0)));
+              });
+            }
+          }
+          return undefined;
+        })().compute([wgCursor, 1, 1], [TILE, 1, 1]) as unknown as THREE.ComputeNode;
+      };
+
       const tilePeer = workgroupArray("vec4", TILE);
+      const tileBox = hasTileBounds ? workgroupArray("vec4", 2) : null;
+      const wgMask = hasTileBounds ? workgroupArray("uint", 1) : null;
       const restore = Fn(() => {
         const lane = localId.x;
         const wg = workgroupId.x;
@@ -3342,18 +3703,17 @@ export class GpuDynamics {
         const myStart = uint(0).toVar();
         const myEnd = uint(0).toVar();
         const localWg = uint(0).toVar();
-        let prevWg = 0;
+        const peerWgStart = uint(0).toVar();
         for (let r = 0; r < groupRanges.length; r++) {
           const gr = groupRanges[r]!;
-          const startWg = prevWg;
-          const hit = wg.greaterThanEqual(uint(startWg)).and(wg.lessThan(uint(gr.wgEnd)));
+          const hit = wg.greaterThanEqual(uint(gr.wgStart)).and(wg.lessThan(uint(gr.wgEnd)));
           If(hit, () => {
             gIdx.assign(uint(gr.gIdx));
             myStart.assign(uint(gr.myStart));
             myEnd.assign(uint(gr.myEnd));
-            localWg.assign(wg.sub(uint(startWg)));
+            localWg.assign(wg.sub(uint(gr.wgStart)));
+            peerWgStart.assign(uint(groupWgStart[gr.gIdx ^ 1]!));
           });
-          prevWg = gr.wgEnd;
         }
         const i = myStart
           .add(localWg.mul(uint(TILE)))
@@ -3372,47 +3732,118 @@ export class GpuDynamics {
           .add(uint(TILE - 1))
           .div(uint(TILE))
           .toVar();
-        Loop(
-          { name: "t", start: uint(0), end: numTiles, type: "uint", condition: "<" },
-          ({ t }: { t: N }) => {
-            const base = peerStart.add(t.mul(uint(TILE))).toVar();
-            const loadJ = base.add(lane).toVar();
-            If(loadJ.lessThan(peerEnd), () => {
-              tilePeer.element(lane).assign(dispARO.element(loadJ));
+        const posSide = group.w.greaterThan(0);
+        const runTile = (t: N, tileWg: N) => {
+          const base = peerStart.add(t.mul(uint(TILE))).toVar();
+          const loadJ = base.add(lane).toVar();
+          If(loadJ.lessThan(peerEnd), () => {
+            tilePeer.element(lane).assign(dispARO.element(loadJ));
+          });
+          if (hasTileBounds && tileBox) {
+            If(lane.equal(uint(0)), () => {
+              tileBox.element(uint(0)).assign(dispARO.element(uint(count).add(tileWg)));
+              tileBox.element(uint(1)).assign(dispBRO.element(uint(count).add(tileWg)));
             });
-            workgroupBarrier();
-            const tileLen = min(uint(TILE), peerEnd.sub(base)).toVar();
-            If(active, () => {
-              Loop(
-                { name: "k", start: uint(0), end: tileLen, type: "uint", condition: "<" },
-                ({ k }: { k: N }) => {
-                  const other = tilePeer.element(k).toVar();
-                  const dr = group.w.mul(point.w.sub(other.w)).toVar();
-                  If(dr.lessThan(thickness), () => {
-                    const delta = point.xyz.sub(other.xyz).toVar();
-                    const tangent = dot(delta, delta).sub(dr.mul(dr)).toVar();
-                    If(tangent.lessThan(far2), () => {
-                      const depth = float(thickness).sub(dr).sub(tangent.mul(curvature)).toVar();
-                      If(depth.greaterThan(correction), () => {
-                        const peer = sites.element(base.add(k).add(uint(4))).toVar();
-                        const split = smoothstep(
-                          connected,
-                          separate,
-                          group.w.mul(peer.z.sub(site.z)),
-                        );
-                        const proximity = float(1).sub(smoothstep(near2, far2, tangent));
-                        correction.assign(
-                          max(correction, depth.mul(split).mul(peer.y).mul(proximity)),
-                        );
-                      });
+          }
+          workgroupBarrier();
+          const tileLen = min(uint(TILE), peerEnd.sub(base)).toVar();
+          const runInner = () => {
+            Loop(
+              { name: "k", start: uint(0), end: tileLen, type: "uint", condition: "<" },
+              ({ k }: { k: N }) => {
+                const other = tilePeer.element(k).toVar();
+                const dr = group.w.mul(point.w.sub(other.w)).toVar();
+                If(dr.lessThan(thickness), () => {
+                  const delta = point.xyz.sub(other.xyz).toVar();
+                  const tangent = dot(delta, delta).sub(dr.mul(dr)).toVar();
+                  If(tangent.lessThan(far2), () => {
+                    const depth = float(thickness).sub(dr).sub(tangent.mul(curvature)).toVar();
+                    If(depth.greaterThan(correction), () => {
+                      const peer = sites.element(base.add(k).add(uint(4))).toVar();
+                      const split = smoothstep(
+                        connected,
+                        separate,
+                        group.w.mul(peer.z.sub(site.z)),
+                      );
+                      const proximity = float(1).sub(smoothstep(near2, far2, tangent));
+                      correction.assign(
+                        max(correction, depth.mul(split).mul(peer.y).mul(proximity)),
+                      );
                     });
                   });
-                },
+                });
+              },
+            );
+          };
+          If(active, () => {
+            if (hasTileBounds && tileBox) {
+              const tMin = tileBox.element(uint(0));
+              const tMax = tileBox.element(uint(1));
+              const laneMinDr = posSide.select(point.w.sub(tMax.w), tMin.w.sub(point.w));
+              const laneHiDr = posSide.select(point.w.sub(tMin.w), tMax.w.sub(point.w));
+              const laneNegDr = posSide.select(tMax.w.sub(point.w), point.w.sub(tMin.w));
+              const laneMaxAbs = max(
+                max(float(0), min(float(thickness), laneHiDr)),
+                max(float(0), laneNegDr),
+              ).toVar();
+              const gap = max(vec3(0), max(tMin.xyz.sub(point.xyz), point.xyz.sub(tMax.xyz)));
+              If(
+                laneMinDr
+                  .lessThan(thickness)
+                  .and(dot(gap, gap).lessThan(float(far2).add(laneMaxAbs.mul(laneMaxAbs)))),
+                runInner,
               );
-            });
-            workgroupBarrier();
-          },
-        );
+            } else runInner();
+          });
+          workgroupBarrier();
+        };
+        if (hasTileBounds && wgMask) {
+          // Precompute overlapping peer-tile bitmask once in lane 0 (1 uniform load total, 0 barriers for skipped tiles).
+          If(lane.equal(uint(0)), () => {
+            const myMin = dispARO.element(uint(count).add(wg)).toVar();
+            const myMax = dispBRO.element(uint(count).add(wg)).toVar();
+            const m = uint(0).toVar();
+            Loop(
+              { name: "t", start: uint(0), end: numTiles, type: "uint", condition: "<" },
+              ({ t }: { t: N }) => {
+                const tw = peerWgStart.add(t);
+                const bMin = dispARO.element(uint(count).add(tw)).toVar();
+                const bMax = dispBRO.element(uint(count).add(tw)).toVar();
+                const minDr = posSide.select(myMin.w.sub(bMax.w), bMin.w.sub(myMax.w));
+                const hiDr = posSide.select(myMax.w.sub(bMin.w), bMax.w.sub(myMin.w));
+                const negDr = posSide.select(bMax.w.sub(myMin.w), myMax.w.sub(bMin.w));
+                const maxAbsDr = max(
+                  max(float(0), min(float(thickness), hiDr)),
+                  max(float(0), negDr),
+                ).toVar();
+                const wgGap = max(vec3(0), max(myMin.xyz.sub(bMax.xyz), bMin.xyz.sub(myMax.xyz)));
+                If(
+                  minDr
+                    .lessThan(thickness)
+                    .and(dot(wgGap, wgGap).lessThan(float(far2).add(maxAbsDr.mul(maxAbsDr)))),
+                  () => {
+                    m.assign(m.bitOr(uint(1).shiftLeft(t)));
+                  },
+                );
+              },
+            );
+            wgMask.element(uint(0)).assign(m);
+          });
+          const rem = workgroupUniformLoad(wgMask.element(uint(0))).toVar();
+          const hits = countOneBits(rem).toVar();
+          Loop({ name: "it", start: uint(0), end: hits, type: "uint", condition: "<" }, () => {
+            const t = countTrailingZeros(rem).toVar();
+            rem.assign(rem.bitAnd(rem.sub(uint(1))));
+            runTile(t, peerWgStart.add(t));
+          });
+        } else {
+          Loop(
+            { name: "t", start: uint(0), end: numTiles, type: "uint", condition: "<" },
+            ({ t }: { t: N }) => {
+              runTile(t, peerWgStart.add(t));
+            },
+          );
+        }
         If(active, () => {
           const share = group.w.greaterThan(0).select(float(chestShare), float(1 - chestShare));
           const scale = group.w
@@ -4040,7 +4471,7 @@ export class GpuDynamics {
         writeSlot(7, vec4(Nv, 0));
       });
       return undefined;
-    })().compute(2) as unknown as THREE.ComputeNode;
+    })().compute([1, 1, 1], [2, 1, 1]) as unknown as THREE.ComputeNode;
 
     // Cached batched compute sequences (1 WebGPU command buffer submit per frame instead of ~205).
     // Keep coarse skin composition + `nippleFramePass` in every solve/rebase batch so nipple state,
@@ -4063,6 +4494,7 @@ export class GpuDynamics {
         targetStrainDirRW,
         this.dispAAttr,
         this.dispBAttr,
+        topology.subgroupMinSize,
       ),
     ];
     const schedule = (count: number, solve: THREE.ComputeNode[]) => {
@@ -4131,7 +4563,7 @@ export class GpuDynamics {
     const saveContacts = () =>
       arr.copyWithin(4 * OFF_PREV_CONTACT, 4 * OFF_SPINE3_TO_STAND, 4 * OFF_TIME);
     if (!rebase) saveContacts();
-    const spine3LiveInv = invertRigidMat4(pose.boneMatrices, this.jSpine3);
+    const spine3LiveInv = invertRigidMat4(pose.boneMatrices, this.jSpine3, this.scratchInvMat);
     mulMat4(this.spine3StandMat, 0, spine3LiveInv, 0, arr, 4 * OFF_SPINE3_TO_STAND);
     mulMat4(
       pose.boneMatrices,
@@ -4144,7 +4576,15 @@ export class GpuDynamics {
 
     const joints = this.capJoints;
     arr.set(
-      medialPlanes(pose, this.jHips, joints[4]!, joints[5]!, joints[7]!, joints[8]!),
+      medialPlanes(
+        pose,
+        this.jHips,
+        joints[4]!,
+        joints[5]!,
+        joints[7]!,
+        joints[8]!,
+        this.scratchMedial,
+      ),
       4 * OFF_PELVIS,
     );
 
@@ -4233,11 +4673,17 @@ export class GpuDynamics {
     rebase: boolean,
     display: boolean,
     load?: Load,
+    batch?: THREE.ComputeNode[],
   ): void {
     const count = this.packFrameUniforms(pose, dtFrame, rebase, display);
     this.pressure.apply(rebase ? undefined : load);
     const sequence = this.sequences.get(rebase ? 0 : load ? -count : count)!;
-    void renderer.compute((display ? sequence.display : sequence.solve) as never);
+    const passes = display ? sequence.display : sequence.solve;
+    if (batch !== undefined) {
+      batch.push(...passes);
+    } else {
+      void renderer.compute(passes as never);
+    }
   }
 
   dispose(): void {

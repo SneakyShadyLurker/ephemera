@@ -1,6 +1,7 @@
+import * as THREE from "three/webgpu";
 import { type N, tsl } from "./nodes.ts";
 
-const { cos, exp, float, max, mix, sin, smoothstep, sqrt } = tsl;
+const { cos, exp, float, If, Loop, max, mix, sin, smoothstep, sqrt, uint, uniformArray } = tsl;
 
 const sq = (v: N): N => v.mul(v);
 
@@ -56,6 +57,15 @@ const TUBERCLES: readonly (readonly [
   [5.12, 0.8, 0.045, 0.82, 0.5, -0.13],
   [2.78, 0.87, 0.044, 0.78, 0.68, 0.12],
 ];
+
+const TUBERCLE_A = uniformArray(
+  TUBERCLES.map(([ang, rad, w, amp]) => new THREE.Vector4(ang, rad, w, amp)),
+  "vec4",
+);
+const TUBERCLE_B = uniformArray(
+  TUBERCLES.map(([, , , , gate, elong]) => new THREE.Vector2(gate, elong)),
+  "vec2",
+);
 
 interface MontgomerySample {
   /** Physical 3D elevation in metres (soft organic sebaceous papule). */
@@ -123,53 +133,69 @@ export function montgomeryField(
   const crownSum = float(0).toVar();
   const moatSum = float(0).toVar();
 
-  for (let k = 0; k < TUBERCLES.length; k++) {
-    const [ang0, rad0, w0, amp0, gate0, elong0] = TUBERCLES[k]!;
-    const gate = smoothstep(gate0, gate0 + 0.32, montgomery);
-    const fk = float(k + 1);
-    // Bounded deterministic per-person & per-side scatter (organic distribution, no overlapping clusters).
-    const jAng = sin(seed.x.mul(fk.mul(3.17)).add(sidePhase.mul(1.3)).add(fk)).mul(0.14);
-    const jRad = cos(seed.y.mul(fk.mul(2.71)).add(sidePhase.mul(0.9)).add(fk.mul(1.7))).mul(0.042);
-    const jWid = sin(seed.z.mul(fk.mul(2.13)).add(fk.mul(2.3)))
-      .mul(0.14)
-      .add(1);
-    const ang = baseRot.add(ang0).add(jAng).toVar();
-    const rad = float(rad0).add(jRad).clamp(0.38, 0.91).toVar();
-    const w = float(w0).mul(jWid).toVar();
-    const ca = cos(ang).toVar();
-    const sa = sin(ang).toVar();
+  If(centerFade.greaterThan(0), () => {
+    Loop(
+      { start: uint(0), end: uint(TUBERCLES.length), type: "uint", condition: "<" },
+      ({ i }: { i: N }) => {
+        const ta = TUBERCLE_A.element(i).toVar();
+        const tb = TUBERCLE_B.element(i).toVar();
+        const ang0 = ta.x;
+        const rad0 = ta.y;
+        const w0 = ta.z;
+        const amp0 = ta.w;
+        const gate0 = tb.x;
+        const elong0 = tb.y;
+        const gate = smoothstep(gate0, gate0.add(0.32), montgomery);
+        const fk = i.toFloat().add(1).toVar();
+        // Bounded deterministic per-person & per-side scatter (organic distribution, no overlapping clusters).
+        const jAng = sin(seed.x.mul(fk.mul(3.17)).add(sidePhase.mul(1.3)).add(fk)).mul(0.14);
+        const jRad = cos(seed.y.mul(fk.mul(2.71)).add(sidePhase.mul(0.9)).add(fk.mul(1.7))).mul(
+          0.042,
+        );
+        const jWid = sin(seed.z.mul(fk.mul(2.13)).add(fk.mul(2.3)))
+          .mul(0.14)
+          .add(1);
+        const ang = baseRot.add(ang0).add(jAng).toVar();
+        const rad = rad0.add(jRad).clamp(0.38, 0.91).toVar();
+        const w = w0.mul(jWid).toVar();
+        const ca = cos(ang).toVar();
+        const sa = sin(ang).toVar();
 
-    const du = pu.sub(ca.mul(rad)).toVar();
-    const dv = pv.sub(sa.mul(rad)).toVar();
-    // Gentle organic radial/tangential ovality so glands look biological rather than spherical beads.
-    const dr = du.mul(ca).add(dv.mul(sa)).toVar();
-    const dt = dv.mul(ca).sub(du.mul(sa)).toVar();
-    const wr = w.mul(1 + elong0).toVar();
-    const wt = w.mul(1 - elong0).toVar();
-    const invWr2 = float(1).div(sq(wr)).toVar();
-    const invWt2 = float(1).div(sq(wt)).toVar();
-    const q = sq(dr).mul(invWr2).add(sq(dt).mul(invWt2)).toVar();
+        const du = pu.sub(ca.mul(rad)).toVar();
+        const dv = pv.sub(sa.mul(rad)).toVar();
+        // Gentle organic radial/tangential ovality so glands look biological rather than spherical beads.
+        const dr = du.mul(ca).add(dv.mul(sa)).toVar();
+        const dt = dv.mul(ca).sub(du.mul(sa)).toVar();
+        const wr = w.mul(float(1).add(elong0)).toVar();
+        const wt = w.mul(float(1).sub(elong0)).toVar();
+        const invWr2 = float(1).div(sq(wr)).toVar();
+        const invWt2 = float(1).div(sq(wt)).toVar();
+        const q = sq(dr).mul(invWr2).add(sq(dt).mul(invWt2)).toVar();
 
-    // Soft organic sebaceous dome with a very shallow surrounding skin transition.
-    const dome = exp(q.negate()).toVar();
-    const rq = sqrt(q.add(1e-5)).toVar();
-    const moatArg = rq.sub(1.62).div(0.62).toVar();
-    const moatEnv = exp(sq(moatArg).negate()).toVar();
+        // Beyond q >= 14 both dome (< 1e-6) and moat (< 1e-5) vanish; skip 2x exp + sqrt + div.
+        If(q.lessThan(14), () => {
+          const dome = exp(q.negate()).toVar();
+          const rq = sqrt(q.add(1e-5)).toVar();
+          const moatArg = rq.sub(1.62).div(0.62).toVar();
+          const moatEnv = exp(sq(moatArg).negate()).toVar();
 
-    const wAmp = gate.mul(amp0).toVar();
-    hSum.addAssign(wAmp.mul(dome.sub(moatEnv.mul(0.06))));
-    crownSum.addAssign(wAmp.mul(dome));
-    moatSum.addAssign(wAmp.mul(moatEnv));
+          const wAmp = gate.mul(amp0).toVar();
+          hSum.addAssign(wAmp.mul(dome.sub(moatEnv.mul(0.06))));
+          crownSum.addAssign(wAmp.mul(dome));
+          moatSum.addAssign(wAmp.mul(moatEnv));
 
-    // Exact analytic derivatives along (dr, dt), rotated back to (u, v).
-    const dDome = dome.mul(-2);
-    const dMoat = moatEnv.mul(moatArg.mul(-2 / 0.62)).div(rq.max(float(1e-4)));
-    const dScale = wAmp.mul(dDome.sub(dMoat.mul(0.06))).toVar();
-    const gr = dScale.mul(dr).mul(invWr2);
-    const gt = dScale.mul(dt).mul(invWt2);
-    guSum.addAssign(gr.mul(ca).sub(gt.mul(sa)));
-    gvSum.addAssign(gr.mul(sa).add(gt.mul(ca)));
-  }
+          // Exact analytic derivatives along (dr, dt), rotated back to (u, v).
+          const dDome = dome.mul(-2);
+          const dMoat = moatEnv.mul(moatArg.mul(-2 / 0.62)).div(rq.max(float(1e-4)));
+          const dScale = wAmp.mul(dDome.sub(dMoat.mul(0.06))).toVar();
+          const gr = dScale.mul(dr).mul(invWr2);
+          const gt = dScale.mul(dt).mul(invWt2);
+          guSum.addAssign(gr.mul(ca).sub(gt.mul(sa)));
+          gvSum.addAssign(gr.mul(sa).add(gt.mul(ca)));
+        });
+      },
+    );
+  });
 
   const height = hSum.mul(ampBase).mul(centerFade);
   // Exact product-rule physical slope dH/du_m = (dH/dpu) * (1 / effAreolaR), including both radial fades.

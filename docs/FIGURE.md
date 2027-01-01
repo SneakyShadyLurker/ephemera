@@ -1054,9 +1054,13 @@ frame before subdivision.
   it solves one tick at the current pose without advancing the shared clock.
   The canvas appears after the GPU completes a frame with the entire selected row.
   The solver updates the active cells of the 38,400-tetrahedron cage and
-  9,838 tension-only fibres in conflict-free batches. Each pass uses
-  at most eight storage buffers. The solver couples shear and volume
-  constraints and increases resistance to severe compression. Thin,
+  9,838 tension-only fibres in conflict-free batches, grouping each column's
+  six tetrahedra into register-resident phased column passes and fusing
+  small tail batches and inverted-cell star recovery into single-pass
+  kernels. When WebGPU `subgroups` is available, interface contact and
+  strand prefix scans use subgroup reductions with a portable shared-memory
+  fallback. Each pass uses at most eight storage buffers. The solver couples
+  shear and volume constraints and increases resistance to severe compression. Thin,
   stiff cells can oscillate even in a fixed pose. Each cell has a bound
   on its shear frequency from the rest geometry, shear modulus and node
   masses. The solver limits its shear correction at long time steps
@@ -1318,14 +1322,19 @@ level four across the breasts, upper chest and anterior shoulder transition,
 sternum, buttocks, full mons and inguinal groin, navel bowl and fine
 facial contours, and to level five around the eyes, nose, lips, breast and
 gluteal folds, midline and groin. A sixth level doubles sampling along the
-sternum, gluteal cleft and anal margin and around each papilla attachment. The
-renderer combines levels three through six into a single sparse operator from
-level two and alternates between two position buffers across displayed poses.
-Visibility-buffer rendering uses the full 2.52M-vertex, 5.03M-triangle mesh
-partitioned into 15 anatomical frustum bands across full-body solo and pair
-views as well as close-ups, falling back to the conforming level-two mesh
-(about 508k vertices and 1.02M triangles) only at wide multi-person distances
-where regional triangles are sub-pixel. Each breast has a level-five
+sternum, gluteal cleft and anal margin and around each papilla attachment. The renderer combines levels three through six into a single sparse operator
+from level two, compresses subdivision level pairs with an exact 32-bit
+weight dictionary, shares one `INDEX | STORAGE` triangle buffer across
+tiers, and alternates between two position buffers across displayed poses.
+Visibility-buffer rendering selects among three conforming tiers with
+hysteresis by projected pixel size: the full 2.52M-vertex, 5.03M-triangle
+level-six mesh partitioned into 15 anatomical frustum bands (alongside
+frustum culling of off-screen pelvis, foot and nipple meshes) on close-ups
+(`< 0.90 mm/px`), the conforming level-three mesh (about 1.20M vertices and
+2.41M triangles) at high-DPI full-body solo distances (`0.90` to `1.85 mm/px`),
+and the conforming level-two mesh (about 508k vertices and 1.02M triangles)
+at wide group and lower-DPI distances (`>= 1.85 mm/px`, returning below
+`1.70 mm/px`). Each breast has a level-five
 patch across the pole, inner curve and lower fold. The two surfaces form the
 cleft without a carved groove. Local refinement also covers the ear,
 jaw, clavicles and navel. Between levels the renderer checks how far the
@@ -1425,9 +1434,13 @@ or motion.
   that falls below pixel size broadens the reflections. Screen-space scattering
   softens diffuse light separately from the surface film and fine hair sheen.
   Skin shadows bias along the smooth geometric normal rather than micro-bumped
-  pores, apply grazing-only slope relief with 8-tap PCSS filtering, and gate
-  back-facing subsurface transmission on a 4-tap rotated Vogel thickness test
-  so backlit ears and thin ridges glow smoothly without terminator artifacts.
+  pores, apply grazing-only slope relief with 6-tap rotated Vogel PCSS
+  filtering (using a single hardware 2×2 PCF lookup on clear sunlit skin and
+  a 4-tap rotated Vogel room-shadow filter when blockers are present),
+  compile only each material's shadow path (skin, clay, hair, veil/brow or
+  room) against the shared depth maps, and gate back-facing subsurface
+  transmission on a 4-tap rotated Vogel thickness test so backlit ears and
+  thin ridges glow smoothly without terminator artifacts.
   Local UV scale, directional arm veins and highlight filtering adapt
   techniques from humanLab to the GNM mesh.
 
@@ -1536,31 +1549,33 @@ most of the work is in not shading what nobody sees:
   Both sides of an edge use the same samples. This keeps the mesh closed
   and lets light reach the bottom of narrow creases. Attached anatomy
   and long hair strands use stride-2 decimation.
-- **Indirect light.** Short rays against the visible depth buffer add 6-step
+- **Indirect light.** Short rays against the visible depth buffer add 4-step
   millimetre contact shadows, ambient occlusion and diffuse colour bounce
   (`render/transport.ts`). They run at half width and height with decoupled
-  azimuth and elevation noise across all surfaces. The figure and furnishings
-  sample four stratified directions for occlusion and bounce, the flat floor
-  one. Hair stands in the way of these rays and has
+  azimuth and elevation noise across all surfaces. Skin samples two
+  antithetic stratified directions for occlusion and bounce; static room
+  geometry and the floor sample one. Hair stands in the way of these rays and has
   [light of its own](#how-hair-takes-the-light).
-  A depth-aware 13-tap diamond bilateral filter smooths indirect bounce across
+  A depth-aware 9-tap (3×3) bilateral filter smooths indirect bounce across
   curved limbs while preserving silhouettes for each full-resolution pixel.
   In a fold, the opposite surface may be hidden from the camera.
   `render/folds.ts` estimates its share of blocked sky with
-  [oriented surface discs](https://developer.nvidia.com/gpugems/gpugems2/part-ii-shading-lighting-and-shadows/chapter-14-dynamic-ambient-occlusion-and).
+  [oriented surface discs](https://developer.nvidia.com/gpugems/gpugems2/part-ii-shading-lighting-and-shadows/chapter-14-dynamic-ambient-occlusion-and),
+  using a single pre-loop bitmask pass to cull non-overlapping tiles.
   The discs follow the current contact area, orientation and separation.
   This attenuates indirect light as the surfaces approach each other.
   The effect fades at the patch boundary and leaves skin pigment unchanged.
-- **Path tracing** starts on. It adds up to two diffuse bounces beyond the
-  visible surface. Secondary rays test the floor and moving ellipsoids fitted
-  to the skeleton and body measurements (`render/rays.ts`). Each hit checks
-  visibility along the sun direction. The furnishings contribute to the
-  screen-space pass only. Secondary rays cannot see offscreen furniture or
-  individual triangles. Tracing costs more GPU time, especially with several
-  people.
-- **Focus.** The skin diffusion passes also soften the room behind the
-  camera's focus point. A separate coverage value keeps the room filter
-  from pulling skin or hair into the background (`render/darkroom.ts`).
+- **Path tracing** starts on. It adds one diffuse bounce beyond the
+  visible surface. Secondary rays test the floor and per-person bounding
+  spheres before moving ellipsoids fitted to the skeleton and body
+  measurements (`render/rays.ts`). Each hit checks visibility along the sun
+  direction. The furnishings contribute to the screen-space pass only.
+  Secondary rays cannot see offscreen furniture or individual triangles.
+  Tracing costs more GPU time, especially with several people.
+- **Focus.** Power-spaced separable screen-space skin diffusion passes also
+  soften the room behind the camera's focus point. A separate coverage value
+  keeps the room filter from pulling skin or hair into the background
+  (`render/darkroom.ts`).
 - **Temporal antialiasing.** Each frame uses a new subpixel offset and
   independent light samples (`render/samples.ts`). Motion from the last
   displayed surface and camera reprojects the previous full-resolution

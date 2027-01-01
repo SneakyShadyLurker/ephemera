@@ -1,17 +1,18 @@
 import * as THREE from "three/webgpu";
 import { SUNLIGHT, shade } from "./daylight.ts";
 import { type N, tsl } from "./nodes.ts";
-import type { RayScene } from "./rays.ts";
+import { fastAsin, type RayScene } from "./rays.ts";
 import { facet, type Transmission } from "./sunlight.ts";
 
 const {
-  asin,
   cameraWorldMatrix,
   cos,
   diffuseContribution,
   exp,
+  exp2,
   float,
   If,
+  log2,
   mix,
   normalView,
   positionViewDirection,
@@ -131,7 +132,9 @@ export class StudioLighting extends Physical {
     if (people && this.hidden) {
       const n = normalView.transformDirection(cameraWorldMatrix).toVar();
       const from = positionWorld.add(n.mul(0.012)).toVar();
-      const window = shade((towards, half) => people.open(from, n, towards, half));
+      const window = shade((towards, half, cosHalf, sinHalf) =>
+        people.open(from, n, towards, half, cosHalf, sinHalf),
+      );
       window.irradiance(builder.context.irradiance, n);
       const r = positionViewDirection
         .negate()
@@ -203,12 +206,23 @@ export class RoomLighting extends StudioLighting {
   }
 }
 
+/** Light on translucent brow and lash tubes: skips body-wide window ray tests. */
+export class BrowLighting extends StudioLighting {
+  protected override readonly hidden = false;
+
+  constructor() {
+    super(null, false);
+  }
+}
+
 /** What a hair's light is worked out from, all in the camera's space. */
 interface Fibre {
   /** The way it runs, towards the tip. */
   tangent: N;
   /** What a full head of it reflects. */
   colour: N;
+  /** Precomputed `log2(colour)` in outer fragment scope, shared across direct and indirect lobes. */
+  logColour: N;
   /** A number from 0 to 1 of its own. */
   seed: N;
   /** Its roughness beside smooth, dry hair. */
@@ -234,7 +248,7 @@ export class HairLighting extends StudioLighting {
 
   /** The three single paths and the light that wandered, for light along `L` that `through` of is left. */
   private paths(L: N, through: N) {
-    const { tangent, colour, seed, roughness } = this.fibre;
+    const { tangent, colour, logColour: logCol, seed, roughness } = this.fibre;
     const alongView = tangent.dot(positionViewDirection).clamp(-1, 1).toVar();
     const viewAcross = positionViewDirection.sub(tangent.mul(alongView)).normalize().toVar();
     // Scales lift a little differently on every fibre, which breaks a highlight up into glints.
@@ -244,7 +258,7 @@ export class HairLighting extends StudioLighting {
     const across = L.sub(tangent.mul(alongLight)).normalize().toVar();
     const azimuth = across.dot(viewAcross).clamp(-1, 1).toVar();
     const half = sqrt(azimuth.mul(0.5).add(0.5)).toVar();
-    const difference = cos(asin(alongLight).sub(asin(alongView)).mul(0.5))
+    const difference = cos(fastAsin(alongLight).sub(fastAsin(alongView)).mul(0.5))
       .max(0.2)
       .toVar();
     const lobe = (shift: number, width: number) => {
@@ -261,35 +275,37 @@ export class HairLighting extends StudioLighting {
       .mul(half)
       .mul(0.25)
       .mul(fresnel(difference.mul(half)));
-    const inside = colour.pow(float(0.42).div(difference));
+    const invDiff = float(1).div(difference).toVar();
+    const inside = exp2(logCol.mul(invDiff.mul(0.42)));
     const behind = inside
       .mul(lobe(0.035, 0.2))
       .mul(exp(azimuth.mul(-3.65).sub(3.98)))
       .mul(0.86);
-    const back = colour
-      .pow(float(0.8).div(difference))
+    const back = exp2(logCol.mul(invDiff.mul(0.8)))
       .mul(lobe(0.15, 0.26))
       .mul(exp(azimuth.mul(17).sub(16.78)))
       .mul(0.085);
     // Light that has wandered between fibres takes on their colour as it goes deeper.
-    const luma = colour.dot(vec3(0.2126, 0.7152, 0.0722)).max(0.001);
+    const luma = colour
+      .dot(vec3(0.2126, 0.7152, 0.0722))
+      .max(0.001)
+      .toVar();
     const wander = viewAcross
       .dot(L)
       .add(1)
       .mul(0.25)
       .mul(1 / Math.PI);
-    const scattered = colour
-      .pow(mix(0.82, 0.62, luma.sqrt()))
-      .mul(colour.div(luma).pow(through.oneMinus().mul(0.3)))
+    const scattered = exp2(
+      logCol
+        .mul(mix(0.82, 0.62, luma.sqrt()))
+        .add(logCol.sub(log2(luma)).mul(through.oneMinus().mul(0.3))),
+    )
       .mul(wander)
       .mul(0.66);
     return { glint: surface.add(back).add(behind).toVar(), scattered };
   }
 
-  override direct({ lightNode, lightDirection: L, lightColor, reflectedLight }: Lit): void {
-    const sun = lightNode?.light?.userData.transmission as Transmission | undefined;
-    // Asks the shadow for how much hair the light passes, not for a yes or no.
-    sun?.fibrous.assign(true);
+  override direct({ lightDirection: L, lightColor, reflectedLight }: Lit): void {
     const received = lightColor.toVar();
     const dd = vec3(0).toVar();
     const ds = vec3(0).toVar();
@@ -315,24 +331,24 @@ export class HairLighting extends StudioLighting {
   protected override readonly hidden = false;
 
   override indirectSpecular(builder: Builder): void {
-    const { colour, open } = this.fibre;
+    const { logColour, open } = this.fibre;
     // The room mirrored off the surfaces, and coloured where it went through them.
     const { radiance, reflectedLight } = builder.context as Builder["context"] & {
       reflectedLight: { indirectSpecular: N };
     };
     reflectedLight.indirectSpecular.addAssign(
-      radiance.mul(open.mul(open)).mul(colour.pow(vec3(0.85)).mul(0.17).add(0.009)),
+      radiance.mul(open.mul(open)).mul(exp2(logColour.mul(0.85)).mul(0.17).add(0.009)),
     );
   }
 
   override indirectDiffuse(builder: Builder): void {
-    const { colour, open } = this.fibre;
+    const { colour, logColour, open } = this.fibre;
     const { irradiance, reflectedLight } = builder.context;
     // Pale fibres hand on most of the light they meet, so shade between them fills up again.
     const passed = open.div(colour.sqrt().mul(open.oneMinus()).mul(0.92).oneMinus());
     reflectedLight.indirectDiffuse.addAssign(
       irradiance
-        .mul(colour.pow(vec3(0.8)))
+        .mul(exp2(logColour.mul(0.8)))
         .mul(passed)
         .mul(1 / Math.PI),
     );
