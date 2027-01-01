@@ -50,12 +50,26 @@ export const DRIVER = {
   blink: 15,
 } as const;
 
+/** Player's reach in shoulder space. A normal brings the palm to the skin. */
+export interface ArmGuide {
+  readonly side: "left" | "right";
+  readonly part: "hand" | "elbow";
+  readonly point: Vec;
+  readonly normal?: Vec;
+  readonly clearance: number;
+  readonly contact: number;
+  readonly weight: number;
+}
+
 /** A complete skeletal and facial pose frame in GNM's 64-joint bone-aligned space. */
 export interface PoseFrame {
   /** Local axis-angle rotations for named control joints (radians about world-aligned rest axes). */
   readonly rotations: ReadonlyMap<string, Vec>;
   /** Loads about the parent axes, applied after authored reaches and before skin correctives. */
   readonly reaction?: ReadonlyMap<number, Vec>;
+  /** A released arm may still be returning as the next reach starts. */
+  readonly guides?: readonly ArmGuide[];
+  readonly touchExpression?: Vec;
   /** Knee yield about the hip-to-ankle axis, left then right. */
   readonly swivel?: readonly [number, number];
   /** Ease an interrupted stride onto its existing support points. */
@@ -915,12 +929,12 @@ export class Poser {
 
   /** Aim the palm into the fitted support plane. Leave the wrist and hand
    * kinematic so the pressure comes from actual contact with moving skin. */
-  private reachHip(
+  private reachArm(
     J: ArrayLike<number>,
     base: readonly Quat[],
     local: Quat[],
     angles: Vec[],
-    hold: NonNullable<PoseFrame["hipHold"]>,
+    hold: NonNullable<PoseFrame["hipHold"]> | ArmGuide,
     worldQ: Quat[],
     worldT: Vec[],
   ): void {
@@ -937,50 +951,91 @@ export class Poser {
       c = this.at(J, `${side}_hand`);
     const upper = sub(b, a),
       lower = sub(c, b);
+    const guided = "part" in hold;
+    const start = offset(worldT[shoulder]!, quatRotate(worldQ[shoulder]!, a), 1);
+    const reach = (joint: number, parent: Quat, target: Quat, limit: number, mix = 1) => {
+      let rotation = quatMul(quatConj(parent), target);
+      if (guided) {
+        const swing = rotationVector(quatMul(rotation, quatConj(base[joint]!)));
+        const turn = long(...swing);
+        if (turn > limit) rotation = blendRotation(base[joint]!, rotation, limit / turn);
+      }
+      local[joint] = blendRotation(local[joint]!, rotation, hold.weight * mix);
+      angles[joint] = rotationVector(quatMul(local[joint]!, quatConj(base[joint]!)));
+    };
+    const shoulderQ = worldQ[shoulder]!;
+    const point = guided
+      ? offset(worldT[shoulder]!, quatRotate(shoulderQ, hold.point), 1)
+      : hold.point;
+    const upperQ = quatMul(shoulderQ, local[arm]!);
+    if (guided && hold.part === "elbow") {
+      reach(arm, shoulderQ, aim(upperQ, upper, sub(point, start)), 1.94);
+      return;
+    }
     const index = this.at(J, `${side}_hand_index_1`),
       pinky = this.at(J, `${side}_hand_pinky_1`);
     const palm = sub(offset(index, sub(pinky, index), 0.5), c);
     const across = sub(index, pinky);
-    const palmQ = aim(IDENTITY_Q, palm, reflect(HIP_FINGERS));
-    // The knuckles wind the other way on the opposite hand.
     const inward = side === "left" ? cross(palm, across) : cross(across, palm);
-    const normal = reflect(HIP_NORMAL);
-    const [nx, ny, nz] = normal;
-    const flat = aim(palmQ, inward, [-nx, -ny, -nz]);
-    // Let the wrist trail the backswing. At impact the whole pad
-    // lands tangent to the cheek.
-    const aligned = quatMul(quatAxisAngle([1, 0, 0], 0.37 * hold.lift), flat);
-    const width = long(...across);
-    const centre = offset(hold.point, normal, (1 - hold.press) * 0.53 * width);
-    const raised = offset(centre, [sign * 2.41, 0.68, -1.12], hold.lift * width);
-    const wrist = offset(raised, quatRotate(aligned, palm), -PALM.centre);
-    const aimAt = offset(worldT[hips]!, quatRotate(worldQ[hips]!, wrist), 1);
-    const start = offset(worldT[shoulder]!, quatRotate(worldQ[shoulder]!, a), 1);
-    // Ease into full extension on the upswing. Hitting a hard reach
-    // limit makes the elbow snap straight, especially on shorter arms.
+    const normal = guided ? hold.normal && quatRotate(shoulderQ, hold.normal) : reflect(HIP_NORMAL);
+    const contact = guided ? hold.contact : 1;
+    const pole = quatRotate(shoulderQ, guided ? [sign, -0.24, -0.76] : [sign, 0, 0.14]);
+    // Swing the elbow clear of the support so the forearm doesn't push
+    // the palm away. Let the fingers continue the line of the forearm.
+    const bend = guided && normal ? offset(pole, normal, 2.2 * contact) : pole;
+    const upperLength = long(...upper),
+      lowerLength = long(...lower);
+    const press = guided ? 0.4 : hold.press;
+    const lift = guided ? 0 : hold.lift;
+    let aimAt = point;
+    let orientation: Quat | undefined;
+    if (normal) {
+      let fingers = reflect(HIP_FINGERS);
+      if (guided) {
+        const span = sub(point, start);
+        const forearm = sub(span, hinge(span, bend, upperLength, lowerLength));
+        const down = offset(forearm, quatRotate(shoulderQ, [0, -1, 0]), 0.32 * lowerLength);
+        fingers = offset(down, normal, -dot(down, normal));
+      }
+      const palmQ = aim(IDENTITY_Q, palm, fingers);
+      const flat = aim(palmQ, inward, offset(ZERO_V, normal, -1));
+      const aligned = quatMul(quatAxisAngle([1, 0, 0], 0.37 * lift), flat);
+      const width = long(...across);
+      const centre = offset(point, normal, (1 - press) * 0.53 * width);
+      const raised = offset(centre, [sign * 2.41, 0.68, -1.12], lift * width);
+      const wrist = offset(raised, quatRotate(aligned, palm), -PALM.centre);
+      aimAt = guided
+        ? offset(point, sub(wrist, point), contact)
+        : offset(worldT[hips]!, quatRotate(worldQ[hips]!, wrist), 1);
+      if (guided) {
+        // A forearm can meet the torso first. Flex the wrist to bridge
+        // the remaining gap instead of pulling the elbow through the body.
+        const gap = Math.max(0, hold.clearance - PALM.thickness * width);
+        const flex = Math.min(0.52, Math.atan2(gap, long(...palm)));
+        orientation = quatMul(quatAxisAngle(cross(normal, fingers), flex), aligned);
+      } else orientation = quatMul(worldQ[hips]!, aligned);
+    }
+    // Soften full extension, and limit how tightly a guided elbow folds.
     const target = sub(aimAt, start);
-    const distance = long(...target);
-    const armLength = long(...upper) + long(...lower);
+    const distance = Math.max(1e-8, long(...target));
+    const armLength = upperLength + lowerLength;
     const soft = 0.045 * armLength;
-    const span =
-      distance <= armLength - soft
-        ? target
-        : offset(
-            [0, 0, 0],
-            target,
-            (armLength - soft * Math.exp((armLength - distance) / soft - 1)) / distance,
-          );
-    const pole = quatRotate(worldQ[shoulder]!, [sign, 0, 0.14]);
-    const toElbow = hinge(span, pole, long(...upper), long(...lower));
-    const q = aim(quatMul(worldQ[shoulder]!, local[arm]!), upper, toElbow);
-    const s = aim(quatMul(q, local[elbow]!), lower, sub(span, toElbow));
-    const reach = (joint: number, parent: Quat, target: Quat) => {
-      local[joint] = blendRotation(local[joint]!, quatMul(quatConj(parent), target), hold.weight);
-      angles[joint] = rotationVector(quatMul(local[joint]!, quatConj(base[joint]!)));
-    };
-    reach(arm, worldQ[shoulder]!, q);
-    reach(elbow, q, s);
-    reach(hand, s, quatMul(worldQ[hips]!, aligned));
+    const length =
+      distance > armLength - soft
+        ? armLength - soft * Math.exp((armLength - distance) / soft - 1)
+        : guided
+          ? Math.max(0.39 * armLength, distance)
+          : distance;
+    const span = offset(ZERO_V, target, length / distance);
+    const toElbow = hinge(span, bend, upperLength, lowerLength);
+    const q = aim(upperQ, upper, toElbow);
+    reach(arm, shoulderQ, q, 1.94);
+    const parent = guided ? quatMul(shoulderQ, local[arm]!) : q;
+    const remaining = sub(span, guided ? quatRotate(parent, upper) : toElbow);
+    const s = aim(quatMul(parent, local[elbow]!), lower, remaining);
+    reach(elbow, parent, s, 2.36);
+    if (!orientation) return;
+    reach(hand, guided ? quatMul(parent, local[elbow]!) : s, orientation, 0.98, contact);
     // In the scan the thumb opposes the palm. Abduct it into the open
     // hand instead of driving it through the body as the others uncurl.
     const thumb = sub(this.at(J, `${side}_hand_thumb_4`), this.at(J, `${side}_hand_thumb_1`));
@@ -992,11 +1047,11 @@ export class Poser {
     );
     const thumbQ = aim(IDENTITY_Q, thumb, open);
     for (const finger of Object.keys(CURL)) {
-      const straighten = finger === "thumb" ? 1 : 0.69 + 0.22 * hold.press - 0.63 * hold.lift;
+      const straighten = finger === "thumb" ? 1 : 0.69 + 0.22 * press - 0.63 * lift;
       for (let k = 1; k <= 3; k++) {
         const j = this.jointMap.get(`${side}_hand_${finger}_${k}`)!;
         const target = finger === "thumb" && k === 1 ? thumbQ : IDENTITY_Q;
-        local[j] = blendRotation(local[j]!, target, straighten * hold.weight);
+        local[j] = blendRotation(local[j]!, target, straighten * hold.weight * contact);
       }
     }
   }
@@ -1150,6 +1205,7 @@ export class Poser {
     const worldQ = this.activeWorldQ;
     const worldT = this.activeWorldT;
     const hold = frame?.hipHold;
+    const guides = frame?.guides;
     const reachingArm = hold?.side === "right" ? "right_arm" : "left_arm";
     const heading = frame?.heading ?? 0;
     const headHalf = 0.5 * heading;
@@ -1157,7 +1213,13 @@ export class Poser {
     const headCos = heading ? Math.cos(headHalf) : 1;
     for (let j = 0; j < count; j++) {
       if (hold && jointNames[j] === reachingArm) {
-        this.reachHip(J, baseQuats, localQ, deltaAngle, hold, worldQ, worldT);
+        this.reachArm(J, baseQuats, localQ, deltaAngle, hold, worldQ, worldT);
+      }
+      if (guides && (j === this.jDriver[0] || j === this.jDriver[1])) {
+        for (const guide of guides) {
+          if (j === this.jDriver[guide.side === "left" ? 0 : 1])
+            this.reachArm(J, baseQuats, localQ, deltaAngle, guide, worldQ, worldT);
+        }
       }
       const deflection = frame?.reaction?.get(j);
       if (deflection) {

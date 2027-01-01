@@ -940,6 +940,18 @@ frame before subdivision.
   its timestamps. A missed drag turns the row. The same ray serves keyboard
   input. A stationary mouse can also request one hit for the cursor.
   Camera motion and continued dragging require no further readback.
+- **Stroke.** `render/contact.ts` traces a moving ray in short steps.
+  The same bone bins used for arm clearance narrow the search. Candidate
+  vertices follow their weighted bone transforms since the pick. Barycentric
+  coordinates map the hit back to the captured surface, where tangential
+  stretch builds up, slips and relaxes on reversal. Losing the surface ends
+  the stroke. The figure's motion clock keeps running.
+- **Pose.** The poser reuses the two-link arm reach for wrist guidance
+  and aims the upper arm for elbow guidance. It excludes the moving arm
+  when picking a support for its palm. A placed hand follows the support's
+  local point and normal. A knee follows the tangent of its swivel about
+  the hip-to-ankle axis, keeping the foot on its path. The viewer holds
+  one placement until release, another touch or a change of tool or motion.
 - **Resistance.** `render/response.ts` turns speed, travel at the picked
   depth and time under pressure into bounded moments along the joint chain.
   Damped springs yield about the authored pose. Changes in trunk velocity
@@ -951,18 +963,24 @@ frame before subdivision.
   legs, head, neck and opposite arm. Shoulder and elbow corrections resist
   inward motion while letting the hand slide along the surface.
   A knee can swivel about the hip-to-ankle axis without moving the foot.
-  A hold slows that person's motion, including their part in a group
+  A grab slows that person's motion, including their part in a group
   gesture, while breathing and blinking continue.
   A raised sole settles towards its current footprint. Poses keyed directly
   on the legs use the same fitted sole landmarks and lower the hips only as
   far as reach requires. Release resumes the interrupted motion. Quarter
-  speed changes the clock rate and keeps the solver step intact.
+  speed changes the clock rate and keeps the solver step intact. Contact
+  direction, speed and pressure influence gaze, facial movement, breathing
+  and posture. Reduced motion leaves the expressive reactions off.
 - **Indentation and shear.** `sim/pressure.ts` grows a connected patch from
   the hit triangle on the posed surface. Its size, compliance and recovery
   depend on the fitted column depths, masses and tissue properties.
   `render/pressure.ts` loads the outer layer of the volume during each
   substep, before the existing contact and recovery projections. A press
-  acts inward. A drag also tensions the grip in the camera plane. Finer
+  acts inward. A sustained grab closes two pads on opposite sides of the
+  contact, displacing tissue between them. A drag tensions the grip in the
+  camera plane and signed angular travel twists it. The volume and fine
+  skin use the same pad weights. Moving a stroke updates the patch while
+  each column's fitted load turns with the body and skin retains its velocity. Finer
   damped skin modes resolve the fingertip and displaced rim before attachment
   limits, surface contact, strain and subdivision. Each point keeps its own
   velocity on release, even if the next gesture catches hair. Direct

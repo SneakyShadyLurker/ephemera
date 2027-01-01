@@ -1472,9 +1472,11 @@ main[data-beside-stage] {
       --pool-x: 19rem;
     }
     & > :first-child {
-      inset-inline-start: calc(var(--leaf) * 0.7);
+      /* The room can extend under the portrait. Its controls stay clear. */
+      --bar-start: calc(var(--leaf) * 0.3);
+      inset-inline-start: calc(var(--leaf) - var(--bar-start));
       &:has([data-standing-group]) {
-        inset-inline-start: var(--leaf);
+        --bar-start: 0rem;
       }
     }
   }

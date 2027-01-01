@@ -171,10 +171,14 @@ export function faceAt(
   motion: FigureMotion,
   time: number,
   phase: number,
-  frame: Pick<PoseFrame, "breath" | "blink" | "expression">,
+  frame: Pick<PoseFrame, "breath" | "blink" | "expression" | "touchExpression">,
 ) {
   const { breath, blink } = frame;
-  const [smile, brow, jaw] = frame.expression ?? expressionAt(motion, time, phase, breath, blink);
+  const expression = frame.expression ?? expressionAt(motion, time, phase, breath, blink);
+  const touch = frame.touchExpression;
+  const smile = Math.min(1, expression[0] + (touch?.[0] ?? 0));
+  const brow = Math.min(1, expression[1] + (touch?.[1] ?? 0));
+  const jaw = Math.min(1, expression[2] + (touch?.[2] ?? 0));
   const p = ((motion === "idle" ? idleTime(time, phase) : time) * TAU) / IDLE_SECONDS;
   const pulse = (rate: number, offset: number) =>
     smooth01((Math.cos(rate * p + phase + offset) - 0.67) / 0.33);

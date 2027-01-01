@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import type { BodyModel } from "../body/model.ts";
 import type { DynamicRigData } from "../sim/dynamic.ts";
-import { pressurePatch } from "../sim/pressure.ts";
+import { type PadAxes, pressurePatch } from "../sim/pressure.ts";
 import { type N, tsl } from "./nodes.ts";
 import type { Hit } from "./pick.ts";
 
@@ -18,6 +18,7 @@ const {
   max,
   min,
   dot,
+  cross,
   smoothstep,
   uint,
 } = tsl;
@@ -27,6 +28,11 @@ export interface Load {
   pressure: number;
   drag: THREE.Vector3;
   grip: number;
+  hit: Hit | undefined;
+  axes: PadAxes | undefined;
+  across: THREE.Vector3;
+  squeeze: number;
+  twist: number;
 }
 
 /** Two short extra dispatches only while a hand is in contact or the small
@@ -36,15 +42,18 @@ export class Pressure {
   readonly skin: THREE.ComputeNode;
   readonly patch: THREE.StorageBufferAttribute;
   private readonly weights: Float32Array<ArrayBuffer>;
-  private readonly first = uniform(0);
+  readonly preload: (i: N, offset: N) => void;
   private readonly tip = uniform(new THREE.Vector4());
   private readonly previousTip = uniform(new THREE.Vector4());
   private readonly drag = uniform(new THREE.Vector4());
   private readonly previousDrag = uniform(new THREE.Vector4());
+  private readonly pads = uniform(new THREE.Vector4());
+  private readonly twist = uniform(0);
+  private patchHit: Hit | undefined;
+  private distance?: Float32Array;
   private readonly reset = uniform(0);
   private readonly state: THREE.StorageBufferAttribute;
   private active = false;
-  private fresh = false;
   private readonly model: BodyModel;
   private readonly rig: DynamicRigData;
 
@@ -63,31 +72,35 @@ export class Pressure {
     this.model = model;
     this.rig = rig;
     const n = model.cage.nodes.length;
-    this.weights = new Float32Array(4 * (2 * n + model.skinCount));
+    const count = n + model.skinCount;
+    this.weights = new Float32Array(8 * count);
     this.patch = new THREE.StorageBufferAttribute(this.weights, 4);
-    this.state = new THREE.StorageBufferAttribute(model.skinCount * 2, 4);
+    this.state = new THREE.StorageBufferAttribute(model.skinCount * 2 + n, 4);
     const state = storage(this.state, "vec4");
+    const baseline = (i: N) => state.element(i.add(2 * model.skinCount));
+    this.preload = (i, offset) => baseline(i).assign(vec4(offset, 0));
     const patch = storage(this.patch, "vec4");
+    const shear = (site: N, pull: N, inward: N) => {
+      const shape = patch.element(site.add(count)).toVar();
+      const axis = this.pads.xyz;
+      const close = axis.mul(shape.x).add(inward.mul(shape.y)).mul(this.pads.w);
+      const turn = axis.mul(shape.z).add(cross(inward, axis).mul(shape.w)).mul(this.twist);
+      return pull.add(close).add(turn);
+    };
     this.volume = Fn(() => {
       const i = instanceIndex;
+      const j = i.add(2 * n);
       const weights = patch.element(i).toVar();
       If(weights.z.greaterThan(0), () => {
-        const j = i.add(2 * n);
         const t = fraction();
         const dt = time();
         const before = oldTarget.element(j).xyz.toVar();
         const after = target.element(j).xyz.toVar();
         const last = previous.element(j).xyz.toVar();
-        // Keep the existing gravity load at first contact. The target moves
-        // with the material point, even when the arm crosses the trunk.
-        const bias = patch.element(i.add(n));
-        If(this.first.greaterThan(0).and(position.element(3 * n).y.equal(0)), () => {
-          bias.assign(vec4(last.sub(before), 0));
-        });
         const tip = mix(this.previousTip, this.tip, t).toVar();
         const pull = mix(this.previousDrag, this.drag, t).toVar();
         const p = position.element(j).xyz.toVar();
-        const delta = mix(before, after, t).add(bias.xyz).sub(p).toVar();
+        const delta = mix(before, after, t).add(baseline(i).xyz).sub(p).toVar();
         const motion = p.sub(last).sub(after.sub(before).mul(dt.x).mul(dt.w)).toVar();
         const compression = weights.x.mul(tip.w);
         const contact = smoothstep(0.00002, 0.0015, weights.x).mul(min(1, tip.w.mul(6)));
@@ -108,7 +121,9 @@ export class Pressure {
               .div(k.add(damping).add(1)),
           ),
         );
-        const held = delta.add(tip.xyz.mul(compression)).add(pull.xyz.mul(weights.y));
+        const held = delta
+          .add(tip.xyz.mul(compression))
+          .add(shear(i, pull.xyz, tip.xyz).mul(weights.y));
         const stretch = held.mul(k).sub(motion.mul(damping)).div(k.add(damping).add(1));
         const shift = mix(tip.xyz.mul(push), stretch, grip).toVar();
         const bound = min(1, dt.x.mul(0.82).div(max(1e-8, shift.length())));
@@ -118,7 +133,7 @@ export class Pressure {
     })().compute(n, [128]) as unknown as THREE.ComputeNode;
     this.skin = Fn(() => {
       const i = instanceIndex;
-      const weights = patch.element(i.add(2 * n)).toVar();
+      const weights = patch.element(i.add(n)).toVar();
       const old = state.element(i).toVar();
       // Resolve the shorter wavelengths than the column spacing. Keep
       // displacement and velocity per material point, including on a second
@@ -144,7 +159,7 @@ export class Pressure {
           .toVar();
         const delta = this.tip.xyz
           .mul(this.tip.w.mul(weights.x))
-          .add(this.drag.xyz.mul(weights.y))
+          .add(shear(i.add(n), this.drag.xyz, this.tip.xyz).mul(weights.y))
           .toVar();
         Loop(
           { name: "tick", start: uint(0), end: uint(steps()), type: "uint", condition: "<" },
@@ -162,31 +177,44 @@ export class Pressure {
     })().compute(model.skinCount, [128]) as unknown as THREE.ComputeNode;
   }
 
-  take(hit: Hit) {
-    if (!hit.surface) return;
-    const { vertices, face } = hit.surface;
-    pressurePatch(this.model, this.rig, vertices, face, hit.point.toArray(), this.weights);
-    this.patch.needsUpdate = true;
-    this.fresh = true;
-  }
-
   apply(load?: Load) {
     if (!load) {
       this.active = false;
+      this.patchHit = undefined;
       return;
     }
     this.reset.value = this.active ? 0 : 1;
     this.active = true;
-    const { inward, pressure, drag, grip } = load;
+    const { inward, pressure, drag, grip, hit, across, squeeze, twist } = load;
+    const fresh = hit?.surface && hit.surface.vertices !== this.patchHit?.surface?.vertices;
+    if (hit?.surface && hit !== this.patchHit) {
+      const { vertices, face } = hit.surface;
+      this.distance ??= new Float32Array(this.model.skinCount);
+      pressurePatch(
+        this.model,
+        this.rig,
+        vertices,
+        face,
+        hit.point.toArray(),
+        this.weights,
+        this.distance,
+        load.axes,
+      );
+      if (!load.axes) this.patch.addUpdateRange(0, this.weights.length / 2);
+      this.patch.needsUpdate = true;
+      this.patchHit = hit;
+    }
     this.previousTip.value.copy(this.tip.value);
     this.previousDrag.value.copy(this.drag.value);
-    this.tip.value.set(inward.x, inward.y, inward.z, pressure);
+    // Transfer the central poke to the two closing pads. Keeping all
+    // three loads at full strength would dent the ridge between them.
+    this.tip.value.set(inward.x, inward.y, inward.z, pressure * (1 - squeeze));
     this.drag.value.set(drag.x, drag.y, drag.z, grip);
-    this.first.value = this.fresh ? 1 : 0;
-    if (this.fresh) {
+    this.pads.value.set(across.x, across.y, across.z, squeeze);
+    this.twist.value = twist;
+    if (fresh) {
       this.previousTip.value.set(inward.x, inward.y, inward.z, 0);
       this.previousDrag.value.set(0, 0, 0, 0);
-      this.fresh = false;
     }
   }
 

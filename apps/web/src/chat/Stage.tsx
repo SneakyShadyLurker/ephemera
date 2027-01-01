@@ -154,7 +154,7 @@ function Figures({
         // Out of view it takes no room, and the studio draws no frames for it.
         hidden={lit && !near}
       />
-      {visible && near && <Touch studio={studio} />}
+      <Touch studio={studio} inChat ready={state === "ready"} hidden={!visible || !near} />
       <EyeControls
         studio={studio}
         sitters={shown}

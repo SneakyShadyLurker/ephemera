@@ -1,4 +1,5 @@
 import { Box3, Matrix4, Triangle, Vector3 } from "three/webgpu";
+import { PALM } from "../body/hand.ts";
 import type { BodyModel } from "../body/model.ts";
 import type { EvaluatedPose } from "../body/pose.ts";
 import type { DynamicRigData } from "./dynamic.ts";
@@ -8,17 +9,26 @@ interface Cell {
   faces: number[];
 }
 
+const SKIN_GAP = 0.001;
+
+export const onArm = (name: string, side: string) =>
+  name.startsWith(side) && /_(shoulder|arm|elbow|hand)/.test(name);
+
 /** Keep the fitted, gravity-loaded contact surface from the pick. Group
  * nearby faces by their moving bone. A bin is only a broad phase: even
  * very fine fingers meet continuous triangles, including on rigid skin. */
 export function handSupports(model: BodyModel, pose: EvaluatedPose, vertices: Float32Array) {
-  const segments = model.jointNames.map((name, j) => ({
-    name,
-    joint: j,
-    bind: new Matrix4().fromArray(pose.boneMatrices, 16 * j),
-    bounds: new Box3(),
-    bins: new Map<number, Cell>(),
-  }));
+  const segments = model.jointNames.map((name, joint) => {
+    const bind = new Matrix4().fromArray(pose.boneMatrices, 16 * joint);
+    return {
+      name,
+      joint,
+      bind,
+      inverse: bind.clone().invert(),
+      bounds: new Box3(),
+      bins: new Map<number, Cell>(),
+    };
+  });
   const q = model.skinQuads,
     p = new Vector3();
   for (let f = 0; f < q.length; f += 4) {
@@ -40,7 +50,7 @@ export function handSupports(model: BodyModel, pose: EvaluatedPose, vertices: Fl
   // A terminal joint can lie right at the nail. Fit the pads to the
   // moving skin, instead of treating those joints as sphere centres.
   const pads = [];
-  for (const { joint, bind, name, bins } of segments) {
+  for (const { joint, inverse, name, bins } of segments) {
     if (!name.includes("_hand_") || !bins.size) continue;
     const next = model.parents.indexOf(joint);
     if (next < 0) continue;
@@ -53,17 +63,17 @@ export function handSupports(model: BodyModel, pose: EvaluatedPose, vertices: Fl
         const site = new Vector3().fromArray(vertices, 4 * q[f]!);
         slices[p.copy(site).sub(base).dot(axis) < middle ? 0 : 1]!.push(site);
       }
-    const inverse = bind.clone().invert();
     for (const slice of slices) {
       if (!slice.length) continue;
-      const centre = new Box3().setFromPoints(slice).getCenter(new Vector3());
+      const local = new Box3().setFromPoints(slice).getCenter(new Vector3()).applyMatrix4(inverse);
       let size = 0;
-      for (const v of slice) size = Math.max(size, centre.distanceToSquared(v));
+      for (const v of slice) size = Math.max(size, v.applyMatrix4(inverse).sub(local).lengthSq());
       pads.push({
         name,
         joint,
-        local: centre.applyMatrix4(inverse),
-        radius: Math.sqrt(size) + 0.001,
+        local,
+        offsets: slice,
+        radius: Math.sqrt(size) + SKIN_GAP,
       });
     }
   }
@@ -84,14 +94,21 @@ export function slideArm(
   pivot: number,
   velocity: Vector3,
   hinge?: { velocity: Vector3; min: number; max: number },
+  contact = 0,
 ) {
   const scale = rig.radii.arm;
   const transform = new Matrix4();
-  const sample = (at: (pose: EvaluatedPose) => Vector3, radius: number) => ({
+  const sample = (
+    at: (pose: EvaluatedPose) => Vector3,
+    radius: number,
+    pad?: (typeof surface.pads)[number],
+  ) => ({
     start: at(from),
     end: at(to),
     rest: at(rest),
     radius,
+    pad,
+    separation: 0,
     nearest: Infinity,
     push: 0,
     normal: new Vector3(),
@@ -107,19 +124,22 @@ export function slideArm(
       radius,
     );
   };
-  const points = [
-    point("elbow", 0.86 * scale),
-    point("hand", 0.74 * scale),
-    point("hand_index_1", 0.42 * scale),
-    point("hand_pinky_1", 0.42 * scale),
-  ];
+  const wrist = point("hand", 0.74 * scale);
+  const index = point("hand_index_1", 0.42 * scale);
+  const pinky = point("hand_pinky_1", 0.42 * scale);
+  // As the hand turns flat, use the fitted palm pad's thickness. A
+  // round forearm clearance here would hold the palm off the surface.
+  wrist.radius += (PALM.thickness * index.end.distanceTo(pinky.end) - wrist.radius) * contact;
+  const points = [point("elbow", 0.86 * scale), wrist, index, pinky];
   for (const t of [0.25, 0.5, 0.75]) points.push(point("elbow", (1 - 0.28 * t) * scale, "hand", t));
-  for (const { name, joint, local, radius } of surface.pads) {
+  for (const pad of surface.pads) {
+    const { name, joint, local, radius } = pad;
     if (name.startsWith(side))
       points.push(
         sample(
           (pose) => local.clone().applyMatrix4(transform.fromArray(pose.boneMatrices, 16 * joint)),
           radius,
+          pad,
         ),
       );
   }
@@ -138,7 +158,7 @@ export function slideArm(
   const { vertices, segments } = surface;
   const q = model.skinQuads;
   for (const { joint, bind, name, bins, bounds: extent } of segments) {
-    if (!bins.size || (name.startsWith(side) && /_(shoulder|arm|elbow|hand)/.test(name))) continue;
+    if (!bins.size || onArm(name, side)) continue;
     a.fromArray(from.boneMatrices, 16 * joint)
       .invert()
       .premultiply(bind);
@@ -171,7 +191,8 @@ export function slideArm(
               // residual penetration gradually, leaving authored contacts
               // (such as a resting hand on the hip) free to return.
               const stop = Math.min(p.radius, authored.distanceTo(near), delta.dot(normal) + 0.004);
-              p.push = stop - delta.copy(end).sub(near).dot(normal);
+              p.separation = delta.copy(end).sub(near).dot(normal);
+              p.push = stop - p.separation;
               p.normal.copy(normal).applyMatrix4(forward);
             }
             tri.b.copy(tri.c);
@@ -193,6 +214,17 @@ export function slideArm(
   let flex = 0;
   for (const p of points) {
     if (p.push <= 0) continue;
+    if (p.pad && contact) {
+      // The enclosing sphere can be much wider than the flattened pad.
+      // Test its fitted outline once along the final contact normal.
+      transform.fromArray(to.boneMatrices, 16 * p.pad.joint).invert();
+      delta.copy(p.normal).transformDirection(transform);
+      let depth = 0;
+      for (const v of p.pad.offsets) depth = Math.max(depth, -delta.dot(v));
+      const extent = p.radius + contact * (depth + SKIN_GAP - p.radius);
+      p.push = Math.min(p.push, extent - p.separation);
+      if (p.push <= 0) continue;
+    }
     // A small joint rotation moves the sample along the normal by
     // dot(rotation, lever x normal). Project both angle and velocity in
     // the spring's parent frame, bounding the inverse for short levers.

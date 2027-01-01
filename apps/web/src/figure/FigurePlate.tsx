@@ -189,15 +189,7 @@ function StudioPlate({
         </InlineStatus>
       )}
       {open && <EyeControls studio={studio} sitters={sitters} ready={standing} hidden={!!room} />}
-      {(standing || (open && room)) && <Touch studio={studio} ready={standing} />}
-      {standing && !room && (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute top-3 left-3 max-w-[calc(100%-9rem)] rounded-lg bg-canvas/85 px-2.5 py-1.5 text-note text-ink opacity-0 transition-opacity duration-(--duration-arrive) peer-data-over-figure:opacity-100 peer-active:opacity-0 touch:hidden"
-        >
-          Hold to press · Drag to pull · Drag with Alt or both mouse buttons to turn
-        </span>
-      )}
+      {open && <Touch studio={studio} ready={standing} styling={!!room} />}
       {failure === null && (
         <div
           ref={controls}
