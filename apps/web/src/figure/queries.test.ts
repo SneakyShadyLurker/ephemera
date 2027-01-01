@@ -17,7 +17,6 @@ const saved = (revision: number, appearanceHash = A): FigureProfileResponse => (
   appearanceHash,
 });
 const nothing: FigureProfileResponse = { profile: null, current: false, appearanceHash: B };
-const conflict = { ...nothing, appearanceHash: null, ageConflictRevision: 1 };
 
 describe("a figure's answers out of order", () => {
   it.each([
@@ -25,8 +24,6 @@ describe("a figure's answers out of order", () => {
     ["never an earlier save over a later one", saved(2), saved(1), undefined, "kept"],
     ["never an empty answer over a save", saved(1), nothing, undefined, "kept"],
     ["never a save of an older card", saved(4, B), saved(5), A, "kept"],
-    ["a refusal over a save", saved(2), conflict, undefined, "next"],
-    ["never a late save over a refusal", conflict, saved(2), A, "kept"],
   ] as const)("take %s", (_, before, next, expected, wins) => {
     expect(mergeFigureProfileResponse(before, next, expected)).toBe(
       wins === "next" ? next : before,

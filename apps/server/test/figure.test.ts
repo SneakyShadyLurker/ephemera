@@ -15,7 +15,7 @@ import {
 } from "@ephemera/core";
 import { describe, expect, it } from "vitest";
 import { type FakeTurn, fakeUpstream } from "./fake-upstream.ts";
-import { ownerHeaders, postJson, sharedStores, TEST_USER, testApp } from "./helpers.ts";
+import { ownerHeaders, postJson, TEST_USER, testApp } from "./helpers.ts";
 
 const CARD_CANARY = "figure-canon-canary-8c21";
 const ANSWER_CANARY = "figure-upstream-canary-4f09";
@@ -283,7 +283,7 @@ describe("a saved figure", () => {
         }),
       ],
     );
-    const reading = { name, age: 29, ageSource: FINGERPRINT, heightCm: 169 };
+    const reading = { name, age: 29, heightCm: 169 };
     const nipples = { shape: "classic" as const, areolaScale: 1.6 };
     stores.figureProfiles.put(id, {
       appearanceHash: figureAppearanceHash([person], card.tags),
@@ -387,7 +387,8 @@ describe("editing a figure", () => {
   });
 
   it("leaves each edit with its own person while others of the group have no figure", async () => {
-    const hidden = { ...elin(), known: {} };
+    const base = elin();
+    const hidden = { ...base, anchor: { ...base.anchor, age: "" } };
     const sera = entryOf("Sera", { height: "181cm" });
     const { edit, send, get, analyze, post, cast, stores, id } = setup([hidden, sera]);
     await edit(sera, { revision: 0, patch: { height: 184 }, portraitFace });
@@ -404,7 +405,7 @@ describe("editing a figure", () => {
     expect(both.profile?.subjects[0]?.overrides).toBeUndefined();
 
     // And once more without one.
-    cast({ ...shown, known: {} }, moved);
+    cast({ ...shown, anchor: { ...shown.anchor, age: "" } }, moved);
     expect((await get()).profile?.subjects).toMatchObject([
       { id: moved.id, overrides: { height: 184 }, portraitFace },
     ]);
@@ -417,59 +418,36 @@ describe("editing a figure", () => {
 });
 
 describe("adults only", () => {
-  it.each([
-    ["16, looks 25", "late twenties"],
-    ["", "late twenties"],
-    ["29", "15"],
-    ["29", ""],
-  ])("neither shows, reads nor edits somebody of %j who looks %j", async (age, visible) => {
-    const person = entryOf("Elin Varga", { age }, visible);
-    const { get, post, send, stores, id, calls } = setup([person]);
-    const saved = stores.figureProfiles.put(id, {
-      appearanceHash: figureAppearanceHash([person], card.tags),
-      subjects: [resolveFigureSubject({ entry: person, overrides: { age: 29 } })],
-    });
-    expect(await get()).toEqual({ profile: null, current: false, appearanceHash: null });
-    expect((await post({ model: MODEL })).status).toBe(409);
-    const edit = await send(person, { revision: saved.revision, patch: { age: 24 } });
-    expect(edit.status).toBe(409);
-    expect(calls()).toBe(0);
-    expect(stores.figureProfiles.get(id)).toEqual(saved);
-  });
+  it.each(["17", "16, looks 25", "", "late teens"])(
+    "neither shows, reads nor edits somebody whose stated age is %j",
+    async (age) => {
+      const person = entryOf("Elin Varga", { age });
+      const { get, post, send, stores, id, calls } = setup([person]);
+      const saved = stores.figureProfiles.put(id, {
+        appearanceHash: figureAppearanceHash([person], card.tags),
+        subjects: [resolveFigureSubject({ entry: person, overrides: { age: 29 } })],
+      });
+      expect(await get()).toEqual({ profile: null, current: false, appearanceHash: null });
+      expect((await post({ model: MODEL })).status).toBe(409);
+      const edit = await send(person, { revision: saved.revision, patch: { age: 24 } });
+      expect(edit.status).toBe(409);
+      expect(calls()).toBe(0);
+      expect(stores.figureProfiles.get(id)).toEqual(saved);
+    },
+  );
 
-  it("withholds a figure the model reads as under age, in every session, until the cast is read again", async () => {
-    const person = elin();
-    const first = setup([person], [answer({ name: "Elin Varga", age: 14 })]);
-    await first.edit(person, { revision: 0, patch: { height: 174 } });
-    const refused = await first.post({ model: MODEL, force: true });
-    expect(await refused.json()).toMatchObject({ error: "figure_age_conflict" });
-    const other = clientOf(testApp({ instances: sharedStores(first.stores) }).app, first.id);
-    expect(await other.get()).toMatchObject({
-      profile: null,
-      ageConflictRevision: expect.any(Number),
-    });
-    expect((await other.post({ force: true })).status).toBe(409);
-    const revision = first.stores.figureProfiles.get(first.id)?.revision;
-    expect((await other.send(person, { revision, patch: { age: 25 } })).status).toBe(409);
-    first.cast(person);
-    expect((await other.analyze()).profile?.subjects[0]?.overrides).toEqual({ height: 174 });
-  });
-
-  it("asks for the apparent age where the cast only copied the stated one", async () => {
-    const person = elin("29");
-    const read = { name: "Elin Varga", heightCm: 169 };
-    const { get, post, analyze, calls } = setup(
-      [person],
-      // An answer without the age is corrected once, and then given up.
-      [answer(read), answer(read), answer({ ...read, age: 29 })],
-    );
-    expect(await get()).toMatchObject({ profile: null, pendingAgeIds: [person.id] });
-    expect((await post({})).status).toBe(409);
-    expect(await (await post({ model: MODEL })).json()).toMatchObject({ error: "figure_failed" });
-    expect((await analyze({ model: MODEL })).profile?.subjects[0]).toMatchObject({
-      extracted: { age: 29, ageSource: FINGERPRINT },
-    });
-    expect((await get()).pendingAgeIds).toBeUndefined();
-    expect(calls()).toBe(3);
+  it("proceeds directly when the card states 18, even if cast sight age is late teens or blank", async () => {
+    for (const visible of ["late teens", "18", ""]) {
+      const adult = entryOf("Elin Varga", { age: "18" }, visible);
+      const { get, analyze } = setup([adult]);
+      expect(await get()).toMatchObject({
+        profile: null,
+        current: false,
+        appearanceHash: figureAppearanceHash([adult], card.tags),
+      });
+      expect((await analyze()).profile?.subjects[0]).toMatchObject({
+        spec: { age: 18 },
+      });
+    }
   });
 });

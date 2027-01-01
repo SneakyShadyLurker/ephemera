@@ -1,10 +1,9 @@
 import {
+  canShowCastFigure,
   cardHasFigures,
   type FigureUserOverrides,
-  figureAgeConflict,
   figureAppearanceHash,
   figureCardAppearance,
-  figureModelOf,
   mergeUserOverrides,
   profileToFigureSpec,
   resolveFigureSubject,
@@ -50,7 +49,7 @@ export function useFigureReading(
   const cast = useQuery({ ...castSheetQuery(id ?? ""), ...saved });
   const entries = cast.data?.sheet?.entries;
   const excluded = useMemo(
-    () => entries?.filter((entry) => figureAgeConflict(entry) !== undefined) ?? [],
+    () => entries?.filter((entry) => !canShowCastFigure(entry)) ?? [],
     [entries],
   );
   // Saved edits belong to individuals, even when only part of a group
@@ -154,7 +153,6 @@ export type ChatFigures =
 export function useChatFigures(id: string | null): ChatFigures {
   const reading = useFigureReading(id, { refetchOnMount: true });
   const { character, cast, profile, card, entries, excluded, people, projected } = reading;
-  const model = useSetting(figureModelOf);
   const sitters = useMemo(
     () =>
       people.map((person) =>
@@ -171,16 +169,13 @@ export function useChatFigures(id: string | null): ChatFigures {
   // Without a sheet, or with nobody an adult, there is no profile to wait for.
   if (!reading.hasFigures) return { status: "none" };
   if (profile.data === undefined) return { status: "reading" };
-  if (profile.data.ageConflictRevision !== undefined) return { status: "none" };
   const current =
     profile.data.current && profile.data.appearanceHash === reading.clientAppearanceHash;
   if (!current && profile.isFetching) return { status: "reading" };
   const status = chatFigureStatus({
     cast: entries?.length ?? 0,
-    conflicting: excluded.length,
-    confirmed: people.length,
+    excluded: excluded.length,
     current,
-    readable: model !== null && card.description.trim() !== "",
   });
   return status === "ready" ? { status, sitters } : { status };
 }

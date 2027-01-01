@@ -31,10 +31,6 @@ export function mergeFigureProfileResponse(
   expectedAppearanceHash?: string | null,
 ): FigureProfileResponse {
   if (prev === undefined) return next;
-  // A conflict deliberately withholds an existing row. A late mutation
-  // cannot restore it. A fresh GET can clear it after another cast reading.
-  if (next.ageConflictRevision !== undefined) return next;
-  if (prev.ageConflictRevision !== undefined && expectedAppearanceHash != null) return prev;
   if (
     expectedAppearanceHash !== undefined &&
     expectedAppearanceHash !== null &&
@@ -97,18 +93,13 @@ export const figureProfileQuery = (characterId: string) =>
     retry: entityRetry,
     queryFn: async ({ signal, client }): Promise<FigureProfileResponse> => {
       const key = FIGURE_PROFILE_KEY(characterId);
-      const before = client.getQueryData<FigureProfileResponse>(key)?.ageConflictRevision;
       const response = await api.figure[":characterId"].$get(
         { param: { characterId } },
         { init: { signal } },
       );
       if (!response.ok) throw entityError(response.status);
       const fetched = figureProfileResponseSchema.parse(await response.json());
-      const current = client.getQueryData<FigureProfileResponse>(key);
-      // This GET may have started before analysis refused the same reading.
-      if (current?.ageConflictRevision !== undefined && current.ageConflictRevision !== before)
-        return current;
-      return mergeFigureProfileResponse(current, fetched);
+      return mergeFigureProfileResponse(client.getQueryData<FigureProfileResponse>(key), fetched);
     },
   });
 

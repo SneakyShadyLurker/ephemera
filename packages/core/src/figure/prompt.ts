@@ -169,9 +169,7 @@ export function figureExtractMessage(
   const subjects = entries.map(({ anchor }) => {
     const summary: Record<string, string> = { name: anchor.name, gender: anchor.gender };
     for (const key of FIGURE_APPEARANCE_FIELDS) {
-      // The card supplies apparent age. Repeating the cast year here
-      // would make it indistinguishable from another measurement.
-      if (key !== "age" && anchor[key] !== "") summary[key] = anchor[key];
+      if (anchor[key] !== "") summary[key] = anchor[key];
     }
     return summary;
   });

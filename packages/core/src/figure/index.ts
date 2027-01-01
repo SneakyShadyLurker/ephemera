@@ -55,6 +55,7 @@ export {
   linearRgbToHex,
 } from "./pigment.ts";
 export {
+  clampFigureExtractAnswer,
   duplicateExtractedNames,
   FIGURE_PORTRAIT_COEFFICIENTS,
   type FigureExtractSubject,
@@ -73,7 +74,6 @@ export {
   type PortraitDetails,
   portraitFaceKey,
   profileToFigureSpec,
-  readFigureModelAnswer,
   rebindProfileToSheet,
   reconcilePriorSubjects,
   remapJobExtractions,
@@ -90,9 +90,7 @@ export {
   canShowCastFigure,
   cardHasFigures,
   estimatedBand,
-  figureAgeConflict,
   figureSubjectSeed,
-  readAge as readFigureAge,
   readFigure,
 } from "./read.ts";
 export { SCULPT, SCULPT_KEYS, type SculptKey } from "./sculpt.ts";

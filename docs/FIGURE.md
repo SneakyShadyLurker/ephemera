@@ -24,28 +24,11 @@ sheet, no chat menu entry, and a notice if you open their figure URL directly.
 If the card changed since its cast sheet was last read, the page prompts you
 to reread the card first so the figure matches the current text.
 
-The current saved cast sheet must give a single adult age (`anchor.age`,
-18 to 120). The age known to the player (`known.age`) can be an adult
-year, range, decade or description such as “late twenties”. For estimates
-such as “around 30” the lower limit is 25. The reader subtracts stated
-age differences and time since aging stopped from the card age. For
-example, “hasn't aged in ten years” and “looks ten years younger” give
-the same estimate. A vague comparison such as “looks a few years younger”
-needs a card age of at least 25. The reader checks common English
-descriptions for conflicting ages. It cannot interpret every phrase or
-infer age from size.
-
-The sheet may copy the card year into `known.age`. A copy gives no separate
-estimate of appearance. In that case the figure extraction model reads the
-apparent age from the description. The same applies to a saved age from
-an older extraction that limited answers to 18 through 90. Until a reading
-succeeds, the page lists the person as text and offers a retry when possible.
-An edit to the fitted age never supplies this reading.
-
-The page lists missing or conflicting ages and points to any conflicting
-description. In a mixed group the server matches profiles against the
-whole cast, then returns only the people shown. An individual edit keeps
-other people's saved profiles intact without fitting anyone hidden.
+The current saved cast sheet must state an adult age (`anchor.age`, 18 or
+older, or an adult decade such as “late twenties”). The page lists anyone
+missing an adult age on the card. In a mixed group the server matches profiles
+against the whole cast, then returns only the people shown. An individual edit
+keeps other people's saved profiles intact without fitting anyone hidden.
 Card-wide analysis and portrait scans need a complete cast.
 
 All figures open bare with sculpted chest, nipple, pelvic, gluteal and
@@ -99,8 +82,7 @@ values.
   existing cast and eligible appearance block. Refreshing anatomy also lets
   the model supply named styles, strand properties and separate irises.
 - Each subject has a stable `seed` and a sparse model extraction
-  snapshot (`extracted`, including the saved card fingerprint `ageSource`
-  for an age read before fitting), canonical resolved `spec` + `facts`, user-locked
+  snapshot (`extracted`), canonical resolved `spec` + `facts`, user-locked
   manual `overrides`, and optional locally reconstructed `portraitFace`
   (170 GNM Head identity coefficients, optional colour and feature samples,
   the portrait version when known and, for two views, the source crop key).
@@ -178,24 +160,13 @@ tokens.
 
 The studio loads its device and assets while the measurements resolve. It waits
 for the saved profile and any automatic extraction before building the selected
-people. The server checks ages by cast name, alias or a first name that
-identifies one person. In a group, a first name alone can flag an age
-conflict, but measurements still need a listed name or alias. The server
-ignores ages for unlisted people. It can ask once for a correction if the
-answer omits a person or a required apparent age.
-If the extractor reports an age under 18 for a cast member, the server discards
-the answer before fitting. It replaces the profile's appearance hash with
-a digest of the incompatible reading's fingerprint and revision. This
-preserves prior subjects, seeds, portraits and edits across restarts.
-A fresh cast reading allows the server to match them again. A partial
-edit that carries an older fit keeps it marked stale until the whole
-cast can be measured. If the profile itself could not be read, the page
-offers a retry. Where the sheet supplies a distinct apparent age and no
-older age needs checking, an unavailable model or failed extraction uses
-local measurements from `readFigure` (`packages/core/src/figure/read.ts`).
-The one-time age reading keeps other saved measurements, seeds, portraits
-and manual edits. **Refresh anatomy** can replace the measurements.
-Both readings use only saved card data.
+people. The server can ask once for a correction if the answer omits a listed
+person or returns duplicates. A partial edit that carries an older fit keeps it
+marked stale until the whole cast can be measured. If the profile itself could
+not be read, the page offers a retry. An unavailable model or failed extraction
+uses local measurements from `readFigure` (`packages/core/src/figure/read.ts`).
+**Refresh anatomy** replaces the measurements. Both readings use only saved
+card data.
 
 ### Changes during a story
 
