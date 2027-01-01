@@ -125,12 +125,14 @@ const ZIPPED = /\.gnm$/;
 const precompressAssets: Plugin = {
   name: "ephemera:precompress-assets",
   apply: "build",
-  async closeBundle() {
-    const assetsDir = fileURLToPath(new URL("./dist/assets", import.meta.url));
+  async writeBundle({ dir }) {
+    // The launcher stages builds outside dist, beside the running app.
+    if (!dir) this.error("Expected a web build output directory");
+    const assetsDir = join(dir, this.environment.config.build.assetsDir);
     // Ship the asset provenance alongside the public third-party licences.
     await copyFile(
       new URL("./src/figure/assets/NOTICE", import.meta.url),
-      new URL("./dist/licences/Figure.txt", import.meta.url),
+      join(dir, "licences", "Figure.txt"),
     );
     const entries = await readdir(assetsDir, { withFileTypes: true }).catch(() => []);
     await Promise.all(
