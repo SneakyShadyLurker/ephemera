@@ -70,7 +70,7 @@ function formFactor(): FormFactor {
 }
 
 export function useFormFactor(): FormFactor {
-  return useSyncExternalStore(subscribeFormFactor, formFactor);
+  return useSyncExternalStore(subscribeFormFactor, formFactor, () => "desktop" as const);
 }
 
 /** The narrowest phones, where a row of 44px targets has no room for one more. */
@@ -131,7 +131,7 @@ export const isCoarsePointer = (): boolean => coarse().matches;
 export const isAppleTouch = (): boolean => CSS.supports("-webkit-touch-callout", "none");
 
 export function useCoarsePointer(): boolean {
-  return useSyncExternalStore(subscribeCoarse, isCoarsePointer);
+  return useSyncExternalStore(subscribeCoarse, isCoarsePointer, () => false);
 }
 
 /**

@@ -19,6 +19,7 @@ import { cn } from "@/lib/cn";
 import { ChatFigureLink } from "../figure/FigureLink.tsx";
 import type { Sitter } from "../figure/match.ts";
 import { FIGURE_GESTURES, Touch } from "../figure/Touch.tsx";
+import { TOGETHER, useFigureChoice } from "../figure/use-figure-choice.ts";
 import { canSeat, type StudioFailure, useStudio } from "../figure/use-studio.ts";
 import { Leaf } from "../portraits/Portrait.tsx";
 import { useSettings } from "../settings/settings.ts";
@@ -32,10 +33,6 @@ import { useChat } from "./session.ts";
 
 /** Radians one press of a turn button takes, as on the figure's page. */
 const TURN = Math.PI / 6;
-/** Shows everyone at once. */
-const TOGETHER = "together";
-/** Wider motions need a stride each. Standing has its own close formation. */
-const ROW = 3;
 
 export function Stage({
   character,
@@ -115,13 +112,8 @@ function Figures({
   onFailure: (failure: StudioFailure) => void;
 }) {
   const { figureMotion, figureView } = useSettings();
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [one, setChosen] = useFigureChoice(character.id, sitters, figureMotion);
   const [freeDrag, setFreeDrag] = useState(false);
-  const one =
-    sitters.find(({ id }) => id === chosen) ??
-    (chosen === null && figureMotion !== "standing" && sitters.length > ROW
-      ? sitters[0]
-      : undefined);
   const shown = one === undefined ? sitters : [one];
   const canvas = useRef<HTMLCanvasElement>(null);
   const controls = useRef<HTMLDivElement>(null);

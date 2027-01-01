@@ -472,6 +472,8 @@ export interface MemoryDeps {
 }
 
 export interface ChatState extends SceneSliceState, CastSliceState {
+  /** Shared with the figure page for this chat only. */
+  figureChoice: { characterId: string; person: string } | null;
   usage: UsageLedger;
   trackUsage: (
     purpose: CallPurpose,
@@ -1072,6 +1074,7 @@ export function createChatStore(
         };
       },
       epoch: 0,
+      figureChoice: null,
       pickSeed: newPickSeed(),
       cacheKey: newCacheKey(),
       lorebookState: null,
@@ -1452,6 +1455,7 @@ export function createChatStore(
         greetingBase = null;
         set((state) => ({
           epoch: state.epoch + 1,
+          figureChoice: null,
           usage: emptyUsage(),
           pickSeed: newPickSeed(),
           cacheKey: newCacheKey(),

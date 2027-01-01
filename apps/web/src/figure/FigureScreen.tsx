@@ -15,6 +15,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState } from "@/app/EmptyState.tsx";
+import { DraftLeaveGuard } from "@/components/draft-leave-guard.tsx";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { clearOnPageHide } from "@/lib/pagehide.ts";
@@ -38,7 +39,7 @@ import {
   useSheetState,
 } from "../sheet/SheetFrame.tsx";
 import type { DensePortrait } from "./body/dense.ts";
-import { FigureEditor } from "./FigureEditor.tsx";
+import { type EditStatus, FigureEditor } from "./FigureEditor.tsx";
 import { FigureFacts, type Girths } from "./FigureFacts.tsx";
 import { FigurePlate } from "./FigurePlate.tsx";
 import { applyPortraitFace } from "./match.ts";
@@ -50,6 +51,7 @@ import {
   FIGURE_PROFILE_KEY,
   patchFigureSubject,
 } from "./queries.ts";
+import { TOGETHER, useFigureChoice } from "./use-figure-choice.ts";
 import { type FigurePreview, type RefitFigure, useFigureReading } from "./use-reading.ts";
 import type { FaceFocus } from "./use-studio.ts";
 
@@ -60,8 +62,6 @@ import type { FaceFocus } from "./use-studio.ts";
  */
 
 const FRAME = "mx-auto box-content max-w-[110rem] px-4 tablet:px-6";
-/** Shows everyone at once. */
-const TOGETHER = "together";
 
 /** The screen was opened from the chat, or (undefined) from the character's sheet. */
 type FigureFrom = "chat" | undefined;
@@ -218,6 +218,7 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
         // A new reading is another set of people: nothing of the last one stays.
         <Sitting
           key={`${id} ${cast.data.sheet.revision}`}
+          fromChat={from === "chat"}
           characterId={id}
           castRevision={cast.data.sheet.revision}
           portrait={excluded.length + pending.length === 0 ? character.data.portrait : null}
@@ -401,6 +402,7 @@ function Unread({
 }
 
 function Sitting({
+  fromChat,
   characterId,
   castRevision,
   portrait,
@@ -418,6 +420,7 @@ function Sitting({
   failedWrite,
   onFailedWrite,
 }: {
+  fromChat: boolean;
   characterId: string;
   castRevision: number;
   portrait: number | null;
@@ -437,8 +440,21 @@ function Sitting({
 }) {
   const queryClient = useQueryClient();
   const leaving = useLeavingSheet();
-  const [chosen, setChosen] = useState<string>(TOGETHER);
-  const [available, setAvailable] = useState(false);
+  const [available, setAvailable] = useState<boolean | null>(null);
+  // Keep the editor (including a pending save) mounted when another person
+  // is chosen. Only the people on stage need facts and a rendered figure.
+  const [edits, setEdits] = useState<ReadonlyMap<string, EditStatus>>(() => new Map());
+  const onStatus = useCallback((id: string, status: EditStatus | null) => {
+    setEdits((current) => {
+      const next = new Map(current);
+      if (status === null) next.delete(id);
+      else next.set(id, status);
+      return next;
+    });
+  }, []);
+  const hasEdits = () => edits.size > 0;
+  const statuses = Array.from(edits.values());
+  const needsReview = statuses.includes("review");
   const scroller = useRef<HTMLDivElement>(null);
   const previewOrigin = useRef<{ fromEnd: number; trigger: HTMLElement } | null>(null);
   const nextFocusNonce = useRef(0);
@@ -463,6 +479,7 @@ function Sitting({
   // Read both opening choices once. A late settings retry must not change
   // the motion or camera while someone is already using the viewer.
   const [{ figureMotion, figureView }] = useState(currentSettings);
+  const [one, setChosen] = useFigureChoice(fromChat ? characterId : null, people, figureMotion);
   const [settled, setSettled] = useState<{ key: string; revision: number } | null>(null);
 
   const serverHash = profile?.appearanceHash ?? null;
@@ -825,8 +842,7 @@ function Sitting({
       </Without>
     );
   }
-  const alone = people.filter((person) => person.id === chosen);
-  const shown = alone.length > 0 ? alone : people;
+  const shown = one ? [one] : people;
   const sitters = shown.map((person) => {
     const saved = savedFaces.get(person.id);
     const precomputed =
@@ -845,6 +861,22 @@ function Sitting({
       tabIndex={-1}
       className="min-h-0 flex-1 scroll-pb-28 overflow-y-auto outline-none"
     >
+      <DraftLeaveGuard
+        saving={statuses.includes("saving")}
+        unsettled={hasEdits()}
+        guarded={hasEdits}
+        shouldBlock={hasEdits}
+        savingTitle="Saving adjustments"
+        savingDescription="Wait for your adjustments to save before leaving."
+        leaveTitle={
+          needsReview ? "Review the latest changes?" : "Leave without applying adjustments?"
+        }
+        leaveDescription={
+          needsReview
+            ? "A figure update needs your attention. Stay to check it. Leaving discards any unapplied changes."
+            : "Any unapplied changes to the figures on this card will be lost."
+        }
+      />
       <div
         className={`${FRAME} grid grid-cols-[minmax(0,1fr)] gap-5 pt-4 pb-6 desktop:h-[calc(100%-3rem)] desktop:grid-rows-[minmax(0,1fr)] desktop:grid-cols-[minmax(0,1fr)_20rem] desktop:gap-8 desktop:pt-6`}
       >
@@ -857,7 +889,7 @@ function Sitting({
           onAvailable={setAvailable}
           label={label}
           onBuilt={onBuilt}
-          className="h-[max(24rem,68dvh)] desktop:h-auto"
+          className="h-[max(24rem,68dvh)] desktop:h-auto short:touch:h-[max(12rem,75dvh)]"
         />
         <aside className="grid min-h-0 scroll-pb-28 content-start gap-5 desktop:overflow-y-auto desktop:pr-1">
           {preview && shown.includes(preview.person) && (
@@ -882,7 +914,7 @@ function Sitting({
           {people.length > 1 && (
             <ToggleGroup
               aria-label="Who is shown"
-              value={[chosen]}
+              value={[one?.id ?? TOGETHER]}
               onValueChange={(value) => {
                 const next = value[0] ?? TOGETHER;
                 onPreview(null);
@@ -896,8 +928,26 @@ function Sitting({
                 Together
               </ToggleGroupItem>
               {people.map((person) => (
-                <ToggleGroupItem key={person.id} value={person.id} labelled>
+                <ToggleGroupItem
+                  key={person.id}
+                  value={person.id}
+                  labelled
+                  className="relative"
+                  aria-description={
+                    edits.get(person.id) === "review"
+                      ? "Check latest changes"
+                      : edits.has(person.id)
+                        ? "Unapplied adjustments"
+                        : undefined
+                  }
+                >
                   <span className="max-w-40 truncate">{person.name}</span>
+                  {edits.has(person.id) && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1 right-1 size-1.5 rounded-full bg-dusk"
+                    />
+                  )}
                 </ToggleGroupItem>
               ))}
             </ToggleGroup>
@@ -915,7 +965,7 @@ function Sitting({
               onStageHead={onStageHead}
               onApply={onApplyFace}
               onRemove={onRemoveFace}
-              available={available}
+              available={available === true}
               reading={reading}
             />
           ) : (
@@ -925,43 +975,49 @@ function Sitting({
               </p>
             )
           )}
-          {shown.map((person, index) => (
-            <div key={person.id} className="grid gap-1.5">
-              <FigureFacts
-                person={sitters[index] ?? person}
-                girths={
-                  girths[person.id]?.specKey === sitters[index]?.specKey
-                    ? girths[person.id]
-                    : undefined
-                }
-                heading={people.length > 1 || excluded.length + pending.length > 0}
-              />
-              {canPersist && serverHash !== null && (
-                <FigureEditor
-                  characterId={characterId}
-                  person={person}
-                  refit={refit}
-                  previewing={preview?.person === person}
-                  onPreview={
-                    available
-                      ? (patch, trigger) => {
-                          const panel = scroller.current;
-                          // The facts above the editor change height as the preview loads.
-                          previewOrigin.current =
-                            patch && trigger && panel
-                              ? { fromEnd: panel.scrollHeight - panel.scrollTop, trigger }
-                              : null;
-                          onPreview(patch ? { person, patch } : null);
-                          if (patch) reveal();
-                        }
-                      : undefined
-                  }
-                  revision={profileRevision}
-                  appearanceHash={serverHash}
-                />
-              )}
-            </div>
-          ))}
+          {people.map((person) => {
+            const sitter = sitters.find(({ id }) => id === person.id);
+            if (!sitter && !edits.has(person.id)) return null;
+            return (
+              <div key={person.id} hidden={!sitter} className={sitter ? "grid gap-1.5" : undefined}>
+                {sitter && (
+                  <FigureFacts
+                    person={sitter}
+                    unavailable={available === false}
+                    girths={
+                      girths[person.id]?.specKey === sitter.specKey ? girths[person.id] : undefined
+                    }
+                    heading={people.length > 1 || excluded.length + pending.length > 0}
+                  />
+                )}
+                {(canPersist || edits.has(person.id)) && (
+                  <FigureEditor
+                    characterId={characterId}
+                    onStatus={onStatus}
+                    person={person}
+                    refit={refit}
+                    previewing={preview?.person === person}
+                    onPreview={
+                      available
+                        ? (patch, trigger) => {
+                            const panel = scroller.current;
+                            // The facts above the editor change height as the preview loads.
+                            previewOrigin.current =
+                              patch && trigger && panel
+                                ? { fromEnd: panel.scrollHeight - panel.scrollTop, trigger }
+                                : null;
+                            onPreview(patch ? { person, patch } : null);
+                            if (patch) reveal();
+                          }
+                        : undefined
+                    }
+                    revision={profileRevision}
+                    appearanceHash={canPersist ? serverHash : null}
+                  />
+                )}
+              </div>
+            );
+          })}
           {pendingNotice}
           {excluded.length > 0 && (
             <div className="grid gap-2">

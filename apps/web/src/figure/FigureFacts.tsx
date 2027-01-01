@@ -64,11 +64,13 @@ function Fact({
 export function FigureFacts({
   person: { name, spec, fit, current },
   girths,
+  unavailable,
   heading,
 }: {
   person: Sitter;
   /** Undefined until the body is built. */
   girths: Girths | undefined;
+  unavailable: boolean;
   /** Whether the person needs naming, beside others. */
   heading: boolean;
 }) {
@@ -118,7 +120,9 @@ export function FigureFacts({
           label="Girths"
           value={
             girths === undefined
-              ? "Not measured yet"
+              ? unavailable
+                ? "Needs a 3D preview"
+                : "Not measured yet"
               : `Waist ${girths.waist} cm, hips ${girths.hips} cm`
           }
           note={girths && girthNote(girths, spec.girths)}

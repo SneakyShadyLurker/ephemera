@@ -47,7 +47,8 @@ test("a group card leads to its people's figures, which fit and read well at eve
   await page.goto(`/characters/${id}`);
   await page.locator("#s-figure").getByRole("link", { name: "Open figures" }).click();
 
-  await expect(plate(page)).toContainText("gives no WebGPU");
+  await expect(plate(page)).toContainText("3D preview unavailable");
+  await expect(plate(page)).toContainText("WebGPU");
   const woman = factsOf(page, SHEET_WOMAN);
   await expect(woman.locator("div").filter({ hasText: "168 cm" })).not.toContainText("estimated");
   // The card gives no cup size, so the figure says that its own is a guess.
@@ -156,11 +157,11 @@ test("anatomy edits persist across a reload and reset to the card", async ({ pag
   await expect(facts.locator("div").filter({ hasText: "168 cm" })).not.toContainText("edited");
 });
 
-test("the chat's menu opens the figure, and Back returns to the unsent message", async ({
+test("the chat's figure protects edits to another person and Back returns to the unsent message", async ({
   page,
   request,
 }) => {
-  const { id } = await cardOf(request, "Subject");
+  const { id } = await cardOf(request, "Multiple Subjects");
   await patchSettings(request, { characterId: id });
   await openChat(page, "mock-fast");
   const message = page.getByLabel("Message", { exact: true });
@@ -168,8 +169,67 @@ test("the chat's menu opens the figure, and Back returns to the unsent message",
   await chatMenuButton(page).click();
   await page.getByRole("menuitem", { name: "Figure" }).click();
   await expect(plate(page)).toBeVisible();
+  await page.getByRole("button", { name: SHEET_WOMAN, exact: true }).click();
+  await editorOf(page).locator("summary").click();
+  await page.getByRole("button", { name: `Increase ${SHEET_WOMAN} height in cm` }).click();
+  await page.getByRole("button", { name: SHEET_MAN, exact: true }).click();
+  await page.getByRole("link", { name: "Back to chat" }).click();
+  await page.getByRole("button", { name: "Stay" }).click();
+  await page.getByRole("button", { name: "Together" }).click();
+  await expect(page.getByLabel(`${SHEET_WOMAN} height in cm`, { exact: true })).toHaveValue("169");
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText("168 cm");
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
   await page.getByRole("link", { name: "Back to chat" }).click();
   await expect(message).toHaveValue("The lamp is lit.");
+});
+
+test.describe("on a touch screen", () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } });
+
+  test("a slider keeps Apply in reach and a failed reset holds Back", async ({ page, request }) => {
+    const { id, name } = await cardOf(request, "Multiple Subjects");
+    await openFigure(page, id);
+    await page.getByRole("button", { name: SHEET_WOMAN, exact: true }).tap();
+    const editor = editorOf(page);
+    await editor.locator("summary").tap();
+    await editor.getByRole("button", { name: /^Build & limbs/ }).tap();
+    const muscle = editor.getByRole("slider", { name: "Muscle & training" });
+    await muscle.press("End");
+    await expect(muscle).toBeFocused();
+    const apply = editor.getByRole("button", { name: "Apply", exact: true });
+    await expect(apply).toBeEnabled();
+    await expect(apply).toBeInViewport({ ratio: 1 });
+
+    // At the scroll limit the last group has to grow before it can reveal
+    // its first controls above Apply. Don't let a tap auto-scroll them.
+    const skin = editor.getByRole("button", { name: /^Skin details/ });
+    await skin.evaluate((button) => button.scrollIntoView({ block: "start", behavior: "instant" }));
+    await skin.tap();
+    const tone = editor.getByRole("slider", { name: "Undertone", exact: true });
+    await expect
+      .poll(async () => {
+        const slider = await tone.boundingBox();
+        const action = await apply.boundingBox();
+        return slider && action && slider.y + slider.height < action.y;
+      })
+      .toBe(true);
+    await apply.tap();
+    await expect(editor.getByText("Saved to this card")).toBeInViewport({ ratio: 1 });
+
+    const reset = Promise.withResolvers<void>();
+    await page.route(`**/api/figure/${id}/subjects/*`, async (route) => {
+      await reset.promise;
+      await route.fulfill({ status: 503 });
+    });
+    await editor.getByRole("button", { name: "Reset to card" }).tap();
+    await expect(editor.getByRole("button", { name: "Saving" })).toBeVisible();
+    await page.getByRole("link", { name: `Back to ${name}` }).tap();
+    await expect(page.getByRole("alertdialog")).toBeVisible();
+    reset.resolve();
+    await page.getByRole("button", { name: "Leave" }).waitFor();
+    await page.getByRole("button", { name: "Stay" }).tap();
+    await expect(editor.getByRole("alert")).toBeInViewport();
+  });
 });
 
 test("the view chosen for the chat is kept, and shows the portrait where no figure can be drawn", async ({

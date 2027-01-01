@@ -7,11 +7,20 @@ import {
   type FigureState,
   type FigureView,
 } from "@ephemera/core";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useCoarsePointer, useFormFactor } from "@/app/form-factor.ts";
 import { InlineStatus } from "@/app/NoticeCard.tsx";
 import { useReducedMotion } from "@/app/reduced-motion.ts";
-import { MinusIcon, PlusIcon, TurnLeftIcon, TurnRightIcon } from "@/components/icons";
+import { MinusIcon, PlusIcon, SettingsIcon, TurnLeftIcon, TurnRightIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import {
+  Drawer,
+  DrawerCloseIcon,
+  DrawerContent,
+  DrawerHeader,
+  DrawerTitle,
+  DrawerTrigger,
+} from "@/components/ui/drawer";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/cn";
 import { sentence } from "@/lib/text";
@@ -24,7 +33,7 @@ import { canSeat, type FaceFocus, type StudioFailure, useStudio } from "./use-st
 
 const FAILURES: Record<StudioFailure, string> = {
   graphics:
-    "This browser gives no WebGPU, which figures are drawn with. A current Chrome or Edge with graphics acceleration on can show them.",
+    "You can still edit measurements here. For a 3D preview, open this card on a device with WebGPU and graphics acceleration enabled.",
   load: "The figure could not be loaded.",
   lost: "The browser stopped the graphics device.",
   fit: "Could not build the matched face. Try again or remove the match.",
@@ -55,7 +64,8 @@ interface FigurePlateProps {
   defaultView?: FigureView | null;
   /** Set when the user explicitly applies a new reconstructed face crop to frame that sitter. */
   focusFace?: FaceFocus | null;
-  onAvailable: (available: boolean) => void;
+  /** Null while opening, false if the figure cannot be drawn. */
+  onAvailable: (available: boolean | null) => void;
   /** What the picture shows, for whoever does not see it. */
   label: string;
   onBuilt: (id: string, girths: Girths) => void;
@@ -94,6 +104,10 @@ function StudioPlate({
   const clothed = devTools && requestedClothes;
   const [bodyState, setBodyState] = useState<FigureState>("relaxed");
   const [motion, setMotion] = useState(defaultMotion);
+  const form = useFormFactor();
+  const compact = useCoarsePointer() && form !== "desktop";
+  const [freeDrag, setFreeDrag] = useState(false);
+  const scrolls = compact && !freeDrag;
   const [rendering, setRendering] = useState(["trace"]);
   const reducedMotion = useReducedMotion();
   const { studio, failure, again, visible, state, status } = useStudio({
@@ -113,7 +127,7 @@ function StudioPlate({
     onPose: setPose,
   });
   const standing = state === "ready";
-  const open = studio !== null && failure === null;
+  const open = failure !== null ? false : studio !== null ? true : null;
   useEffect(() => onAvailable(open), [open, onAvailable]);
 
   const look = (next: Pose) => studio?.look(next, !reducedMotion);
@@ -125,7 +139,7 @@ function StudioPlate({
       className={cn(
         "relative isolate grid min-h-min overflow-hidden rounded-xl bg-canvas text-ink desktop:min-h-0",
         LEAF_EDGE,
-        className,
+        failure ? "h-auto desktop:self-start" : className,
       )}
     >
       {failure === null ? (
@@ -133,9 +147,15 @@ function StudioPlate({
           ref={canvas}
           role="img"
           aria-label={label}
-          aria-description={FIGURE_GESTURES}
+          aria-description={
+            scrolls
+              ? "Swipe up to reach measurements. Enable Free drag in Controls to drag in all directions."
+              : FIGURE_GESTURES
+          }
+          data-story-scroll={scrolls ? "" : undefined}
           className={cn(
-            "peer absolute inset-0 size-full cursor-grab touch-none bg-canvas text-ink outline-none data-over-figure:cursor-pointer active:cursor-grabbing",
+            "peer absolute inset-0 size-full cursor-grab bg-canvas text-ink outline-none data-over-figure:cursor-pointer active:cursor-grabbing",
+            scrolls ? "touch-pan-y" : "touch-none",
             visible
               ? "opacity-100 transition-opacity duration-(--duration-panel-in) motion-reduce:transition-none"
               : "opacity-0",
@@ -144,8 +164,8 @@ function StudioPlate({
         />
       ) : (
         <InlineStatus
-          tone="error"
-          className="m-auto grid max-w-empty justify-items-center gap-3 p-6 text-center"
+          tone={failure === "graphics" ? "status" : "error"}
+          className="m-auto grid max-w-empty justify-items-center gap-2 p-4 text-center desktop:p-6"
           actions={
             failure === "graphics" ? undefined : (
               <Button variant="outline" onClick={again}>
@@ -154,6 +174,9 @@ function StudioPlate({
             )
           }
         >
+          {failure === "graphics" && (
+            <strong className="font-medium text-ink">3D preview unavailable</strong>
+          )}
           {FAILURES[failure]}
         </InlineStatus>
       )}
@@ -171,9 +194,14 @@ function StudioPlate({
       {failure === null && (
         <div
           ref={controls}
-          className="@container/controls pointer-events-none z-(--z-raised) mx-3 mt-48 mb-3 flex items-end gap-2 self-end max-tablet:flex-wrap desktop:mt-0"
+          className="@container/controls pointer-events-none z-(--z-raised) mx-3 mt-48 mb-3 flex items-end gap-2 self-end max-tablet:flex-wrap desktop:mt-0 touch:mt-0 touch:items-center max-[22rem]:mx-2 max-[22rem]:gap-1"
         >
-          <div className="contents flex-wrap items-center gap-2 *:pointer-events-auto tablet:flex">
+          <PlateOptions
+            compact={compact}
+            standing={standing}
+            freeDrag={freeDrag}
+            onDrag={setFreeDrag}
+          >
             <ToggleGroup
               aria-label="View"
               disabled={!standing}
@@ -277,13 +305,13 @@ function StudioPlate({
               <ToggleGroupItem
                 value="trace"
                 labelled
-                className="@max-[19rem]/controls:touch:w-15 @max-[19rem]/controls:touch:px-1"
+                className="@max-[19rem]/controls:touch:px-1"
                 title="Trace additional light bounces during motion. Uses more GPU time."
               >
                 Path tracing
               </ToggleGroupItem>
             </ToggleGroup>
-          </div>
+          </PlateOptions>
           <div
             role="toolbar"
             aria-label="Turn and zoom"
@@ -327,5 +355,69 @@ function StudioPlate({
         </div>
       )}
     </div>
+  );
+}
+
+/** Leave the canvas and the four camera buttons clear on a touch screen. */
+function PlateOptions({
+  compact,
+  standing,
+  freeDrag,
+  onDrag,
+  children,
+}: {
+  compact: boolean;
+  standing: boolean;
+  freeDrag: boolean;
+  onDrag: (free: boolean) => void;
+  children: ReactNode;
+}) {
+  if (!compact) {
+    return (
+      <div className="contents flex-wrap items-center gap-2 *:pointer-events-auto tablet:flex">
+        {children}
+      </div>
+    );
+  }
+  return (
+    <Drawer showSwipeHandle>
+      <DrawerTrigger
+        render={
+          <Button
+            variant="outline"
+            size="text"
+            className="pointer-events-auto rounded-lg @max-[19rem]/controls:px-1"
+          />
+        }
+        disabled={!standing}
+      >
+        <SettingsIcon size={16} className="@max-[19rem]/controls:hidden" />
+        Controls
+      </DrawerTrigger>
+      <DrawerContent>
+        <DrawerHeader>
+          <DrawerTitle>Figure controls</DrawerTitle>
+          <DrawerCloseIcon label="Close controls" />
+        </DrawerHeader>
+        <div className="@container/controls grid grid-cols-[minmax(0,1fr)] gap-3 overflow-y-auto overscroll-contain px-4 pt-4 pb-[calc(1rem+var(--safe-bottom))] *:flex-wrap [&_[role=group]>button]:min-w-11 [&_[role=group]>button]:grow [&_[role=group]>button]:justify-center">
+          {children}
+          <div className="flex items-center gap-3 border-rush border-t pt-3">
+            <Button
+              variant="outline"
+              aria-pressed={freeDrag}
+              className="aria-pressed:border-dusk-line aria-pressed:bg-surface-selected"
+              onClick={() => onDrag(!freeDrag)}
+            >
+              Free drag
+            </Button>
+            <p className="min-w-0 flex-1 text-note text-reed">
+              {freeDrag
+                ? "Drag in any direction. Swipe outside the figure to scroll."
+                : "Swipe up for measurements. Turn on Free drag to tilt and pull."}
+            </p>
+          </div>
+        </div>
+      </DrawerContent>
+    </Drawer>
   );
 }
