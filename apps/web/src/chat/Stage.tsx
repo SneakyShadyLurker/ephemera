@@ -16,6 +16,7 @@ import {
   MenuTrigger,
 } from "@/components/ui/menu";
 import { cn } from "@/lib/cn";
+import { EyeControls } from "../figure/EyeControls.tsx";
 import { ChatFigureLink } from "../figure/FigureLink.tsx";
 import type { Sitter } from "../figure/match.ts";
 import { FIGURE_GESTURES, Touch } from "../figure/Touch.tsx";
@@ -117,7 +118,7 @@ function Figures({
   const shown = one === undefined ? sitters : [one];
   const canvas = useRef<HTMLCanvasElement>(null);
   const controls = useRef<HTMLDivElement>(null);
-  const { studio, failure, visible, status } = useStudio({
+  const { studio, failure, visible, status, state } = useStudio({
     canvas,
     controls,
     sitters: shown,
@@ -154,6 +155,13 @@ function Figures({
         hidden={lit && !near}
       />
       {visible && near && <Touch studio={studio} />}
+      <EyeControls
+        studio={studio}
+        sitters={shown}
+        ready={state === "ready"}
+        hidden={!visible || !near}
+        inChat
+      />
       {!visible && <Waiting>{status}</Waiting>}
       <div
         ref={controls}

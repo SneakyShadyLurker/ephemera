@@ -65,7 +65,7 @@ interface FigurePlateProps {
   reading: boolean;
   defaultMotion?: FigureMotion;
   defaultView?: FigureView | null;
-  /** Set when the user explicitly applies a new reconstructed face crop to frame that sitter. */
+  /** Frame one person after an explicit portrait match or appearance shortcut. */
   focusFace?: FaceFocus | null;
   /** Null while opening, false if the figure cannot be drawn. */
   onAvailable: (available: boolean | null) => void;

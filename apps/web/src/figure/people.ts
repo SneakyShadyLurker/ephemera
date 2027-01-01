@@ -6,7 +6,7 @@ import {
   type CastSheetResponse,
   canShowCastFigure,
   cardFigureChanges,
-  castFigureChanges,
+  changesFromCard,
   developFigure,
   type FigureDevelopment,
   type FigureProfileResponse,
@@ -25,6 +25,7 @@ import {
 } from "@ephemera/core";
 
 import type { ChatCast } from "../chat/cast-slice.ts";
+import { applyPortraitFace } from "./match.ts";
 
 /** Someone the card describes, with the numbers their figure is built from. */
 export interface FigurePerson {
@@ -35,6 +36,8 @@ export interface FigurePerson {
   cardDevelopment: FigureDevelopment;
   /** Active changes, for the facts panel only. */
   current?: string;
+  /** A visible change of colour takes precedence over a portrait sample for this view. */
+  currentColours?: { hair: boolean; eyes: boolean };
   /** Deterministic content digest of `spec` so studio effects avoid JSON round-trips. */
   specKey: string;
   /** Matching persisted subject profile (or stale-resolved subject carrying user locks). */
@@ -127,18 +130,29 @@ export function figurePeople(
 /** A keeper's unseen developments and its hidden scene state stay private.
  * Only accept a bare replacement size when the same value was discovered
  * and established as a change, or the owner explicitly corrected it. */
-function liveChanges(entry: CastEntry, corrections: ChatCast["corrections"]) {
-  const changes: FigureDevelopment[] = [];
-  for (const key of ["build", "weight", "breasts"] as const) {
+function liveChanges(
+  entry: CastEntry,
+  corrections: ChatCast["corrections"],
+  card: CastSheetEntry["anchor"],
+  prior: FigureDevelopment,
+) {
+  const sightings: Partial<typeof card> = {};
+  const replacements: Partial<typeof card> = {};
+  for (const key of ["build", "weight", "breasts", "hair", "eyes"] as const) {
     // The correction replaces this discovery. An empty string clears it.
     const edit = corrections[entry.id]?.anchor[key];
     const text = edit ?? entry.discovered?.[key]?.value;
     if (!text) continue;
     const updated = entry.developments?.[key];
-    const replacement = edit !== undefined || (!!updated && sameDetail(text, updated));
-    changes.push(castFigureChanges({ [key]: text, gender: entry.anchor.gender }, replacement));
+    if (
+      edit !== undefined ||
+      (updated && sameDetail(text, updated)) ||
+      ((key === "hair" || key === "eyes") && !card[key])
+    )
+      replacements[key] = text;
+    else sightings[key] = text;
   }
-  return mergeFigureChanges(...changes);
+  return changesFromCard(card, sightings, replacements, prior);
 }
 
 /** Never pass these projections to the editor, portrait matcher or server.
@@ -168,23 +182,34 @@ export function currentFigures(
         : undefined;
     const chatId = bound?.sheet.entries[index]?.id;
     const active = chatId ? bound?.register.entries.find(({ id }) => id === chatId) : undefined;
-    const liveUpdate = active && bound ? liveChanges(active, bound.corrections) : {};
     const baseline = person.cardDevelopment;
-    const change = mergeFigureChanges(baseline, saved, liveUpdate);
+    const prior = mergeFigureChanges(baseline, saved);
+    const { change, fromCast } =
+      active && bound
+        ? liveChanges(active, bound.corrections, entry.anchor, prior)
+        : { change: prior, fromCast: false };
+    // A new tip colour or a change to just one iris leaves the other
+    // pigments as seen, including a portrait sample beneath the story.
+    const portrait = person.profileSubject?.portraitFace;
+    const sampled =
+      portrait && (change.eyes || change.hair)
+        ? applyPortraitFace(person, portrait).spec
+        : person.spec;
     const projected = developFigure(
-      person.spec,
+      sampled === person.spec
+        ? person.spec
+        : { ...person.spec, hair: sampled.hair, eyes: sampled.eyes },
       change,
       person.profileSubject?.overrides,
       baseline,
     );
     if (projected) {
-      const spec = Object.keys(liveUpdate).length
-        ? { ...projected.spec, liveCast: true as const }
-        : projected.spec;
+      const spec = fromCast ? { ...projected.spec, liveCast: true as const } : projected.spec;
       results.set(person.id, {
         ...person,
         spec,
         current: projected.current,
+        currentColours: projected.currentColours,
         specKey: sha256Hex(JSON.stringify(spec)),
       });
     }

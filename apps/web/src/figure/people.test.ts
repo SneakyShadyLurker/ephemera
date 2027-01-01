@@ -3,6 +3,7 @@ import {
   type CastSheetEntry,
   emptyCastAnchor,
   emptyCastState,
+  FIGURE_PORTRAIT_COEFFICIENTS,
   type FigureProfileResponse,
   figureAppearanceHash,
   resolveFigureSubject,
@@ -108,7 +109,12 @@ describe("the people with a figure", () => {
 });
 
 it("shows what the story changed once it is seen, and leaves the card's figure alone", () => {
-  const entry = entryOf(1, { age: "29", breasts: "UK 30C" });
+  const entry = entryOf(1, {
+    age: "29",
+    breasts: "UK 30C",
+    hair: "long black hair",
+    eyes: "brown",
+  });
   const cast = castOf(entry);
   const { sheet } = cast;
   const people = figurePeople(cast);
@@ -152,6 +158,117 @@ it("shows what the story changed once it is seen, and leaves the card's figure a
   });
   expect(specWith(chat(true, "slender"))).toEqual(specWith());
   expect(currentFigures(people, { ...sheet, revision: 8 }, memory, chat(true)).size).toBe(0);
+  const visible = chat(true);
+  const look = { hair: "wet copper pixie", eyes: "left blue, right green" };
+  const [actor] = visible.register.entries;
+  if (!actor) throw new Error("Missing actor");
+  const developments = { ...actor.developments, ...look };
+  const seen = (value: string) => ({ value, basis: "seen" as const, evidence: "a closer look" });
+  const view = (show: boolean) =>
+    currentFigures(people, sheet, memory, {
+      ...visible,
+      register: {
+        entries: [
+          {
+            ...actor,
+            developments,
+            ...(show && { discovered: { hair: seen(look.hair), eyes: seen(look.eyes) } }),
+          },
+        ],
+      },
+    }).get(entry.id);
+  expect(view(false)?.spec.hair).toEqual(base.spec.hair);
+  expect(view(true)).toMatchObject({
+    spec: {
+      liveCast: true,
+      hair: { style: "Pixie", condition: "Wet" },
+      eyes: { right: expect.anything() },
+    },
+    currentColours: { hair: true, eyes: true },
+  });
+  const matched = figurePeople(
+    cast,
+    savedOf(
+      [entry],
+      [
+        {
+          portraitFace: {
+            coefficients: Array(FIGURE_PORTRAIT_COEFFICIENTS).fill(0),
+            details: { traits: {}, iris: [0.1, 0.2, 0.3] },
+            hair: { root: [0.3, 0.2, 0.1], tip: [0.3, 0.2, 0.1] },
+          },
+        },
+      ],
+    ),
+    tags,
+  );
+  const haircut = "now wet black French braid";
+  const braided = currentFigures(matched, sheet, memory, {
+    ...visible,
+    register: {
+      entries: [
+        {
+          ...actor,
+          developments: { hair: haircut },
+          discovered: { hair: seen(haircut) },
+        },
+      ],
+    },
+  }).get(entry.id);
+  expect(braided).toMatchObject({
+    spec: { hair: { style: "French braid", condition: "Wet", root: [0.3, 0.2, 0.1] } },
+    currentColours: { hair: false, eyes: false },
+  });
+  const corrected = currentFigures(
+    matched,
+    sheet,
+    {
+      ...memory,
+      changes: [{ id: entry.id, eyes: { left: { inner: [0, 1, 0], outer: [0, 1, 0] } } }],
+    },
+    {
+      ...visible,
+      corrections: { "in-chat": { anchor: { eyes: "brown" }, state: {} } },
+      register: { entries: [{ ...actor, developments: {}, discovered: {} }] },
+    },
+  );
+  expect(corrected.size).toBe(0);
+  const afterCut = (hair: string) =>
+    currentFigures(
+      matched,
+      sheet,
+      {
+        ...memory,
+        changes: [{ id: entry.id, hair: { style: "Pixie", condition: "Wet", sides: 0.003 } }],
+      },
+      {
+        ...visible,
+        corrections: { "in-chat": { anchor: { hair }, state: {} } },
+        register: { entries: [{ ...actor, developments: {}, discovered: {} }] },
+      },
+    ).get(entry.id);
+  expect(afterCut(entry.anchor.hair)).toBeUndefined();
+  const short = afterCut("short blonde hair")?.spec.hair;
+  expect(short?.style).toBeUndefined();
+  expect(short?.condition).not.toBe("Wet");
+  expect(short?.sides).toBe(short?.length);
+  expect(afterCut("copper tips")?.spec.hair).toMatchObject({
+    style: "Pixie",
+    condition: "Wet",
+    sides: 0.003,
+  });
+  const partial = currentFigures(matched, sheet, memory, {
+    ...visible,
+    corrections: {
+      "in-chat": { anchor: { hair: "copper tips", eyes: "right eye is now violet" }, state: {} },
+    },
+  }).get(entry.id);
+  expect(partial?.spec).toMatchObject({
+    eyes: { inner: [0.1, 0.2, 0.3], right: expect.anything() },
+    hair: { root: [0.3, 0.2, 0.1], tip: view(true)?.spec.hair.root },
+  });
+  expect(base.spec.hair.style).not.toBe("Pixie");
+  expect(base.spec.eyes.right).toBeUndefined();
   expect(base.spec.pregnancyWeeks).toBeUndefined();
 });
 

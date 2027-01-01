@@ -4,10 +4,12 @@ import { emptyNotebook } from "../memory/memory.ts";
 import {
   cardFigureChanges,
   castFigureChanges,
+  changesFromCard,
   developFigure,
   mergeFigureChanges,
   notebookFigureChanges,
 } from "./developments.ts";
+import { HAIR_STYLES } from "./hair.ts";
 import { cardHasFigures, figureAgeConflict, readAppearance, readFigure } from "./read.ts";
 import { breastVolumeFor, type FigureSpec, sideOf } from "./spec.ts";
 
@@ -631,6 +633,58 @@ describe("the looks", () => {
     expect(affirmedTanWithLocation.skin.tanLines).toBe("shorts");
   });
 
+  it("recognises each studio cut in the card description, even with no cast hair field", () => {
+    for (const style of HAIR_STYLES)
+      expect(fromText(`Hair: ${style}.`).hair.style, style).toBe(style);
+    expect(fromText("Her 46 cm long black hair is worn in a French braid.").hair).toMatchObject({
+      style: "French braid",
+      length: 0.46,
+      tie: "braid",
+    });
+    expect(fromText("Hair: long blonde, 170 cm tall.").hair.length).toBe(
+      drawn({ hair: "long blonde" }).hair.length,
+    );
+  });
+
+  it("keeps the card’s cut, colour stops and anatomical eye sides together", () => {
+    const look = fromText(
+      "Fine wet black hair in a waterfall ponytail with copper tips. Her right eye is amber and her left eye is teal.",
+    );
+    expect(look.hair).toMatchObject({
+      style: "Waterfall ponytail",
+      condition: "Wet",
+      dressing: { diameter: 48 },
+      root: drawn({ hair: "black" }).hair.root,
+      tip: drawn({ hair: "copper" }).hair.root,
+    });
+    expect(look.eyes).toEqual({
+      ...drawn({ eyes: "teal" }).eyes,
+      right: drawn({ eyes: "amber" }).eyes,
+    });
+    expect(fromText("Hair: buzz cut, 12 mm crown, 4 mm sides, 95 µm.").hair).toMatchObject({
+      style: "Buzz cut",
+      length: 0.012,
+      sides: 0.004,
+      dressing: { diameter: 95 },
+    });
+    const blue = drawn({ eyes: "blue" }).eyes;
+    expect(fromText("Blue eyes with a green rim.").eyes).toEqual({
+      ...blue,
+      outer: drawn({ eyes: "green" }).eyes.outer,
+    });
+    expect(fromText("A dark blue dress, a gold ring and blue eyes.").eyes).toEqual(blue);
+    const pair = fromText("She wears a high ponytail and has one blue eye and one green eye.");
+    expect(pair.hair.style).toBe("High ponytail");
+    expect(pair.eyes).toEqual({ ...blue, right: drawn({ eyes: "green" }).eyes });
+    expect(fromText("She has blue-green eyes.").eyes.right).toBeUndefined();
+    expect(drawn({ eyes: "left blue, right blue" }).eyes).toEqual(blue);
+    expect(fromText("Her copper hair has platinum blonde tips and a fringe.").hair).toMatchObject({
+      root: drawn({ hair: "copper" }).hair.root,
+      tip: drawn({ hair: "platinum" }).hair.root,
+      fringe: true,
+    });
+  });
+
   it.each<[string, Partial<FigureSpec["hair"]>]>([
     ["waist-length wavy black hair in a braid", { length: 0.74, curl: 0.36, tie: "braid" }],
     ["braided updo", { style: "Crown updo", tie: "bun" }],
@@ -645,6 +699,14 @@ describe("the looks", () => {
     ],
     ["short black cornrows", { style: "Cornrows", length: 0.24, locks: true }],
     ["dreadlocks in a high ponytail", { locks: true, tie: "ponytail" }],
+    [
+      "fine dark brown hair worn in a French twist",
+      { style: "French twist", tie: "bun", dressing: { diameter: 48 } },
+    ],
+    [
+      "black roots fading to copper tips",
+      { root: drawn({ hair: "black" }).hair.root, tip: drawn({ hair: "copper" }).hair.tip },
+    ],
     ["side-parted long hair", { length: 0.55, parting: "side" }],
   ])("reads the hair of %j", (hair, expected) => {
     expect(drawn({ hair }).hair).toMatchObject(expected);
@@ -922,6 +984,146 @@ describe("current physical changes", () => {
     }),
     statedAdult: true,
   };
+
+  it("keeps only visible changes from the notebook and respects independent colour locks", () => {
+    const entry = {
+      ...subject,
+      anchor: {
+        ...subject.anchor,
+        hair: "long straight black hair with teal tips",
+        eyes: "brown eyes",
+      },
+    };
+    const remembered = (known: Record<string, true | string>, original = entry) =>
+      notebookFigureChanges([original], {
+        ...emptyNotebook(),
+        cast: [
+          JSON.stringify({
+            ...entry.anchor,
+            hair: "now wet black French braid",
+            eyes: "left teal, right blue",
+            known,
+          }),
+        ],
+      });
+    expect(remembered({})).toEqual([]);
+    expect(remembered({ hair: "black hair", eyes: "brown" })).toEqual([]);
+    const [look] = remembered({ hair: true, eyes: true });
+    expect(look?.hair).toEqual({ style: "French braid", condition: "Wet" });
+    expect(look?.eyes?.right).toEqual(drawn({ eyes: "blue" }).eyes);
+    expect(
+      remembered(
+        { hair: true },
+        {
+          ...entry,
+          anchor: { ...entry.anchor, hair: "now wet black French braid" },
+        },
+      ),
+    ).toEqual([]);
+    const split = { ...entry, anchor: { ...entry.anchor, eyes: "left teal, right blue" } };
+    expect(remembered({ eyes: "now bright teal eyes" }, split)).toEqual([]);
+    const amber = drawn({ eyes: "amber" }).eyes;
+    expect(remembered({ eyes: "both eyes are now amber" }, split)[0]?.eyes).toEqual({
+      left: amber,
+      right: amber,
+    });
+    expect(castFigureChanges({ eyes: "might be blue now" })).toEqual({});
+    expect(castFigureChanges({ eyes: "previously brown, now green" }).eyes?.left).toEqual(
+      drawn({ eyes: "green" }).eyes,
+    );
+    const update = mergeFigureChanges(
+      look,
+      castFigureChanges({ hair: "previously black, now dyed copper with a side part" }),
+    );
+    const { spec } =
+      developFigure(base, update, { eyeColour: { inner: [0, 0, 0], outer: [0, 0, 0] } }) ?? {};
+    expect(spec?.eyes).toEqual(base.eyes);
+    expect(spec?.hair).toMatchObject({
+      root: drawn({ hair: "copper" }).hair.root,
+      condition: "Wet",
+      style: "French braid",
+      parting: "side",
+    });
+    expect(spec?.naturalHair).toEqual(base.hair.root);
+    const one = castFigureChanges({ eyes: "Previously blue, her right eye is now amber" });
+    expect(developFigure(base, one)?.spec.eyes).toEqual({
+      ...base.eyes,
+      right: amber,
+    });
+    const noChange = { ...base, eyes: amber };
+    expect(developFigure(noChange, one)).toBeUndefined();
+    const pair = mergeFigureChanges(look, one);
+    expect(developFigure(base, pair)?.spec.eyes).toEqual({
+      ...drawn({ eyes: "teal" }).eyes,
+      right: amber,
+    });
+  });
+
+  it("keeps current details on either side of a transition and drops the former look", () => {
+    const update = castFigureChanges({
+      hair: "wet French braid, now dyed copper",
+      eyes: "left teal, right is now amber",
+    });
+    const copper = drawn({ hair: "copper" }).hair.root;
+    expect(update.hair).toMatchObject({ style: "French braid", condition: "Wet", root: copper });
+    expect(update.eyes).toEqual({
+      left: drawn({ eyes: "teal" }).eyes,
+      right: drawn({ eyes: "amber" }).eyes,
+    });
+    expect(castFigureChanges({ hair: "dyed copper (previously black)" }, true).hair?.root).toEqual(
+      copper,
+    );
+    expect(castFigureChanges({ hair: "previously black, freshly dyed copper" }).hair?.root).toEqual(
+      copper,
+    );
+    expect(castFigureChanges({ eyes: "right eye was blue, now green" }).eyes).toEqual({
+      right: drawn({ eyes: "green" }).eyes,
+    });
+  });
+
+  it("replaces a previous cut with a stated length, preserving the dye and manual trim", () => {
+    const prior = castFigureChanges({ hair: "wet copper pixie" }, true);
+    for (const hair of ["buzz cut", "box braids", "French braid"]) {
+      const { anchor } = person({ hair });
+      const saved = { ...base, hair: drawn({ hair }).hair };
+      const { change } = changesFromCard(anchor, { hair: "now 60 cm long" }, {}, prior);
+      const current = developFigure(saved, change);
+      expect(current?.spec.hair).toMatchObject({
+        length: 0.6,
+        sides: 0.6,
+        tie: "loose",
+        locks: false,
+        root: prior.hair?.root,
+      });
+      expect(current?.spec.hair.style).toBeUndefined();
+      expect(current?.spec.hair.condition).not.toBe("Wet");
+      expect(developFigure(saved, change, { hair: { sides: 0.003 } })?.spec.hair.sides).toBe(0.003);
+    }
+  });
+
+  it.each([
+    ["48 cm hair, 3 mm sides", "60 cm hair, 3 mm sides", { length: 0.6, sides: 0.003 }],
+    ["48 cm hair in a ponytail", "60 cm hair in a ponytail", { length: 0.6, tie: "ponytail" }],
+    ["long hair with fringe", "bob with fringe", { style: "Bob", fringe: true }],
+    ["bob", "long straight hair in a ponytail", { style: "Long straight", tie: "ponytail" }],
+    ["box braids", "short thinning hair", { length: 0.085, style: "Thinning", locks: false }],
+    ["buzz cut", "60 cm thinning hair", { length: 0.6, sides: 0.6 }],
+  ] as const)("keeps stated details when %s becomes %s", (hair, replacement, expected) => {
+    const { anchor } = person({ hair });
+    const saved = { ...base, hair: drawn({ hair }).hair };
+    const { change } = changesFromCard(anchor, {}, { hair: replacement });
+    expect(developFigure(saved, change)?.spec.hair).toMatchObject(expected);
+  });
+
+  it("keeps the saved cut and reports no change when a ponytail cannot hold", () => {
+    const tie = castFigureChanges({ hair: "now in a ponytail" });
+    for (const hair of ["bald", "pixie", "16 cm locs"]) {
+      const saved = { ...base, hair: drawn({ hair }).hair };
+      const locks = hair === "bald" ? {} : { hair: { length: saved.hair.length } };
+      expect(developFigure(saved, tie, locks), hair).toBeUndefined();
+    }
+    expect(developFigure(base, tie)?.spec.hair.tie).toBe("ponytail");
+  });
 
   it("takes nothing from the past, a plan, a doubt or somebody else", () => {
     for (const fact of [

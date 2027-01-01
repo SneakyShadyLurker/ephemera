@@ -441,9 +441,7 @@ export function createFigureApi(deps: ModelRouteDeps) {
             legacyExtraction: saved !== undefined && nowAppearance.legacyExtraction,
             legacyPubicExtraction:
               saved !== undefined &&
-              ((reconciledPrior[idx]?.version ?? 0) < 13 ||
-                (latest != null && latest.appearanceHash !== nowAppearance.appearanceHash) ||
-                nowAppearance.legacyExtraction),
+              ((reconciledPrior[idx]?.version ?? 0) < 13 || nowAppearance.legacyPubicExtraction),
             prior: reconciledPrior[idx],
             newSeed: () => figureSubjectSeed(characterId, entry.anchor.name),
           }),
@@ -612,9 +610,7 @@ export function createFigureApi(deps: ModelRouteDeps) {
               legacyPubicExtraction:
                 sameHash &&
                 !request.force &&
-                ((reconciled[idx]?.version ?? 0) < 13 ||
-                  (stored != null && stored.appearanceHash !== appearanceHash) ||
-                  appearance.legacyExtraction),
+                ((reconciled[idx]?.version ?? 0) < 13 || appearance.legacyPubicExtraction),
               prior: reconciled[idx],
               newSeed: () => figureSubjectSeed(characterId, entry.anchor.name),
             }),
@@ -732,7 +728,7 @@ export function createFigureApi(deps: ModelRouteDeps) {
                   legacyPubicExtraction:
                     sameHash &&
                     prior !== undefined &&
-                    (prior.version < 13 || isLegacyHash || appearance.legacyExtraction),
+                    (prior.version < 13 || appearance.legacyPubicExtraction),
                   prior,
                   overrides: nextOverrides,
                   ...(request.portraitFace === undefined
@@ -748,8 +744,7 @@ export function createFigureApi(deps: ModelRouteDeps) {
                     extracted: prior.extracted,
                     appearance: appearance.appearance,
                     legacyExtraction: appearance.legacyExtraction,
-                    legacyPubicExtraction:
-                      prior.version < 13 || isLegacyHash || appearance.legacyExtraction,
+                    legacyPubicExtraction: prior.version < 13 || appearance.legacyPubicExtraction,
                     prior,
                     overrides: prior.overrides,
                     newSeed: () => prior.seed,

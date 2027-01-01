@@ -210,13 +210,29 @@ describe("reading a card's figure", () => {
     );
     const marker = "isolated-notebook-detail";
     const facts = [`Elin Varga had breast augmentation with 350 cc implants. ${marker}`];
-    stores.memory.setState(id, { notebook: { ...emptyNotebook(), facts } }, 0);
+    // The archivist writes a card subject's discoveries under known alone.
+    const cast = [
+      JSON.stringify({
+        name: person.anchor.name,
+        gender: person.anchor.gender,
+        known: { hair: "wet copper pixie", eyes: "left blue, right green" },
+      }),
+    ];
+    stores.memory.setState(id, { notebook: { ...emptyNotebook(), facts, cast } }, 0);
     const reading = await analyze({ model: MODEL });
     expect(reading.memory?.changes).toEqual([
-      { id: person.id, chest: { augmented: true, addedMl: 350 } },
+      {
+        id: person.id,
+        chest: { augmented: true, addedMl: 350 },
+        hair: { style: "Pixie", condition: "Wet", root: expect.any(Array), tip: expect.any(Array) },
+        eyes: { left: expect.any(Object), right: expect.any(Object) },
+      },
     ]);
     expect(reading.profile).toEqual(stores.figureProfiles.get(id));
     expect(reading.profile?.subjects[0]?.spec.intimate.breasts.shape).not.toBe("augmented");
+    expect(reading.profile?.subjects[0]?.spec.hair.style).not.toBe("Pixie");
+    expect(reading.profile?.subjects[0]?.spec.eyes.right).toBeUndefined();
+    expect(JSON.stringify([reading, lines, upstream.records])).not.toContain("wet copper pixie");
     expect(JSON.stringify([reading, lines, upstream.records])).not.toContain(marker);
     stores.memory.setState(id, { enabled: false }, 1);
     expect((await get()).memory?.changes).toEqual([]);

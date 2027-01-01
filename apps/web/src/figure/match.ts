@@ -21,6 +21,7 @@ interface SitterFit {
   faceId: string;
   /** Compact GNM Head v4 coefficients, optionally paired with a precomputed head surface. */
   portrait: PortraitCoefficients;
+  eyes: boolean;
   skin: boolean;
   hair: boolean;
 }
@@ -36,7 +37,11 @@ function canMatchColours(person: FigurePerson, colours: { skin?: unknown; hair?:
       !!colours.skin &&
       person.spec.skin.tint === null &&
       (locked?.tone === undefined || locked.undertone === undefined),
-    hair: !!colours.hair && person.spec.hair.length > 0,
+    hair:
+      !!colours.hair &&
+      person.spec.hair.length > 0 &&
+      !person.profileSubject?.overrides?.hairColour &&
+      !person.currentColours?.hair,
   };
 }
 
@@ -127,6 +132,8 @@ export function applyPortraitFace(
   }
   if (Object.keys(faceLocks).length) spec.faceLocks = faceLocks;
   const details = saved.details;
+  const matchIris =
+    !!details?.iris && !edits?.eyeColour && !spec.eyes.right && !person.currentColours?.eyes;
   if (details) {
     spec.face = { ...spec.face, ...details.traits, ...lockedTraits };
     if (details.mark) spec.faceMark = details.mark;
@@ -135,7 +142,7 @@ export function applyPortraitFace(
       if (details.freckles !== undefined) spec.faceFreckles = details.freckles;
       if (details.spots) spec.faceSpots = details.spots;
     }
-    if (details.iris) {
+    if (matchIris && details.iris) {
       const [r, g, b] = details.iris;
       spec.eyes = { inner: [r, g, b], outer: details.irisRim ?? [r * 0.53, g * 0.54, b * 0.56] };
     }
@@ -156,6 +163,8 @@ export function applyPortraitFace(
       undertone: locked?.undertone ?? skin.undertone,
     };
   if (hair) spec.hair = { ...spec.hair, root: hair.root, tip: hair.tip };
+  else if (saved.hair && (edits?.hairColour || person.currentColours?.hair))
+    spec.naturalHair = saved.hair.root;
   const faceId = portraitFaceKey(saved.coefficients);
   const skinKey = skin ? `${spec.skin.tone},${spec.skin.undertone}` : "";
   const hairKey = hair ? `${hair.root.join(",")},${hair.tip.join(",")}` : "";
@@ -169,6 +178,7 @@ export function applyPortraitFace(
         coefficients: saved.coefficients,
         ...(precomputed === undefined ? {} : { portrait: precomputed }),
       },
+      eyes: matchIris,
       skin: !!skin,
       hair: !!hair,
     },

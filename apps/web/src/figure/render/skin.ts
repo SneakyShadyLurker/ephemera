@@ -92,8 +92,9 @@ export interface Look extends Relief {
   /** A colour no human skin has, and how much of it. */
   tint: Uniform<THREE.Vector3>;
   tinted: Uniform<number>;
-  /** The hair's colour at the root: it shows on the scalp, brows, stubble and pubic base. */
+  /** The natural pigment remains visible off the scalp, including in stubble. */
   hair: Uniform<THREE.Vector3>;
+  scalpColour: Uniform<THREE.Vector3>;
   /** 0 for no hair, otherwise the density at the sides and nape. */
   scalp: Uniform<number>;
   hairline: Uniform<THREE.Vector4>;
@@ -2441,7 +2442,9 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const scalp = rooted
         .mul(0.92)
         .add(edge.mul(follicle).mul(0.65))
-        .mul(mix(0.45, 1, smoothstep(0.32, 0.06, hairLuma)));
+        .mul(
+          mix(0.45, 1, smoothstep(0.32, 0.06, look.scalpColour.dot(vec3(0.2126, 0.7152, 0.0722)))),
+        );
       // Crisp 2K body hair shafts driven by `skin.bodyHair`: forearms, outer arms, shins, calves,
       // thighs, plus chest/sternum/abdomen/lower-back on fuller bodyHair values.
       const forearm = arms.mul(smoothstep(0.3, 0.4, abs(r.x)));
@@ -2566,7 +2569,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         .toVar();
       const hairedBase = mix(
         bare,
-        look.hair.mul(0.82).add(bare.mul(0.08)),
+        scalp.greaterThan(0).select(look.scalpColour, look.hair).mul(0.82).add(bare.mul(0.08)),
         covered.clamp(),
       ).toVar();
       const haired = mix(

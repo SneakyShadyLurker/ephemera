@@ -94,6 +94,10 @@ values.
   After the 10-shape nipple upgrade, `nipplesPending` follows the same one-time
   path, updating `intimate.nipples` on the next model analysis while preserving
   saved measurements, facial traits, portraits and edits.
+  Version 15 can resolve the earlier hair and eye reading locally. It keeps
+  measurements and colour samples and reads additional details from the
+  existing cast and eligible appearance block. Refreshing anatomy also lets
+  the model supply named styles, strand properties and separate irises.
 - Each subject has a stable `seed` and a sparse model extraction
   snapshot (`extracted`, including the saved card fingerprint `ageSource`
   for an age read before fitting), canonical resolved `spec` + `facts`, user-locked
@@ -137,16 +141,22 @@ For example, after changing weight you can enter the previous waist to keep it.
   change fullness, lift, width, depth, hip dips, cleft and dimples.
 - **Pelvis & grooming** sets external anatomy, its dimensions, contours,
   colour and pubic hair. Changing anatomy keeps the other body measurements.
+- **Eyes** sets the colour of the centre and rim of either iris, lash
+  length, iris and pupil size, eye shape and lids. The left and right
+  sides belong to the person facing you.
 - **Hair** sets the cut, condition, crown and side lengths, curl, volume,
-  parting, fringe, tousle and facial hair. A new cut replaces previous
-  styling adjustments and keeps the hair condition and facial hair.
+  parting, fringe, tousle, strand properties, root and tip colour, and
+  facial hair. A new cut replaces previous styling adjustments and keeps
+  the hair colour, condition and facial hair.
 - **Skin details** sets tone, undertone, freckles, tan lines, sheen,
   grain, sun exposure, moles, stretch
   marks, veins, blemishes, body hair, cellulite and scars.
 
 **Preview** fits the pending edits in this tab with the same seed, reading,
 measurements and portrait. **Show saved** returns to the saved figure.
-Editing again ends the preview. **Discard** drops the pending changes.
+With the figure and editor side by side, choosing a palette, hairstyle or
+hair condition updates the preview directly. Other edits end the preview.
+**Discard** drops the pending changes.
 **Apply** sends only the changes to
 `PATCH /api/figure/:characterId/subjects/:subjectId` with the profile revision.
 The server merges the locks into that person's encrypted profile on the
@@ -200,12 +210,22 @@ locks take priority. The **Now** row shows current changes and flags an
 abdominal adjustment that prevents growth.
 
 - The profile response can carry a separate notebook revision, sheet
-  revision and numeric changes for visible people. The server reads current
+  revision and bounded changes for visible people. The server reads current
   cast fields marked as known, named facts and the situation. An explicit
   known description takes precedence over that field's canonical value.
   A first name or alias must identify just one person. Historical episodes,
   plans and relationship lines are excluded. The reader recognises direct
   statements in English.
+- A known change to hair or eyes carries only supported measurements,
+  palette values, flags and named choices. The notebook uses the known
+  field and the chat uses the matching discovery or correction. A new cut
+  can keep an earlier dye. A length alone gives loose hair with matching
+  sides unless a separate trim or manual edit applies.
+  Repeating the original colours preserves portrait
+  samples and contrasting tips. A single colour can replace a distinct pair
+  of irises when the change explicitly covers both eyes. Manual cut, condition
+  and colour choices take priority independently. The editor always starts
+  with the saved person.
 - A change in the notebook or shown reply updates the affected person's
   build key. Applying a change again starts from the saved measurements.
   The viewer makes no model call for it and writes no change to the profile.
@@ -1234,6 +1254,14 @@ precedence. A parting or thinning hair preserves the existing cut length.
 A breeze changes the resting drape and applies gusts during motion. Wet
 hair hangs in tighter, darker clumps.
 
+The palette and card reader share pigments. The editor shows sRGB and
+stores linear RGB. A hair colour edit locks both stops separately from
+the cut. The undyed root still supplies the brows and other body hair.
+A reset releases the colour and allows a saved portrait swatch to apply
+again. Only manual strand settings override the card's fibre properties.
+For a colour-only preview the studio updates the scalp and iris uniforms
+on the existing figure and leaves its moving strands in place.
+
 ### Styling a lock
 
 **Style hair on figure** frames one head. Tap a lock or drag in the
@@ -1525,6 +1553,14 @@ turns beneath it. **Watery** holds it below the spill level. During **Crying** e
 eye fills at its own rate and a blink squeezes more fluid into the rim.
 A spill follows projected gravity down the cheek. The moving highlight
 and drying trail stay in the skin's coordinates when the head turns.
+
+The centre and rim are shared by default. When the card or editor
+distinguishes sides, the first pair colours the left eye and the additional
+pair colours the right. For an explicit pair such as “one blue eye and one
+green eye”, the local reader assigns colours in that order unless the cast
+names the sides. A single portrait sample cannot overwrite a two-colour pair
+or a manual choice. The expression control in the studio and chat directs
+one person at a time and saves nothing to the profile.
 
 Each iris has its own texture orientation. Fine radial fibres bunch as
 the pupil expands. The cornea reflects the sun,

@@ -300,6 +300,25 @@ test("a figure that is edited gives back what the one before held", async ({ pag
   await page.keyboard.press("Escape");
   const editor = editorOf(page);
   await editor.getByRole("button", { name: /^Hair / }).click();
+  // Returning a custom length to the card must also leave live preview.
+  const crown = editor.getByRole("slider", { name: "Crown length", exact: true });
+  const original = await crown.inputValue();
+  const cut = editor.getByRole("combobox", { name: "Hairstyle", exact: true });
+  await crown.press("ArrowRight");
+  await expect(cut).toHaveText("Custom");
+  await cut.click();
+  await page.getByRole("option", { name: /From card/ }).click();
+  await expect(crown).toHaveValue(original);
+  await expect(editor).not.toContainText("Preview only");
+  await crown.press("ArrowRight");
+  await expect(cut).toHaveText("Custom");
+  await button(page, "Discard").click();
+  await button(page, "Copper hair").click();
+  await expect(factsOf(page, SHEET_WOMAN)).toContainText(/copper/i);
+  await ready(page);
+  await drawFrames(page, 2);
+  // A dye alone keeps the existing body, strands and their buffers.
+  expect(await held()).toBeLessThan(1.05 * once);
   await button(page, "Style hair on figure").click();
   // Switching to a cached, unchanged fit reuses the pending presentation.
   await drawFrames(page, 1);
@@ -323,6 +342,9 @@ test("a figure that is edited gives back what the one before held", async ({ pag
   await expect(button(page, "Eyes, Watery")).toBeVisible();
   await expect(button(page, "Show saved")).toBeVisible();
   await editor.getByRole("button", { name: "Apply" }).click();
+  // The pending cut already says Custom. Wait for the saved fit before
+  // releasing the frame that presents it.
+  await expect(editor.getByText("Saved to this card")).toBeVisible();
   await expect(editor.getByRole("button", { name: /^Hair Custom/ })).toBeVisible();
   await drawFrames(page, 1);
   await ready(page);
@@ -452,6 +474,18 @@ test("the chat keeps one figure through its replies, beside the story and over i
   await expect(lit).toHaveAttribute("data-stage", "side", { timeout: 40_000 });
   // The portrait's picture is not part of this view.
   await expect(page.locator("[data-presence] img")).toHaveCount(0);
+  await stage.hover();
+  await button(page, "Eyes, Natural").click();
+  const person = page.getByRole("combobox", { name: "Expression for" });
+  await person.click();
+  await page.getByRole("option", { name: SHEET_MAN }).click();
+  await button(page, "Squint").click();
+  await expect(button(page, "Eyes, Squint")).toHaveAttribute("aria-expanded", "false");
+  await button(page, "Eyes, Squint").click();
+  await person.click();
+  await page.getByRole("option", { name: SHEET_WOMAN }).click();
+  await expect(button(page, "Eyes, Natural")).toBeVisible();
+  await page.keyboard.press("Escape");
   const canvas = await stage.locator("canvas").elementHandle();
   // Aim at the visible torso in the group and exercise the shared pointer
   // path. The whole movement stays in the stage while it has capture.

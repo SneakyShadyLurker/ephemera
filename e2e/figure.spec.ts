@@ -55,8 +55,38 @@ test("a group card leads to its people's figures, which fit and read well at eve
   await expect(woman.locator("div").filter({ hasText: "EU " })).toContainText("estimated");
   await expect(factsOf(page, SHEET_MAN)).toContainText("185 cm");
   await expectSoundOnDevices(page);
-  await page.getByRole("button", { name: SHEET_MAN }).click();
+  await page.getByRole("button", { name: SHEET_MAN, exact: true }).click();
   await expect(woman).toBeHidden();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await factsOf(page, SHEET_MAN)
+    .getByRole("button", { name: `Edit hair for ${SHEET_MAN}` })
+    .click();
+  await expect(editorOf(page).getByRole("button", { name: /^Hair / })).toBeFocused();
+  const editor = editorOf(page);
+  await expect(editor.getByRole("button", { name: "Copper hair" })).toBeInViewport();
+  // Shaving the sides and saving must still leave all 9 mm of a buzz cut adjustable.
+  await editor.getByRole("combobox", { name: "Hairstyle", exact: true }).click();
+  await page.getByRole("option", { name: "Buzz cut", exact: true }).click();
+  const sides = editor.getByRole("slider", { name: "Side length", exact: true });
+  await sides.press("Home");
+  await editor.getByRole("button", { name: "Apply" }).click();
+  await expect(editor.getByText("Saved to this card")).toBeVisible();
+  await expect(sides).toHaveValue("0");
+  await sides.press("ArrowRight");
+  await expect(sides).toHaveValue("0.001");
+  const crown = editor.getByRole("slider", { name: "Crown length", exact: true });
+  await crown.press("Home");
+  await editor.getByRole("button", { name: "Apply" }).click();
+  await expect(editor.getByText("Saved to this card")).toBeVisible();
+  await crown.press("ArrowRight");
+  await expect(crown).toHaveValue("0.001");
+  await editor.getByRole("combobox", { name: "Hairstyle", exact: true }).click();
+  await page.getByRole("option", { name: "Undercut pony", exact: true }).click();
+  await sides.press("Home");
+  await editor.getByRole("button", { name: "Apply" }).click();
+  await expect(editor.getByText("Saved to this card")).toBeVisible();
+  await sides.press("ArrowRight");
+  await expect(sides).toHaveValue("0.001");
 });
 
 test("an unread card is read by the cast's model, and its anatomy by the figure's, once", async ({
@@ -124,7 +154,20 @@ test("anatomy edits persist across a reload and reset to the card", async ({ pag
   await page.keyboard.press("Escape");
   await volume.fill("25000");
   await volume.press("Tab");
-  await editor.getByRole("button", { name: /^Hair / }).click();
+  await facts.getByRole("button", { name: `Edit eyes for ${SHEET_WOMAN}` }).click();
+  await editor.getByRole("radio", { name: "Right" }).click();
+  await editor.getByRole("button", { name: "Violet iris" }).click();
+  await facts.getByRole("button", { name: `Edit hair for ${SHEET_WOMAN}` }).click();
+  await editor.getByRole("button", { name: "Copper hair" }).click();
+  const tips = editor.getByRole("textbox", { name: "Tips, hex" });
+  await tips.fill("#684284");
+  await editor.getByRole("combobox", { name: "Hairstyle", exact: true }).click();
+  const search = page.getByRole("combobox", { name: "Find a hairstyle" });
+  await search.fill("french braid");
+  await search.press("Enter");
+  await expect(editor.getByRole("combobox", { name: "Hairstyle", exact: true })).toHaveText(
+    "French braid",
+  );
   const crown = editor.getByRole("slider", { name: "Crown length", exact: true });
   const sides = editor.getByRole("slider", { name: "Side length", exact: true });
   await sides.press("Home");
@@ -139,6 +182,7 @@ test("anatomy edits persist across a reload and reset to the card", async ({ pag
   await page.reload();
   await expect(facts.locator("div").filter({ hasText: "169 cm" })).toContainText("edited");
   await expect(facts).toContainText("25000 mL per side");
+  await expect(facts).toContainText("Right violet");
   await editor.locator("summary").click();
   await editor.getByRole("button", { name: /^Waist & abdomen/ }).click();
   await expect(waist).toHaveValue(previousWaist);
@@ -147,12 +191,15 @@ test("anatomy edits persist across a reload and reset to the card", async ({ pag
   await editor.getByRole("button", { name: /^Pelvis & grooming/ }).click();
   await expect(shape).toHaveText(selected);
   await editor.getByRole("button", { name: /^Hair / }).click();
+  await expect(tips).toHaveValue("#684284");
   await expect(sides).toHaveValue("0.01");
   await crown.press("End");
   await expect(sides).toHaveValue("0.02");
   await editor.getByRole("button", { name: "Discard" }).click();
   await editor.getByRole("button", { name: "Reset to card" }).click();
   await expect(shape).toHaveText(original);
+  await expect(facts).not.toContainText("Right violet");
+  await expect(tips).not.toHaveValue("#684284");
   await expect(facts).not.toContainText("25000 mL per side");
   await expect(facts.locator("div").filter({ hasText: "168 cm" })).not.toContainText("edited");
 });

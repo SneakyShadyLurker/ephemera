@@ -13,6 +13,7 @@ export { figureCardAppearance } from "./appearance.ts";
 export {
   cardFigureChanges,
   castFigureChanges,
+  changesFromCard,
   developFigure,
   type FigureDevelopment,
   mergeFigureChanges,
@@ -30,6 +31,7 @@ export {
 } from "./features.ts";
 export {
   compactDressing,
+  cutFor,
   DRESSING_LIMITS,
   FALL_LENGTH,
   HAIR_CONDITIONS,
@@ -40,8 +42,18 @@ export {
   type HairStroke,
   type HairStyle,
   hairAtLength,
+  minimumHairLength,
 } from "./hair.ts";
 export { DEFAULT_BUTT } from "./intimate.ts";
+export {
+  copyIris,
+  describeEyes,
+  EYE_SWATCHES,
+  HAIR_SWATCHES,
+  hairPigment,
+  hexToLinearRgb,
+  linearRgbToHex,
+} from "./pigment.ts";
 export {
   duplicateExtractedNames,
   FIGURE_PORTRAIT_COEFFICIENTS,
@@ -100,6 +112,7 @@ export {
   FIGURE_RANGE,
   FIGURE_STATES,
   type FigureBeard,
+  type FigureEyes,
   type FigureFact,
   type FigureHair,
   type FigureIntimate,
@@ -110,6 +123,7 @@ export {
   type FigureState,
   FRECKLE_ZONES,
   type FreckleZones,
+  type Iris,
   NIPPLE_SHAPES,
   type NippleProfile,
   type NippleShape,

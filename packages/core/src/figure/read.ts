@@ -35,6 +35,7 @@ import {
   SEAT_LANDMARK,
   splitClauses,
 } from "./intimate.ts";
+import { readEyeColour, readHairColour } from "./pigment.ts";
 import type { FigureExtractSubject, FigureUserOverrides } from "./profile.ts";
 import { regionalReferences } from "./references.ts";
 import {
@@ -77,7 +78,6 @@ import {
   GROUP_TONE,
   GROUP_UNDERTONE,
   GROUP_WORDS,
-  HAIR_COLOURS,
   IMPLANT_KIND,
   PART_WORDS,
   SEAT_NOUN,
@@ -1834,19 +1834,12 @@ function readHair(
   const inherited: Rgb = [0, 1, 2].map(
     (i) => (natural[i] ?? 0) * (1 - grey) + 0.34 * grey,
   ) as unknown as Rgb;
-  // What follows "tips", "ends" or "highlights" colours the lengths, not the roots.
-  const ends =
-    /([\p{L} -]+?)[- ](?:tips|ends|highlights|streaks)\b|\b(?:tips|ends|highlights|streaks) (?:of|in|dyed) ([\p{L} -]+)|\bfad(?:es|ing) (?:in)?to ([\p{L} -]+)/iu.exec(
-      text,
-    );
-  const endWords =
-    ends === null ? "" : ((ends[1] ?? ends[2] ?? ends[3] ?? "").split(/\bwith\b|,/).at(-1) ?? "");
-  const root =
-    firstOf(endWords === "" ? text : text.replace(endWords, ""), HAIR_COLOURS) ?? inherited;
+  const pigment = readHairColour(text);
+  const root = pigment.root ?? inherited;
   return {
     ...hairShape(text, male, { middleEastern: 0.22, asian: 0.03, white: 0.12, black: 0.9 }[main]),
     root,
-    tip: firstOf(endWords, HAIR_COLOURS) ?? root,
+    tip: pigment.tip ?? root,
   };
 }
 
@@ -3186,7 +3179,15 @@ export function readFigure(
     anchor.face === "" ? "Typical features" : anchor.face,
     FACE_TRAITS.some((trait) => face[trait] !== undefined),
   );
-  const eyes = firstOf(cardWords("eyes"), EYE_WORDS) ?? firstOf(anchor.eyes, EYE_WORDS);
+  const eyeWords = cardWords("eyes");
+  const cardEyes = readEyeColour(eyeWords);
+  const sheetEyes = readEyeColour(anchor.eyes);
+  // A known side assignment takes precedence over an unordered pair.
+  const sided = /\b(?:left|right)\b/i;
+  const eyes =
+    sheetEyes?.right && (!cardEyes?.right || (sided.test(anchor.eyes) && !sided.test(eyeWords)))
+      ? sheetEyes
+      : (cardEyes ?? sheetEyes);
   const dark = groups.asian + groups.black + groups.middleEastern > 0.5;
   fact(
     "eyes",

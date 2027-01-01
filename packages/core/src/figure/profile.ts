@@ -10,12 +10,16 @@ import { type FaceValues, isFaceShift, MEASURED_FACE_TRAITS } from "./features.t
 import {
   compactDressing,
   cutFor,
+  DRESSING_LIMITS,
   dressingSchema,
+  FALL_LENGTH,
   HAIR_CONDITIONS,
   HAIR_STYLES,
   type HairShape,
   hairAtLength,
+  hairLengths,
   hairShape,
+  hasTrimmedSides,
   isHairAttribute,
   isMultiBraid,
   wornLength,
@@ -30,6 +34,7 @@ import {
   vulvaShapeAsymmetry,
   vulvaShapePreset,
 } from "./intimate.ts";
+import { describeEyes, eyePair, hairPigment, hexToLinearRgb, srgbDist, toSrgb } from "./pigment.ts";
 import {
   figureExtractInstructions,
   figureExtractInstructionsBeforeAgeCheck,
@@ -43,6 +48,7 @@ import {
   figureExtractInstructionsV5,
   figureExtractInstructionsV6,
   figureExtractInstructionsV7,
+  figureExtractInstructionsV8,
 } from "./prompt.ts";
 import {
   bodySkinDenialSource,
@@ -96,18 +102,7 @@ const hexSchema = z
   .string()
   .trim()
   .regex(/^#?[0-9a-fA-F]{6}$/);
-const toRgb = (c: Rgb): [number, number, number] => [c[0], c[1], c[2]];
-
-/** Converts an sRGB hex string ("#rrggbb") to linear RGB [0..1]. */
-function hexToLinearRgb(hex: string): [number, number, number] | undefined {
-  const clean = hex.trim().replace(/^#/, "");
-  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return undefined;
-  const ch = (offset: number) => {
-    const s = Number.parseInt(clean.slice(offset, offset + 2), 16) / 255;
-    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  };
-  return [ch(0), ch(2), ch(4)];
-}
+export const toRgb = (c: Rgb): [number, number, number] => [c[0], c[1], c[2]];
 
 /* ---------- Pure-TS synchronous SHA-256 (works identically on server & browser) ---------- */
 
@@ -259,8 +254,16 @@ export function figureSource(
   storedHash?: string,
 ) {
   const appearanceHash = figureAppearanceHash(entries, tags, appearance);
+  // V8 already distinguished all grooming styles. A local hair and eye refit
+  // must not reinterpret a saved reading as a coarser, pre-v13 extraction.
+  const beforeHair =
+    storedHash !== undefined &&
+    storedHash !== appearanceHash &&
+    storedHash ===
+      sha256Hex(figureAppearanceInput(entries, tags, appearance, figureExtractInstructionsV8()));
   const sameReading =
     storedHash === appearanceHash ||
+    beforeHair ||
     (storedHash !== undefined &&
       ([
         figureExtractInstructionsV7,
@@ -288,7 +291,14 @@ export function figureSource(
       (instructions) => storedHash === figureAppearanceHashV2(entries, tags, instructions()),
     ) ||
       storedHash === figureAppearanceHashV1(entries, tags));
-  return { appearance, appearanceHash, matches: sameReading || legacyExtraction, legacyExtraction };
+  return {
+    appearance,
+    appearanceHash,
+    matches: sameReading || legacyExtraction,
+    legacyExtraction,
+    legacyPubicExtraction:
+      storedHash !== appearanceHash && !beforeHair && (sameReading || legacyExtraction),
+  };
 }
 
 /* ---------- Stored Figure Profile Schemas ---------- */
@@ -319,7 +329,10 @@ const faceRecordSchema = z.strictObject(
   >,
 );
 
-const hairSchema = z.strictObject({
+export const irisSchema = z.strictObject({ inner: rgbSchema, outer: rgbSchema });
+const eyesSchema = irisSchema.extend({ right: irisSchema.exactOptional() });
+
+export const hairSchema = z.strictObject({
   style: z.enum(HAIR_STYLES).exactOptional(),
   condition: z.enum(HAIR_CONDITIONS).exactOptional(),
   dressing: dressingSchema.exactOptional(),
@@ -487,8 +500,9 @@ const figureSpecDataSchema = z.strictObject({
     cellulite: finite(0, 1).exactOptional(),
     scars: finite(0, 1).exactOptional(),
   }),
-  eyes: z.strictObject({ inner: rgbSchema, outer: rgbSchema }),
+  eyes: eyesSchema,
   hair: hairSchema,
+  naturalHair: rgbSchema.readonly().exactOptional(),
   beard: z.enum(["none", "stubble", "moustache", "goatee", "short", "full"]),
   cleanShaven: z.literal(true).exactOptional(),
   pubic: z.enum(PUBIC_STYLES),
@@ -517,6 +531,9 @@ const figureFactSchema = z.strictObject({
 export const figureUserOverridesSchema = z.strictObject({
   /** A null value in a patch unlocks just this feature. */
   face: z.partialRecord(z.enum(FACE_TRAITS), finite(-2.5, 2.5).nullable()).exactOptional(),
+  // Palette locks are independent of cuts, grooming and portrait measurements.
+  hairColour: hairSchema.pick({ root: true, tip: true }).nullable().exactOptional(),
+  eyeColour: eyesSchema.nullable().exactOptional(),
   hairstyle: z.enum(HAIR_STYLES).nullable().exactOptional(),
   hair: z
     .strictObject({
@@ -740,7 +757,7 @@ export function profileToFigureSpec(subject: FigureSubjectProfile, cardHair = ""
   const resolved = shape?.style
     ? isHairAttribute(shape.style)
       ? { style: shape.style }
-      : measuredHair(shape, subject.extracted?.hair)
+      : measuredHair(shape, subject.extracted?.hair, cardHair)
     : {};
   const condition = hair.condition ?? shape?.condition;
   // Profiles before version 5 recorded the inverted shape without its
@@ -772,6 +789,7 @@ export function profileToFigureSpec(subject: FigureSubjectProfile, cardHair = ""
       ...resolved,
       ...(condition ? { condition } : {}),
       ...subject.overrides?.hair,
+      ...(hair.dressing ? { dressing: hair.dressing } : {}),
     }),
     facts: subject.facts,
   };
@@ -818,9 +836,16 @@ const extractedSkinSchema = z.strictObject({
 const extractedEyesSchema = z.strictObject({
   innerHex: hexSchema.exactOptional(),
   outerHex: hexSchema.exactOptional(),
+  rightInnerHex: hexSchema.exactOptional(),
+  rightOuterHex: hexSchema.exactOptional(),
 });
 
 const extractedHairSchema = z.strictObject({
+  style: hairSchema.shape.style,
+  condition: hairSchema.shape.condition,
+  diameter: dressingSchema.shape.diameter,
+  oil: dressingSchema.shape.oil,
+  charge: dressingSchema.shape.charge,
   lengthM: finite(0, 1.2).exactOptional(),
   sidesM: finite(0, 1.2).exactOptional(),
   curl: finite(0, 1).exactOptional(),
@@ -1067,10 +1092,21 @@ export function clampFigureExtractAnswer(value: unknown): unknown {
       ? cleanObj({
           innerHex: clampHex(raw.eyes.innerHex),
           outerHex: clampHex(raw.eyes.outerHex),
+          rightInnerHex: clampHex(raw.eyes.rightInnerHex),
+          rightOuterHex: clampHex(raw.eyes.rightOuterHex),
         })
       : undefined;
     const hair = isRecord(raw.hair)
       ? cleanObj({
+          style: clampEnum(raw.hair.style, HAIR_STYLES),
+          condition: clampEnum(raw.hair.condition, HAIR_CONDITIONS),
+          diameter: clampNum(
+            raw.hair.diameter,
+            DRESSING_LIMITS.diameter.min,
+            DRESSING_LIMITS.diameter.max,
+          ),
+          oil: clampNum(raw.hair.oil, 0, 1),
+          charge: clampNum(raw.hair.charge, 0, 1),
           lengthM: clampNum(raw.hair.lengthM, 0, 1.2),
           sidesM: clampNum(raw.hair.sidesM, 0, 1.2),
           curl: clampNum(raw.hair.curl, 0, 1),
@@ -1277,12 +1313,12 @@ export function mergeUserOverrides(
     out.face = face;
   }
   if (!out.face || Object.keys(out.face).length === 0) delete out.face;
+  if (out.hairColour === null) delete out.hairColour;
+  if (out.eyeColour === null) delete out.eyeColour;
   if (out.hairstyle === null) delete out.hairstyle;
   if (out.hairCondition === null) delete out.hairCondition;
   return figureUserOverridesSchema.parse(out);
 }
-
-const toSrgb = (c: number): number => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 
 function describeSkin(skin: FigureSpecData["skin"]): string {
   if (skin.tint !== null) {
@@ -1332,48 +1368,6 @@ function describeSkin(skin: FigureSpecData["skin"]): string {
   return `${tone}${undertone}${freckles}${extras.length ? `, ${extras.join(", ")}` : ""}`;
 }
 
-function srgbDist(
-  a: readonly [number, number, number],
-  b: readonly [number, number, number],
-): number {
-  const [ar, ag, ab] = a.map(toSrgb) as [number, number, number];
-  const [br, bg, bb] = b.map(toSrgb) as [number, number, number];
-  return Math.hypot(ar - br, ag - bg, ab - bb);
-}
-
-function describeEyeColor(linear: readonly [number, number, number]): string {
-  const [r, g, b] = linear.map(toSrgb) as [number, number, number];
-  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  const maxC = Math.max(r, g, b);
-  const sat = maxC - Math.min(r, g, b);
-  if (maxC < 0.12 || (lum < 0.06 && sat < 0.08)) return "Black";
-  if (sat < 0.07) return lum < 0.35 ? "Dark grey" : "Grey";
-  if (b > r + 0.08 && b >= g) return r > g + 0.06 ? "Violet" : "Blue";
-  if (r > g + 0.14 && b > g && b >= r * 0.9) return "Violet";
-  if (r > g + 0.14 && b >= g && b * 1.8 >= r && r > 0.6) return "Pink";
-  if (g > r + 0.05 && g >= b) return "Green";
-  if (r > b + 0.18 && g > b + 0.12 && g > r * 0.62) return lum > 0.48 ? "Amber" : "Hazel";
-  if (r > g + 0.22 && r > b + 0.22) return "Red";
-  return lum < 0.22 ? "Dark brown" : lum < 0.42 ? "Brown" : "Light brown";
-}
-
-function describeHairColor(linear: readonly [number, number, number]): string {
-  const [r, g, b] = linear.map(toSrgb) as [number, number, number];
-  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  const maxC = Math.max(r, g, b);
-  const sat = maxC - Math.min(r, g, b);
-  if (maxC < 0.16 || (lum < 0.08 && sat < 0.12)) return "black";
-  if (sat < 0.08) return lum > 0.76 ? "white" : lum > 0.52 ? "silver" : "grey";
-  if (b > r + 0.1 && b > g) return r > g + 0.08 ? "violet" : "blue";
-  if (r > g + 0.14 && b > g && b >= r * 0.9) return "violet";
-  if (r > g + 0.14 && b >= g && b * 1.8 >= r && r > 0.6) return "pink";
-  if (g > r + 0.1 && g > b) return "green";
-  if (r > g * 1.45 && r > b * 1.8) return lum > 0.35 ? "red" : "auburn";
-  if (lum > 0.6 && r > b * 1.25) return "blonde";
-  if (lum > 0.38 && r > b * 1.2) return "light brown";
-  return lum < 0.22 ? "dark brown" : "brown";
-}
-
 function describeHair(hair: FigureSpecData["hair"]): string {
   if (hair.length <= 0) return "Bald";
   const length =
@@ -1395,7 +1389,8 @@ function describeHair(hair: FigureSpecData["hair"]): string {
         : hair.curl >= 0.18
           ? "wavy"
           : "straight";
-  const color = describeHairColor(hair.root);
+  const color = hairPigment(hair);
+  if (hair.style) return `${hair.style}, ${color}`;
   const tie =
     hair.tie === "loose"
       ? ""
@@ -1580,19 +1575,27 @@ function applyUserOverrides(
   if (overrides.skin !== undefined) {
     upsertFact(nextFacts, "skin", describeSkin(skin), "user");
   }
+  const eyes = overrides.eyeColour
+    ? eyePair(overrides.eyeColour, overrides.eyeColour.right)
+    : spec.eyes;
+  if (overrides.eyeColour) upsertFact(nextFacts, "eyes", describeEyes(eyes), "user");
   const hair = hairAtLength({
     ...spec.hair,
+    ...overrides.hairColour,
     ...(overrides.hairstyle ? { style: overrides.hairstyle, ...cutFor(overrides.hairstyle) } : {}),
     ...(overrides.hairCondition ? { condition: overrides.hairCondition } : {}),
     ...overrides.hair,
+    ...(overrides.hair?.dressing
+      ? { dressing: { ...spec.hair.dressing, ...overrides.hair.dressing } }
+      : {}),
   });
-  if (overrides.hairstyle != null || overrides.hairCondition != null || overrides.hair) {
-    const cut =
-      hair.length === 0
-        ? "Shaved"
-        : hair.style
-          ? `${hair.style}, ${describeHairColor(hair.root)}`
-          : describeHair(hair);
+  if (
+    overrides.hairColour ||
+    overrides.hairstyle != null ||
+    overrides.hairCondition != null ||
+    overrides.hair
+  ) {
+    const cut = hair.length === 0 ? "Shaved" : describeHair(hair);
     upsertFact(
       nextFacts,
       "hair",
@@ -1616,6 +1619,8 @@ function applyUserOverrides(
       proportions,
       skin,
       hair,
+      ...(overrides.hairColour ? { naturalHair: spec.hair.root } : {}),
+      eyes,
       pubic,
       beard,
       intimate,
@@ -1624,23 +1629,71 @@ function applyUserOverrides(
   };
 }
 
-function measuredHair(base: HairShape, values: FigureExtractSubject["hair"]): HairShape {
-  // A row of individual plaits must not be gathered into a single braid.
-  const hairTie = isMultiBraid(base.style) ? "loose" : (values?.tie ?? base.tie);
-  const locks = isMultiBraid(base.style) || (values?.locks ?? base.locks);
-  const hairLen = wornLength(values?.lengthM ?? base.length, hairTie, base.style, locks);
-  return {
-    ...base,
-    length: hairLen,
-    sides: Math.min(values?.sidesM ?? base.sides, hairLen),
-    curl: values?.curl ?? base.curl,
-    volume: values?.volume ?? base.volume,
-    mess: values?.mess ?? base.mess,
-    tie: hairLen <= 0 ? ("loose" as const) : hairTie,
-    parting: values?.parting ?? base.parting,
-    fringe: values?.fringe ?? base.fringe,
+function measuredHair(
+  base: HairShape,
+  values: FigureExtractSubject["hair"],
+  cardHair: string,
+): HairShape {
+  if (!values) return base;
+  const { style, condition, diameter, oil, charge } = values;
+  // A part is not a haircut. A named cut can refine a compressed entry,
+  // but its typical dimensions never supersede measurements on the card.
+  const measured = hairLengths(cardHair);
+  let shape = base;
+  if (style && style !== base.style) {
+    const defaults = cutFor(style);
+    if (isHairAttribute(style)) {
+      shape = { ...base, style: base.style ?? style, parting: defaults.parting ?? base.parting };
+    } else if (!base.style?.toLowerCase().endsWith(` ${style.toLowerCase()}`)) {
+      shape = { ...base, ...defaults, style };
+    }
+  }
+  const cut = shape.style && cutFor(shape.style);
+  const tie = isMultiBraid(shape.style)
+    ? "loose"
+    : cut && cut.tie !== "loose" && shape.tie !== "loose"
+      ? shape.tie
+      : (values.tie ?? shape.tie);
+  const locks = cut?.locks || (values.locks ?? shape.locks);
+  const length = wornLength(
+    values.lengthM ?? measured.length ?? shape.length,
+    tie,
+    shape.style,
     locks,
+  );
+  // A short crop's inferred taper isn't a request for an undercut when
+  // the reading supplies a longer length or enough hair for a tie.
+  const trimmed = shape.style && !isHairAttribute(shape.style) && cut && cut.sides < cut.length;
+  const sides =
+    values.sidesM ??
+    measured.sides ??
+    (trimmed
+      ? shape.sides
+      : hasTrimmedSides(cardHair)
+        ? base.sides
+        : length >= FALL_LENGTH || shape.sides === shape.length
+          ? length
+          : shape.sides);
+  const dressing = {
+    ...shape.dressing,
+    ...(diameter === undefined ? {} : { diameter }),
+    ...(oil === undefined ? {} : { oil }),
+    ...(charge === undefined ? {} : { charge }),
   };
+  return hairAtLength({
+    ...shape,
+    ...(condition ? { condition } : {}),
+    ...(Object.keys(dressing).length ? { dressing } : {}),
+    length,
+    sides: Math.min(sides, length),
+    curl: values.curl ?? shape.curl,
+    volume: values.volume ?? shape.volume,
+    mess: values.mess ?? shape.mess,
+    tie,
+    parting: values.parting ?? shape.parting,
+    fringe: values.fringe ?? shape.fringe,
+    locks,
+  });
 }
 
 /**
@@ -1694,7 +1747,7 @@ export function resolveFigureSubject(input: {
       freckles: baseData.skin.freckles,
       tint: baseData.skin.tint === null ? null : toRgb(baseData.skin.tint),
     },
-    eyes: { inner: toRgb(baseData.eyes.inner), outer: toRgb(baseData.eyes.outer) },
+    eyes: eyePair(baseData.eyes, baseData.eyes.right),
     hair: { ...baseData.hair, root: toRgb(baseData.hair.root), tip: toRgb(baseData.hair.tip) },
     intimate: {
       anatomy: baseData.intimate.anatomy,
@@ -1802,43 +1855,57 @@ export function resolveFigureSubject(input: {
       }
     }
 
-    const innerEye =
-      extracted.eyes?.innerHex !== undefined ? hexToLinearRgb(extracted.eyes.innerHex) : undefined;
-    const outerEye =
-      extracted.eyes?.outerHex !== undefined ? hexToLinearRgb(extracted.eyes.outerHex) : undefined;
-    const eyes = {
-      inner: innerEye ?? spec.eyes.inner,
-      outer: outerEye ?? innerEye ?? spec.eyes.outer,
-    };
+    const colour = (hex?: string) => (hex === undefined ? undefined : hexToLinearRgb(hex));
+    const inner = colour(extracted.eyes?.innerHex);
+    const outer = colour(extracted.eyes?.outerHex);
+    const rightInner = colour(extracted.eyes?.rightInnerHex);
+    const rightOuter = colour(extracted.eyes?.rightOuterHex);
+    // Previous readings contain only one iris. In that case preserve
+    // both sides of an explicitly two-coloured pair from the card.
+    const eyes =
+      spec.eyes.right && !rightInner && !rightOuter
+        ? spec.eyes
+        : eyePair(
+            { inner: inner ?? spec.eyes.inner, outer: outer ?? inner ?? spec.eyes.outer },
+            rightInner || rightOuter
+              ? {
+                  inner: rightInner ?? spec.eyes.right?.inner ?? inner ?? spec.eyes.inner,
+                  outer:
+                    rightOuter ?? rightInner ?? spec.eyes.right?.outer ?? outer ?? spec.eyes.outer,
+                }
+              : undefined,
+          );
     if (extracted.eyes !== undefined) {
       const eyeFact = facts.find((f) => f.key === "eyes");
-      const eyeChanged =
-        srgbDist(eyes.inner, spec.eyes.inner) > 0.18 ||
-        describeEyeColor(eyes.inner) !== describeEyeColor(spec.eyes.inner);
-      if (eyeFact === undefined || eyeFact.from === "estimate" || eyeChanged) {
-        upsertFact(facts, "eyes", describeEyeColor(eyes.inner), "card");
+      if (
+        !eyeFact ||
+        eyeFact.from === "estimate" ||
+        describeEyes(eyes) !== describeEyes(spec.eyes)
+      ) {
+        upsertFact(facts, "eyes", describeEyes(eyes), "card");
       }
     }
 
-    const hairRoot =
-      extracted.hair?.rootHex !== undefined ? hexToLinearRgb(extracted.hair.rootHex) : undefined;
-    const hairTip =
-      extracted.hair?.tipHex !== undefined ? hexToLinearRgb(extracted.hair.tipHex) : undefined;
+    const hairRoot = colour(extracted.hair?.rootHex);
+    const hairTip = colour(extracted.hair?.tipHex);
+    const gradient = srgbDist(spec.hair.root, spec.hair.tip) > 0.01;
+    const hairFact = facts.find((f) => f.key === "hair");
     const hair = {
-      ...measuredHair(spec.hair, extracted.hair),
+      ...measuredHair(spec.hair, extracted.hair, hairFact?.value ?? ""),
       root: hairRoot ?? spec.hair.root,
-      tip: hairTip ?? hairRoot ?? spec.hair.tip,
+      tip: hairTip ?? (gradient ? spec.hair.tip : (hairRoot ?? spec.hair.tip)),
     };
     if (extracted.hair !== undefined) {
-      const hairFact = facts.find((f) => f.key === "hair");
       const hairChanged =
         hair.length <= 0 !== spec.hair.length <= 0 ||
         Math.abs(hair.length - spec.hair.length) > 0.12 ||
+        hair.style !== spec.hair.style ||
+        hair.condition !== spec.hair.condition ||
         hair.tie !== spec.hair.tie ||
         hair.locks !== spec.hair.locks ||
         Math.abs(hair.curl - spec.hair.curl) > 0.35 ||
         srgbDist(hair.root, spec.hair.root) > 0.18 ||
-        describeHairColor(hair.root) !== describeHairColor(spec.hair.root);
+        hairPigment(hair) !== hairPigment(spec.hair);
       if (hairFact === undefined || hairFact.from === "estimate" || hairChanged) {
         upsertFact(facts, "hair", describeHair(hair), "card");
       }
@@ -2049,7 +2116,9 @@ export function rebindProfileToSheet(
   profile: FigureProfile,
   entries: readonly CastSheetEntry[],
   currentAppearanceHash?: string,
-  source?: Pick<ReturnType<typeof figureSource>, "appearance" | "legacyExtraction">,
+  source?: Pick<ReturnType<typeof figureSource>, "appearance" | "legacyExtraction"> & {
+    legacyPubicExtraction?: boolean;
+  },
 ): { profile: FigureProfile; changed: boolean } {
   const reconciled = reconcilePriorSubjects(entries, profile.subjects, true);
   if (entries.length !== profile.subjects.length || reconciled.some((s) => s === undefined)) {
@@ -2069,7 +2138,7 @@ export function rebindProfileToSheet(
         extracted: prior.extracted,
         appearance: source?.appearance,
         legacyExtraction: source?.legacyExtraction ?? legacyHash,
-        legacyPubicExtraction: prior.version < 13 || legacyHash,
+        legacyPubicExtraction: prior.version < 13 || (source?.legacyPubicExtraction ?? legacyHash),
         prior,
         overrides: prior.overrides,
         newSeed: () => prior.seed,
