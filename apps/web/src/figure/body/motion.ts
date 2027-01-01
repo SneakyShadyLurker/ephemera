@@ -229,7 +229,7 @@ export function sampleMotion(
   const [gazeYaw, gazePitch] = gazeAngles(live, seedPhase, idle);
 
   const idleBreath = idle ? breathCycle(live, 6 / IDLE_SECONDS, seedPhase * 0.37) : 0;
-  const cue = idle && part ? exchange(time, part, heading) : undefined;
+  const cue = (idle || motion === "standing") && part ? exchange(time, part, heading) : undefined;
   if (idle && style !== "relaxed") {
     const face = { breath: idleBreath, blink, gazeYaw, gazePitch };
     if (cue) return ensembleIdle(time, cue, seedPhase, legLength, style, room, balance, face);
@@ -244,9 +244,10 @@ export function sampleMotion(
   };
 
   if (motion === "standing") {
-    // Hold the first side for a full interval. Only the transfer repeats:
-    // the eyes, breath and live simulation keep their own continuous time.
-    const clock = Math.max(0, time - SHIFT_SECONDS) % (2 * SHIFT_SECONDS);
+    // Arrive at different points in the hold, even for two identical
+    // builds. Only the transfer repeats. A solo keeps the full first hold.
+    const offset = part ? 3 + ((11 * part.index) % 24) + 1.2 * Math.sin(seedPhase) : 0;
+    const clock = Math.max(0, time + offset - SHIFT_SECONDS) % (2 * SHIFT_SECONDS);
     const first = Math.cos(seedPhase) < 0 ? -1 : 1;
     const duration = 1.8 + 0.12 * Math.sin(2 * seedPhase) + 0.22 * balance;
     const support = (delay: number) =>
@@ -294,18 +295,38 @@ export function sampleMotion(
       add(`${side}_elbow`, -0.04 - 0.015 * sign * hands + 0.01 * breath, 0, 0);
       add(`${side}_hand`, 0.018 * drift, 0, -0.025 * hands);
     }
+    // The ends of the group open inwards a little. Eyes lead the glance,
+    // the upper spine follows, and the answering nod dissolves into a smile.
+    const inward = part ? Number(part.previous === undefined) - Number(part.next === undefined) : 0;
+    let expression: Vec | undefined;
+    if (cue) {
+      const turn = 0.1 * inward + 0.12 * cue.turn;
+      add("spine_2", 0, 0.45 * turn, 0);
+      add("spine_3", 0, 0.55 * turn, 0);
+      add("neck", 0.23 * cue.pitch, 0.24 * cue.turn - 0.03 * inward, 0);
+      add(
+        "head",
+        0.31 * cue.pitch + 0.58 * cue.nod,
+        0.28 * cue.turn - 0.04 * inward,
+        -0.035 * cue.turn,
+      );
+      const [smile, brow, jaw] = expressionAt(motion, live, seedPhase, breath, blink);
+      expression = [smile + 0.34 * cue.smile, brow + 0.14 * Math.abs(cue.turn) * (1 - blink), jaw];
+    }
+    const advance = 0.035 * scale * inward;
     return {
       rotations: rot,
       rootOffset: [scale * lateral, -scale * (0.002 + 0.006 * crossing), scale * forward],
       feet: [
-        { yaw: 0, lift: 0, stance: { width: 0.82, advance: 0, turnout: 0.075 } },
-        { yaw: 0, lift: 0, stance: { width: 0.82, advance: 0, turnout: -0.075 } },
+        { yaw: 0, lift: 0, stance: { width: 0.82, advance: -advance, turnout: 0.075 } },
+        { yaw: 0, lift: 0, stance: { width: 0.82, advance, turnout: -0.075 } },
       ],
       openHands: [0.09 + 0.035 * hands, 0.09 - 0.035 * hands],
       blink,
       breath,
-      gazeYaw: 0.22 * gazeYaw - 0.012 * ribs,
-      gazePitch: 0.28 * gazePitch,
+      gazeYaw: 0.22 * gazeYaw - 0.012 * ribs + 0.72 * (cue?.eyes ?? 0),
+      gazePitch: 0.28 * gazePitch + 0.19 * (cue?.pitch ?? 0),
+      ...(expression && { expression }),
     };
   }
 

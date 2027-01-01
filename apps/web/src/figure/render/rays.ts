@@ -99,7 +99,7 @@ export class RayScene {
     names: BodyModel["jointNames"],
     joints: Float32Array,
     radii: DynamicRigData["radii"],
-    x: number,
+    position: THREE.Vector3,
     look: Pick<Look, "tone" | "clothed" | "topped">,
     clay: boolean,
   ): void {
@@ -116,9 +116,9 @@ export class RayScene {
     const ellipsoid = (from: string, to: string, r: number, material: number) => {
       a.fromArray(joints, 3 * names.indexOf(from));
       b.fromArray(joints, 3 * names.indexOf(to));
-      const cx = x + (a.x + b.x) / 2;
+      const cx = position.x + (a.x + b.x) / 2;
       const cy = (a.y + b.y) / 2;
-      const cz = (a.z + b.z) / 2;
+      const cz = position.z + (a.z + b.z) / 2;
       const i = 3 * count.value++;
       data[i]!.set(cx, cy, cz, r);
       b.sub(a);

@@ -394,9 +394,11 @@ leading, each with her own rhythm. Showing one person alone brings back
 the solo loop. With reduced motion on, everyone stays in a relaxed
 stance. You can still turn the figures with their feet on the rug.
 
-Selecting **Standing** in the viewer turns everyone to the front. Each person stands upright,
-breathes and sways gently, shifting weight from one foot to the other
-every 30 seconds. You can still turn the figures or change the view.
+Selecting **Standing** in the viewer turns everyone to the front. Each person
+breathes and sways gently, shifting weight between planted feet every
+30 seconds. Groups stand close in a shallow stagger. Neighbours exchange
+glances and shift their weight at different times. With reduced motion on,
+they keep the quiet solo movement. You can still turn the figures or change the view.
 **Turn**, **Walk** and **Bend** offer more movement.
 **Path tracing** starts on and adds indirect light
 while the figure moves. Switch it off to reduce GPU load.
@@ -616,7 +618,8 @@ studio, or drag the background sideways to turn it. The wheel and a
 vertical swipe over the band scroll the story. On a touchscreen, select
 **Free drag** to move in all directions over the figure. The controls
 over the figure let you turn it, open its page and choose who appears
-in a group. A group of more than three opens on its first person. Pose and starting
+in a group. **Standing** opens with everyone together. For other motions,
+a group of more than three opens on its first person. Pose and starting
 view come from **Settings > 3D**, and current changes in the story apply as
 they do on the figure's page.
 

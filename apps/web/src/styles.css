@@ -1158,6 +1158,19 @@
       cursor: grabbing;
     }
   }
+  /* The outer shoulders need the full light. In a band keep the feet
+     above the controls instead of extending the picture underneath. */
+  & canvas[data-standing-group] {
+    --below: 0rem;
+    --pool-at: 50% 50%;
+    --pool-x: 68%;
+    --pool-y: 69%;
+    --pool-core: 74%;
+    --fade-start: 6%;
+    --fade-end: 6%;
+    --fade-top: 3%;
+    --fade-foot: 0rem;
+  }
   & [data-stage-poster] {
     position: absolute;
     inset: 0;
@@ -1189,6 +1202,8 @@
     position: absolute;
     bottom: 1.25rem;
     left: 50%;
+    width: max-content;
+    max-width: calc(100% - 1rem);
     display: flex;
     gap: 0.125rem;
     padding: 0.125rem;
@@ -1210,6 +1225,15 @@
       max-width: calc(100% - 1.5rem);
       justify-content: end;
       flex-wrap: wrap;
+      /* Keep the selector and both turns together. A third line of
+         controls would cover the group beside a phone portrait. */
+      @container stage (width < 22rem) {
+        &[data-multiple] {
+          display: grid;
+          width: 14rem;
+          grid-template-columns: minmax(0, 1fr) 2.75rem 2.75rem;
+        }
+      }
       padding: 0;
       border-color: transparent;
       background: color-mix(in oklab, var(--canvas) 62%, transparent);
@@ -1358,6 +1382,9 @@
   }
   @variant dark {
     --reach: 4.5rem;
+    &:has([data-standing-group]) {
+      --reach: 1.5rem;
+    }
   }
   &:is([data-starting-style], [data-ending-style]) {
     width: 0;
@@ -1443,6 +1470,9 @@ main[data-beside-stage] {
     }
     & > :first-child {
       inset-inline-start: calc(var(--leaf) * 0.7);
+      &:has([data-standing-group]) {
+        inset-inline-start: var(--leaf);
+      }
     }
   }
   /* A phone on its side: the reply has little enough height of its own. */
