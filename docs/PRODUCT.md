@@ -356,11 +356,22 @@ estimated, the figure keeps its existing setting.
 The figures stand on a woven rug in a reading room. Sunlight from one tall
 window casts moving shadows across the rug and parquet.
 
-Tap a figure to poke it, or hold to press more firmly. Drag a wrist to
-guide the arm, tug the skin or brush a loose lock of hair. A quick flick
-carries more momentum. Only the person you touch responds. Their feet
-stay supported as the pose yields and resumes. **¼ speed** slows both
-the motion and the physical response in the studio.
+Open **Grab** at the top left of the studio or chat figure to choose how
+to touch the person.
+
+- **Grab** is the default. Tap to poke, hold to squeeze, drag to pull or
+  trace a circle to twist. A quick flick carries more momentum. You can
+  still guide an arm briefly or brush a loose lock of hair.
+- **Stroke** follows the skin while the figure moves. Glide slowly, rub
+  back and forth or trace circles. Lift and start again to cross a gap.
+- **Pose** guides a wrist, elbow or knee. Drag a wrist onto the person's
+  body to rest the hand there. Let go to keep the pose. Choose **Release
+  pose** in the same menu to ease out of it. A new touch, a different
+  tool or a change of motion also clears the pose.
+
+Only the person you touch responds. The viewer keeps one pose at a time
+and never saves it to the card. **¼ speed** slows both the motion and the
+physical response in the studio.
 
 On a keyboard, focus **Touch figure**. Aim with the arrows, using Shift
 for small adjustments. Hold Space to press and use the arrows to drag.

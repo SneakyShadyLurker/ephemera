@@ -607,7 +607,6 @@ export class Figure {
     this.response ??= new Response(this.shared.model, this.spec.weight, reduced);
     this.response.take(hit, hand);
     hand.anchor.copy(hit.point).add(this.group.position);
-    this.gpuDynamics.pressure.take(hit);
   }
 
   private readonly shared: Shared;
@@ -1619,7 +1618,10 @@ export class Figure {
     const style = playback === "relaxedIdle" ? "relaxed" : this.idle;
     // A surface or view change resets solver history, not the pose clock.
     if (restarted) this.delay = 0;
-    if (discontinuous) this.response = undefined;
+    if (discontinuous) {
+      this.response?.cancel();
+      this.response = undefined;
+    }
     if (this.response && this.lastPose) {
       this.response.step(this.lastPose, clampedDt);
       this.hairDynamics?.comb(this.response.combing, this.response.brush);
@@ -2065,7 +2067,10 @@ export class Figure {
   set visible(visible: boolean) {
     this.group.visible = visible;
     this.counted.visible = visible;
-    if (!visible) this.rebase = true;
+    if (!visible) {
+      this.response?.cancel();
+      this.rebase = true;
+    }
   }
 
   /** Switches immediately between bare anatomy and plain training clothes. */

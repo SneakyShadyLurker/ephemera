@@ -1,28 +1,36 @@
-import { Matrix3, Matrix4, Vector3 } from "three/webgpu";
+import { Matrix3, Matrix4, Ray, Vector3 } from "three/webgpu";
 import { type BodyModel, clamp, smooth } from "../body/model.ts";
-import type { EvaluatedPose, PoseFrame, Vec } from "../body/pose.ts";
+import type { ArmGuide, EvaluatedPose, PoseFrame, Vec } from "../body/pose.ts";
 import { type DynamicRigData, MOTION_HZ } from "../sim/dynamic.ts";
 import { handSupports, slideArm } from "../sim/hand-clearance.ts";
+import { Placement, SurfacePath } from "./contact.ts";
 import type { Hit } from "./pick.ts";
 import type { Load } from "./pressure.ts";
+
+export type ContactMode = "grab" | "stroke" | "pose";
 
 /** Motion at the depth of the contact, in metres. Use pointer timestamps,
  * including motion delivered before the GPU answered the initial ray. */
 export class Gesture {
+  readonly mode: ContactMode;
+  readonly ray = new Ray();
   /** Where the skin actually follows, for the mark on the glass. */
   readonly anchor = new Vector3();
   readonly travel = new Vector3();
   readonly speed = new Vector3();
   private readonly sampled = new Vector3();
   released = false;
+  placing = false;
   cancelled = false;
   afterPress = 0;
   grip = 0;
+  twist = 0;
   private moved = false;
   private last: number;
   private readonly start: number;
 
-  constructor(time: number) {
+  constructor(time: number, mode: ContactMode = "grab") {
+    this.mode = mode;
     this.start = this.last = time;
   }
 
@@ -30,6 +38,12 @@ export class Gesture {
     const dt = Math.max(0.001, (time - this.last) * 0.001);
     const keep = Math.exp(-dt / 0.041);
     this.last = time;
+    if (this.mode === "grab") {
+      // Signed arc about the initial contact. A straight pull (including
+      // returning through the centre) contributes no torque.
+      const arc = this.travel.clone().cross(delta).dot(this.ray.direction);
+      this.twist = clamp(this.twist + arc / (0.0016 + this.travel.lengthSq()), -1, 1);
+    }
     this.travel.add(delta);
     // Keep hold when the hand crosses its starting point on the way back.
     this.grip = Math.max(this.grip, smooth(0.0015, 0.021, this.travel.length()));
@@ -97,8 +111,7 @@ const kindOf = (name: string) => name.replace(/^(left|right)_/, "");
 const up = new Vector3(0, 1, 0);
 const RECOVERY = 1.3;
 
-function elbowRange(frame: PoseFrame, name: string) {
-  const flex = frame.rotations.get(name)?.[0] ?? 0;
+function elbowRange(flex: number) {
   return {
     min: Math.max(-joints.elbow![1], -2.27 - flex),
     max: Math.min(joints.elbow![1], Math.max(0, -flex)),
@@ -120,6 +133,12 @@ export class Response {
   private readonly chain = new Set<number>();
   private readonly arms = new Set<string>();
   private supports: ReturnType<typeof handSupports> | undefined;
+  private path: SurfacePath | undefined;
+  private placement: Placement | undefined;
+  private returning: Placement | undefined;
+  private readonly across = new Vector3();
+  private intensity = 0;
+  private warmth = 0;
   private readonly jointAt = new Vector3();
   private readonly work = new Vector3();
   private readonly goal = new Vector3();
@@ -142,7 +161,17 @@ export class Response {
   private bound = 0;
   lock: Vector3 | null = null;
   readonly brush = new Vector3();
-  readonly load: Load = { inward: new Vector3(), pressure: 0, drag: new Vector3(), grip: 0 };
+  readonly load: Load = {
+    inward: new Vector3(),
+    pressure: 0,
+    drag: new Vector3(),
+    grip: 0,
+    hit: undefined,
+    axes: undefined,
+    across: new Vector3(),
+    squeeze: 0,
+    twist: 0,
+  };
 
   constructor(model: BodyModel, weight: number, reduced: boolean) {
     this.model = model;
@@ -153,10 +182,43 @@ export class Response {
   }
 
   take(hit: Hit, hand: Gesture) {
+    this.cancel();
     this.age = this.free = 0;
     this.hand = hand;
     this.lock = hit.lock;
     this.attachment = hit.attachment;
+    const prior = this.placement;
+    this.placement = Placement.start(this.model, hit, hand, prior);
+    // An arm still needs to ease back when the next contact replaces
+    // its target. The knees already have their own return spring.
+    if (prior && prior !== this.placement && prior.part !== "knee" && prior.weight)
+      this.returning = prior;
+    hand.placing = !!this.placement;
+    if (hand.mode === "pose" && !hand.placing) hand.cancelled = true;
+    this.path = undefined;
+    this.locate(hit);
+    const trace = hand.mode === "stroke" || this.placement?.part === "hand";
+    this.supports =
+      hit.surface && (this.arms.size || trace || this.returning)
+        ? handSupports(this.model, hit.pose, hit.surface.vertices)
+        : undefined;
+    if (trace && this.supports)
+      this.path = new SurfacePath(this.model, this.supports, hit, hand.ray);
+    this.across.setScalar(0);
+    this.load.axes = undefined;
+    if (hand.mode === "grab" && hit.surface) {
+      const axis = Math.abs(hit.normal.x) < 0.9 ? 0 : 1;
+      this.across.setComponent(axis, 1).projectOnPlane(hit.normal).normalize();
+      this.load.axes = {
+        across: this.across.toArray(),
+        along: this.work.crossVectors(this.across, hit.normal).toArray(),
+      };
+      this.across.transformDirection(this.matrix);
+    }
+  }
+
+  private locate(hit: Hit) {
+    this.load.hit = hit;
     this.joint = hit.joint;
     this.at.copy(hit.point);
     const inverse = this.matrix.fromArray(hit.pose.boneMatrices, 16 * hit.joint).invert();
@@ -164,7 +226,6 @@ export class Response {
     this.normal.copy(hit.normal).negate().transformDirection(inverse);
     this.chain.clear();
     this.arms.clear();
-    this.supports = undefined;
     const { parents, jointNames } = this.model;
     if (!this.lock) {
       // The hips are supported. A load below the waist can still bend
@@ -177,13 +238,15 @@ export class Response {
         if (!this.angles.has(j)) this.angles.set(j, spring());
       }
       if (!this.angles.has(this.neck)) this.angles.set(this.neck, spring());
-      if (this.arms.size && hit.surface)
-        this.supports = handSupports(this.model, hit.pose, hit.surface.vertices);
     }
   }
 
+  cancel() {
+    if (this.hand) this.hand.cancelled = true;
+  }
+
   get done() {
-    return this.free > RECOVERY;
+    return this.free > RECOVERY && !this.placement && !this.returning;
   }
   get skinLoad() {
     return this.skinTime > 0 ? this.load : undefined;
@@ -223,16 +286,35 @@ export class Response {
     const { load, goal, work } = this;
     this.age += dt;
     // Even a down/up pair in one presentation frame has a finite impulse.
-    const held = !hand.cancelled && (!hand.released || this.age <= 0.067);
+    const stroke = hand.mode === "stroke" ? this.path : undefined;
+    const pressing = !hand.released || this.age <= 0.067;
+    if (stroke && pressing && !hand.cancelled) {
+      stroke.stroke(pose, hand, load.pressure, dt);
+      // Friction follows every sample. Rebuild the wider pressure patch
+      // once the contact has travelled a fraction of a millimetre.
+      if (this.joint !== stroke.hit.joint || this.at.distanceTo(stroke.hit.point) >= 0.0006)
+        this.locate(stroke.hit);
+    }
+    if (this.returning) {
+      this.returning.step(pose, undefined, dt);
+      if (this.returning.weight < 0.001) this.returning = undefined;
+    }
+    if (this.placement) {
+      this.placement.step(pose, this.path, dt);
+      if (!this.placement.active && this.placement.weight < 0.001) this.placement = undefined;
+    }
+    const held = !hand.cancelled && pressing;
     if (!held) this.free += dt;
     const contact = held ? 0.31 + 0.69 * (1 - Math.exp(-this.age / 0.34)) : 0;
-    const stop = held ? Math.min(1, smooth(0.028, 0.16, this.age) + grip) : 0;
+    const stop =
+      held && hand.mode === "grab" ? Math.min(1, smooth(0.028, 0.16, this.age) + grip) : 0;
     this.bound += (stop - this.bound) * (1 - Math.exp(-dt * (held ? 22 : 7)));
     const matrix = this.matrix.fromArray(pose.boneMatrices, 16 * this.joint);
     const anchor = this.attachment
       ? this.jointAt.copy(this.attachment.local).applyMatrix4(this.attachment.matrix)
       : this.jointAt.copy(this.point).applyMatrix4(matrix);
     load.inward.copy(this.normal).transformDirection(matrix);
+    load.across.copy(this.across).transformDirection(matrix);
     load.pressure = contact * (1 - (0.69 - 0.54 * hand.afterPress) * grip);
     // Only the part the skeleton hasn't followed tensions the grip. Map
     // unbounded pointer travel to a finite stretch, including through edges.
@@ -245,10 +327,17 @@ export class Response {
     goal.multiplyScalar(1 / Math.hypot(1, goal.length()));
     const flick = clamp(speed.length() * 0.34, 0, 1);
     const traction = held ? 1 : hand.cancelled ? 0 : Math.exp(-this.free / 0.042) * flick;
+    if (stroke) {
+      stroke.traction(goal, matrix);
+      load.pressure = contact * (0.62 - 0.32 * flick);
+    } else if (this.placement) {
+      goal.setScalar(0);
+      load.pressure = 0;
+    }
     this.force
       .copy(goal)
       .multiplyScalar(traction * (1 + 0.65 * flick))
-      .addScaledVector(load.inward, load.pressure * 0.67);
+      .addScaledVector(load.inward, load.pressure * (stroke ? 0.67 - this.warmth : 0.67));
     this.force.clampLength(0, 1.45).multiplyScalar(this.lock ? 0 : this.compliance);
     this.brush
       .copy(goal)
@@ -256,17 +345,27 @@ export class Response {
       .addScaledVector(load.inward, 0.023 * load.pressure);
     // The last motion and pointerup may arrive in the same frame. Give
     // the tissue the same short transfer of momentum as the joints.
-    load.grip = grip * traction;
+    load.squeeze =
+      this.across.lengthSq() && held ? smooth(0.17, 0.67, this.age) * (1 - 0.36 * grip) : 0;
+    load.twist = hand.twist * traction;
+    load.grip = Math.max(
+      load.squeeze,
+      (stroke ? Math.min(0.7, goal.length() * 3) : grip) * traction,
+    );
     load.drag.copy(goal).multiplyScalar(traction * (0.84 + 0.43 * flick));
     // Let a recovering dent finish without transferring the next contact
     // on a separate mount or hair guide to the skin behind it.
-    const onSkin = !this.lock && !this.attachment;
+    const onSkin = !this.lock && !this.attachment && !this.placement;
     this.skinTime = held && onSkin ? RECOVERY : this.skinTime - dt;
     if (!onSkin) {
       load.pressure = load.grip = 0;
       load.drag.setScalar(0);
     }
     speed.multiplyScalar(Math.exp(-dt / 0.071));
+    const brisk = Math.max(flick, load.squeeze * 0.66);
+    const react = held && !this.reduced;
+    this.intensity += ((react ? brisk : 0) - this.intensity) * (1 - Math.exp(-dt * 9));
+    this.warmth += ((react && stroke ? 1 - brisk : 0) - this.warmth) * (1 - Math.exp(-dt * 3.6));
     this.attention +=
       ((held && !this.reduced ? smooth(0.035, 0.14, this.age) : 0) - this.attention) *
       (1 - Math.exp(-dt * (held ? 17 : 4)));
@@ -323,7 +422,7 @@ export class Response {
         if (kind === "elbow") {
           // Flexion is predominantly a hinge. Never straighten beyond
           // the pose's own extension, even for an upward pull on the wrist.
-          const range = elbowRange(frame, joint);
+          const range = elbowRange(frame.rotations.get(joint)?.[0] ?? 0);
           goal.x = clamp(
             goal.x - 0.72 * Math.max(0, force.y) * smooth(0.045, 0.23, -lever.y),
             range.min,
@@ -343,12 +442,15 @@ export class Response {
       .applyAxisAngle(up, -heading)
       .multiplyScalar(0.013 * plant);
     goal.y = clamp(goal.y, -0.014, 0);
+    if (this.placement?.part === "knee") goal.y -= 0.014 * this.placement.weight;
     follow(this.root, goal, 13, 0.83, dt);
     const rootOffset = frame.feet
       ? work.fromArray(frame.rootOffset).add(this.root.offset).toArray()
       : frame.rootOffset;
     goal.setScalar(0);
-    if (name === "leg" || name === "knee") {
+    if (this.placement?.part === "knee") {
+      goal.setComponent(this.placement.side === "left" ? 0 : 1, this.placement.angle);
+    } else if (name === "leg" || name === "knee") {
       const left = jointNames[this.joint]!.startsWith("left");
       const side = left ? "left" : "right";
       const hip = work.fromArray(pose.worldJoints, 3 * jointNames.indexOf(`${side}_leg`));
@@ -377,8 +479,17 @@ export class Response {
       ? 0
       : smooth(0.014, 0.079, this.age) * smooth(0.21, 0.092, this.age);
     const blink = Math.max(frame.blink, surprise * (this.chain.has(this.head) ? 0.64 : 0.16));
+    const guides: ArmGuide[] = [];
+    for (const arm of [this.returning, this.placement]) {
+      const guide = arm?.reach(pose, this.model);
+      if (guide) guides.push(guide);
+    }
+    const { warmth, intensity } = this;
     return {
       ...frame,
+      ...(guides.length && { guides }),
+      breath: clamp(frame.breath + 0.14 * intensity - 0.045 * warmth, -0.25, 1),
+      touchExpression: [0.19 * warmth, 0.24 * intensity + 0.06 * surprise, 0.12 * intensity],
       rootOffset,
       reaction,
       swivel,
@@ -426,20 +537,39 @@ export class Response {
 
   resolve(frame: PoseFrame, rig: DynamicRigData, poseOf: (frame: PoseFrame) => EvaluatedPose) {
     const attempted = poseOf(frame);
-    if (!this.supports) return attempted;
+    if (!this.supports || (!this.arms.size && !frame.guides)) return attempted;
     const { jointNames, parents } = this.model;
     const base = new Map(frame.reaction);
     for (const j of base.keys()) if (/^(left|right)_/.test(jointNames[j]!)) base.delete(j);
-    const rest = poseOf({ ...frame, reaction: base });
+    const { guides, ...authored } = frame;
+    const rest = poseOf({ ...authored, reaction: base });
     let reaction: Map<number, Vec> | undefined;
-    for (const side of this.arms) {
+    const sides = new Set(this.arms);
+    for (const guide of guides ?? []) sides.add(guide.side);
+    for (const side of sides) {
       const arm = jointNames.indexOf(`${side}_arm`);
       const j = this.angles.has(arm) ? arm : parents[arm]!;
       const state = this.angles.get(j)!;
       const name = `${side}_elbow`;
       const elbow = jointNames.indexOf(name);
       const forearm = this.angles.get(elbow);
-      const range = elbowRange(frame, name);
+      const guide = guides?.findLast((g) => g.side === side);
+      let bend = frame.rotations.get(name)?.[0] ?? 0;
+      if (guide && forearm) {
+        // The reach replaces the clip's elbow rotation. Measure the
+        // resulting links, including the accumulated collision correction.
+        const positions = attempted.worldJoints;
+        const at = this.jointAt.fromArray(positions, 3 * elbow);
+        const upper = this.axis
+          .fromArray(positions, 3 * arm)
+          .sub(at)
+          .negate();
+        const lower = this.work
+          .fromArray(positions, 3 * jointNames.indexOf(`${side}_hand`))
+          .sub(at);
+        bend = -upper.angleTo(lower) - forearm.offset.x;
+      }
+      const range = elbowRange(bend);
       const { correction, flex } = slideArm(
         this.model,
         rig,
@@ -457,6 +587,7 @@ export class Response {
               max: Math.min(0.13, range.max - forearm.offset.x),
             }
           : undefined,
+        guide ? guide.contact * guide.weight : 0,
       );
       if (!correction.lengthSq() && !flex) continue;
       const limit = joints[kindOf(jointNames[j]!)]![1];

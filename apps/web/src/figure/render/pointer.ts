@@ -1,6 +1,6 @@
 import { type PerspectiveCamera, type Ray, Raycaster, Vector2, Vector3 } from "three/webgpu";
 import { clamp } from "../body/model.ts";
-import { Gesture } from "./response.ts";
+import { type ContactMode, Gesture } from "./response.ts";
 
 export interface Target {
   distance: number;
@@ -29,6 +29,8 @@ interface Press {
 /** One press stays attached to its original target, including when a
  * different person passes in front or the pointer leaves the canvas. */
 export class Fingertip {
+  private mode: ContactMode | undefined;
+  private placed: Gesture | undefined;
   private press: Press | undefined;
   private hover?: number;
   private version = 0;
@@ -52,6 +54,22 @@ export class Fingertip {
     this.turn = turn;
   }
 
+  setMode(mode?: ContactMode) {
+    if (this.mode === mode) return;
+    this.cancel();
+    this.releasePose();
+    this.mode = mode;
+  }
+
+  get hasPose() {
+    return !!this.placed && !this.placed.cancelled;
+  }
+
+  releasePose() {
+    if (this.placed) this.placed.cancelled = true;
+    this.placed = undefined;
+  }
+
   private ray({ clientX, clientY }: Sample) {
     const box = this.canvas.getBoundingClientRect();
     const screen = new Vector2(
@@ -71,7 +89,12 @@ export class Fingertip {
 
   track() {
     const p = this.press;
-    if (!p?.scale || p.hand.released || p.keyboard) return;
+    if (!p?.scale || p.hand.released) return;
+    // Face framing and wheel zoom move the camera under a resting pointer.
+    if (p.hand.mode === "stroke" && !p.hand.ray.origin.equals(this.camera.position))
+      p.hand.ray.copy(this.ray(p.last));
+    if (p.keyboard) return;
+    if (p.hand.cancelled) return this.mark("");
     const { x, y } = this.projected.copy(p.hand.anchor).project(this.camera);
     const left = ((1 + x) * this.canvas.clientWidth) / 2,
       top = ((1 - y) * this.canvas.clientHeight) / 2;
@@ -101,7 +124,7 @@ export class Fingertip {
     if (!keyboard) this.mark("");
     if (!this.pick) return;
     const press: Press = {
-      hand: new Gesture(sample.timeStamp),
+      hand: new Gesture(sample.timeStamp, this.mode),
       start: sample,
       last: sample,
       pending: [],
@@ -122,6 +145,7 @@ export class Fingertip {
     delete press.waiting;
     const sample = press.start;
     const ray = this.ray(sample);
+    press.hand.ray.copy(ray);
     const scale =
       2 / (this.camera.projectionMatrix.elements[5]! * this.canvas.getBoundingClientRect().height);
     const cosine = -ray.direction.dot(
@@ -140,6 +164,7 @@ export class Fingertip {
         }
         press.scale = scale * target.distance * cosine;
         if (target.finish) press.finish = target.finish;
+        this.releasePose();
         target.take(press.hand);
         press.last = sample;
         for (const point of press.pending) this.move(point);
@@ -175,6 +200,7 @@ export class Fingertip {
         .multiplyScalar(p.scale)
         .applyQuaternion(this.camera.quaternion);
       p.hand.move(delta, sample.timeStamp);
+      if (p.hand.mode !== "grab") p.hand.ray.copy(this.ray(sample));
       if (p.keyboard && !p.hand.released) this.mark("drag");
     }
     return true;
@@ -191,6 +217,7 @@ export class Fingertip {
 
   private finish(p: Press) {
     this.press = undefined;
+    if (p.hand.grip && p.hand.placing) this.placed = p.hand;
     p.finish?.(p.hand);
   }
 
@@ -230,6 +257,7 @@ export class Fingertip {
     // pointerdown. Its blur must leave that new pointer gesture intact.
     if (this.press && !this.press.keyboard && key !== "Escape") return false;
     if (key === "Escape" || key === "Blur") {
+      if (key === "Escape") this.releasePose();
       this.cancel();
       if (key === "Blur") this.mark("");
       else this.aim(false);

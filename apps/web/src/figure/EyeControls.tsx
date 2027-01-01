@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useFormFactor } from "@/app/form-factor.ts";
 import { ChevronDownIcon } from "@/components/icons";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { cn } from "@/lib/cn";
 import type { EyeExpression } from "./body/eyes.ts";
+import { figureControl } from "./figure-control.ts";
 import type { Sitter } from "./match.ts";
 import type { Studio } from "./open.ts";
 
@@ -104,14 +104,7 @@ export function EyeControls({
         aria-label={`Eyes, ${label}`}
         disabled={!ready}
         title={inChat ? `Eye expression · ${label}` : undefined}
-        className={cn(
-          buttonVariants({ variant: "quiet", size: "text" }),
-          "absolute top-3 z-(--z-raised) rounded-lg border-rush bg-canvas/95 px-2.5 text-ink shadow-leaf data-popup-open:bg-surface-selected",
-          inChat
-            ? "inset-e-[calc(0.75rem+var(--bar-end,0rem))] size-9 px-0 opacity-(--bar) transition-opacity duration-(--duration-arrive) touch:size-11"
-            : "right-3",
-          mood !== "natural" && "border-dusk-line text-dusk",
-        )}
+        className={figureControl("end", inChat, mood !== "natural")}
       >
         <EyeGlyph mood={mood} />
         {!inChat && (

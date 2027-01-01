@@ -6,7 +6,7 @@ import { solePoint } from "../body/ground.ts";
 import { forwardLoad, IDLE_SECONDS, idleStyle, sampleMotion } from "../body/motion.ts";
 import { type EvaluatedPose, type PoseFrame, Poser } from "../body/pose.ts";
 import { pick } from "../render/pick.ts";
-import { Gesture, Response } from "../render/response.ts";
+import { type ContactMode, Gesture, Response } from "../render/response.ts";
 import { CURVY, MAN, shippedModel, specOf, wardrobe } from "../testing.ts";
 import { armNormal, resolvePatches } from "./contact.ts";
 import { type ColorBatch, coloredCageOf, DynamicTissueCpu } from "./dynamic.ts";
@@ -578,10 +578,10 @@ describe("the clips", () => {
     expect(wrist(start).distanceTo(wrist(during))).toBeLessThan(0.04);
   });
 
-  const hold = (frame: PoseFrame, name: string, depth = 0) => {
+  const hold = (frame: PoseFrame, name: string, depth = 0, mode?: ContactMode) => {
     const shape = body(CURVY);
     const rest = poseOf(shape, frame);
-    const hand = new Gesture(0);
+    const hand = new Gesture(0, mode);
     const response = new Response(engine.model, CURVY.weight, false);
     const point = at(rest, name);
     point.z += depth;
@@ -616,6 +616,22 @@ describe("the clips", () => {
     };
     return { hand, rest, step };
   };
+
+  it("keeps a knee where it was guided until the pose is released, with the foot planted", () => {
+    const frame = sampleMotion("standing", 0, 0, body(CURVY).rig.legLength);
+    const { hand, rest, step } = hold(frame, "right_knee", 0, "pose");
+    const start = at(rest, "right_knee");
+    hand.move(new THREE.Vector3(-0.12, 0, 0), 250);
+    step();
+    hand.released = true;
+    for (let i = 0; i < 30; i++) step();
+    const held = step();
+    expect(at(held, "right_knee").x).toBeLessThan(start.x - 0.01);
+    expect(at(held, "right_foot").distanceTo(at(rest, "right_foot"))).toBeLessThan(0.0001);
+    hand.cancelled = true;
+    for (let i = 0; i < 54; i++) step();
+    expect(at(step(), "right_knee").distanceTo(start)).toBeLessThan(0.003);
+  });
 
   it("yields to a quick wrist pull, stops at the hip and returns over the same feet", () => {
     const frame = sampleMotion("standing", 0, 0, body(CURVY).rig.legLength);

@@ -1375,23 +1375,26 @@ export class GpuDynamics {
       return undefined;
     })().compute(baseNodes, DYN_WG) as unknown as THREE.ComputeNode;
 
-    // Rotate the wall normal. At a clip discontinuity the old velocity is
-    // discarded, so its buffer can hold the initial load until rebaseCagePass.
-    const makeWallKinNormPass = (preload: boolean) =>
+    // Rebase and live contact share the same fitted load in the moving
+    // wall frame. Never use a previous dent as the next stroke's rest shape.
+    const makeWallKinNormPass = (mode: "live" | "rebase" | "contact") =>
       Fn(() => {
         const i = instanceIndex;
         const qr = wallNormRW.element(i).toVar();
         const isBorder = slipRO.element(i).z;
-        if (preload) {
+        if (mode !== "live") {
           const up = vec3(
             unposedWallNormRO.element(i).w,
             unposedWallNormRO.element(i.add(baseU)).w,
             unposedWallNormRO.element(i.add(base2U)).w,
           );
           const share = tslQuatRotate(qr, up).y.clamp(0, 1).toVar();
-          for (const j of [i.add(baseU), i.add(base2U)]) {
-            const d = tslQuatRotate(qr, unposedWallNormRO.element(j).xyz);
-            velRW.element(j).assign(vec4(d.mul(share), 0));
+          const load = (j: N) => tslQuatRotate(qr, unposedWallNormRO.element(j).xyz).mul(share);
+          if (mode === "contact") this.pressure.preload(i, load(i.add(base2U)));
+          else {
+            // The rebase discards velocity, so reuse it for both layers.
+            for (const j of [i.add(baseU), i.add(base2U)])
+              velRW.element(j).assign(vec4(load(j), 0));
           }
         }
         wallNormRW
@@ -1399,7 +1402,7 @@ export class GpuDynamics {
           .assign(vec4(normalize(tslQuatRotate(qr, unposedWallNormRO.element(i).xyz)), isBorder));
         return undefined;
       })().compute(baseNodes, DYN_WG) as unknown as THREE.ComputeNode;
-    const wallKinNormPass = makeWallKinNormPass(false);
+    const wallKinNormPass = makeWallKinNormPass("live");
 
     // Rebase from the unfolded pose plus the rotated standing displacement.
     const rebaseCagePass = Fn(() => {
@@ -4508,6 +4511,7 @@ export class GpuDynamics {
         topology.subgroupMinSize,
       ),
     ];
+    const contactNormals = makeWallKinNormPass("contact");
     const schedule = (count: number, solve: THREE.ComputeNode[]) => {
       const stepped = [...solve, ...skinPrep];
       this.sequences.set(count, { solve: stepped, display: [...stepped, ...displayOnly] });
@@ -4520,7 +4524,7 @@ export class GpuDynamics {
         // Add the fine impression to the smoothed displacement. Composition
         // then enforces the same insertions and separation planes as at rest.
         if (pass === composeSkinPass) pressed.push(this.pressure.skin);
-        pressed.push(pass);
+        pressed.push(pass === wallKinNormPass ? contactNormals : pass);
       }
       this.sequences.set(-count, { solve: pressed, display: [...pressed, ...displayOnly] });
     };
@@ -4538,7 +4542,7 @@ export class GpuDynamics {
     // A clip change or rejoin rebases the cage instead of integrating it.
     schedule(0, [
       wallKinPosPass,
-      makeWallKinNormPass(true),
+      makeWallKinNormPass("rebase"),
       skinBasePass,
       extractKinCagePass,
       ...kinUnfoldSnap,

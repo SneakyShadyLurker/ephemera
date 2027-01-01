@@ -2,6 +2,7 @@ import * as THREE from "three/webgpu";
 import { GUIDE_POINTS } from "../body/groom.ts";
 import { type BodyModel, clamp } from "../body/model.ts";
 import type { EvaluatedPose } from "../body/pose.ts";
+import { type handSupports, onArm } from "../sim/hand-clearance.ts";
 
 /** All positions below are in metres, relative to this person's place in the row. */
 export interface Hit {
@@ -60,6 +61,101 @@ export interface Guides {
   bounds: THREE.Box3;
 }
 
+/** The bins travel with individual bones, but adjacent triangles must
+ * share the same moving vertices. Intersect in the current pose and carry
+ * the barycentric point back to the captured skin for pressure and IK. */
+export function skinRay(
+  model: BodyModel,
+  vertices: Float32Array,
+  view: THREE.Ray,
+  moving?: {
+    segments: ReturnType<typeof handSupports>["segments"];
+    delta: readonly THREE.Matrix4[];
+    skipArm?: string;
+  },
+) {
+  const delta = moving?.delta;
+  const sample = new THREE.Vector3();
+  const vertex = (out: THREE.Vector3, i: number) => {
+    if (!delta) return out.fromArray(vertices, 4 * i);
+    out.setScalar(0);
+    for (let k = 4 * i; k < 4 * i + 4; k++) {
+      const weight = model.boneWeight[k]!;
+      if (weight)
+        out.addScaledVector(
+          sample.fromArray(vertices, 4 * i).applyMatrix4(delta[model.boneIndex[k]!]!),
+          weight,
+        );
+    }
+    return out;
+  };
+  const a = new THREE.Vector3(),
+    b = new THREE.Vector3(),
+    c = new THREE.Vector3(),
+    d = new THREE.Vector3();
+  const point = new THREE.Vector3(),
+    normal = new THREE.Vector3(),
+    intersection = new THREE.Vector3(),
+    bary = new THREE.Vector3();
+  let distance = Infinity;
+  let joint = 0;
+  let face: number[] | null = null;
+  const triangle = (u: THREE.Vector3, v: THREE.Vector3, i: number, j: number, k: number) => {
+    if (!view.intersectTriangle(a, u, v, false, intersection)) return;
+    const depth = view.origin.distanceTo(intersection);
+    if (depth >= distance) return;
+    distance = depth;
+    point.copy(intersection);
+    THREE.Triangle.getNormal(a, u, v, normal);
+    if (normal.dot(view.direction) > 0) normal.negate();
+    if (moving) THREE.Triangle.getBarycoord(point, a, u, v, bary);
+    face = [i, j, k];
+    const da = a.distanceToSquared(point),
+      db = u.distanceToSquared(point),
+      dc = v.distanceToSquared(point);
+    joint = model.boneIndex[4 * (da < db && da < dc ? i : db < dc ? j : k)]!;
+  };
+  const q = model.skinQuads;
+  const quad = (t: number) => {
+    const i = q[t]!,
+      j = q[t + 1]!,
+      k = q[t + 2]!,
+      l = q[t + 3]!;
+    vertex(a, i);
+    vertex(b, j);
+    vertex(c, k);
+    vertex(d, l);
+    triangle(b, c, i, j, k);
+    triangle(c, d, i, k, l);
+  };
+  if (!moving || !delta) {
+    for (let t = 0; t < q.length; t += 4) quad(t);
+  } else {
+    const back = new THREE.Matrix4(),
+      ray = new THREE.Ray(),
+      box = new THREE.Box3();
+    const overlaps = (bounds: THREE.Box3) =>
+      ray.intersectsBox(box.copy(bounds).expandByScalar(0.015));
+    for (const { joint: j, name, bounds, bins } of moving.segments) {
+      if (!bins.size || (moving.skipArm && onArm(name, moving.skipArm))) continue;
+      ray.copy(view).applyMatrix4(back.copy(delta[j]!).invert());
+      if (!overlaps(bounds)) continue;
+      for (const cell of bins.values()) {
+        if (overlaps(cell.bounds)) for (const t of cell.faces) quad(t);
+      }
+    }
+    if (face) {
+      point
+        .copy(a.fromArray(vertices, 4 * face[0]))
+        .multiplyScalar(bary.x)
+        .addScaledVector(b.fromArray(vertices, 4 * face[1]), bary.y)
+        .addScaledVector(c.fromArray(vertices, 4 * face[2]), bary.z);
+      normal.transformDirection(back.copy(delta[joint]!).invert());
+    }
+  }
+  return { distance, point, normal, joint, face: face as number[] | null };
+}
+
 /** The mesh in the scene graph is a shared template. Only the GPU knows the
  * moving silhouette. Take one snapshot of the small control mesh on contact,
  * before subdivision, including its current pose and any existing dents. */
@@ -78,43 +174,11 @@ export async function pick(
   const attachment = mounted && onMount(ray, pose, mounted);
   const [surface, hair] = await buffers;
   const vertices = new Float32Array(surface);
+  const { point, normal, face, ...skinHit } = skinRay(model, vertices, ray);
+  let { distance, joint } = skinHit;
   const a = new THREE.Vector3(),
     b = new THREE.Vector3(),
-    c = new THREE.Vector3(),
-    d = new THREE.Vector3();
-  const point = new THREE.Vector3(),
-    normal = new THREE.Vector3(),
     intersection = new THREE.Vector3();
-  let distance = Infinity;
-  let joint = 0;
-  let face: number[] | null = null;
-  const triangle = (u: THREE.Vector3, v: THREE.Vector3, i: number, j: number, k: number) => {
-    if (!ray.intersectTriangle(a, u, v, false, intersection)) return;
-    const depth = ray.origin.distanceTo(intersection);
-    if (depth >= distance) return;
-    distance = depth;
-    point.copy(intersection);
-    THREE.Triangle.getNormal(a, u, v, normal);
-    if (normal.dot(ray.direction) > 0) normal.negate();
-    face = [i, j, k];
-    const da = a.distanceToSquared(point),
-      db = u.distanceToSquared(point),
-      dc = v.distanceToSquared(point);
-    joint = model.boneIndex[4 * (da < db && da < dc ? i : db < dc ? j : k)]!;
-  };
-  const q = model.skinQuads;
-  for (let t = 0; t < q.length; t += 4) {
-    const i = q[t]!,
-      j = q[t + 1]!,
-      k = q[t + 2]!,
-      l = q[t + 3]!;
-    a.fromArray(vertices, 4 * i);
-    b.fromArray(vertices, 4 * j);
-    c.fromArray(vertices, 4 * k);
-    d.fromArray(vertices, 4 * l);
-    triangle(b, c, i, j, k);
-    triangle(c, d, i, k, l);
-  }
 
   // Test the live lengths with their own fitted thickness. Pinned roots
   // belong to the head, not to the free part of a lock.
