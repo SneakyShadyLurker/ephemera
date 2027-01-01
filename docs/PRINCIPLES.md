@@ -419,4 +419,3 @@ fields into native typed data, fold unsupported card text fields into the
 description, and report every change or omission. Exports use strict versioned
 native envelopes (prompt and sampler presets export independently). Foreign
 formats are inbound only, so Ephemera carries no legacy constraints.
-SillyTavern is AGPL-3.0: never copy its source code.
