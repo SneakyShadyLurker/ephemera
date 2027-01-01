@@ -12,6 +12,8 @@ export interface Hit {
   joint: number;
   surface: { vertices: Float32Array; face: readonly number[] } | null;
   lock: THREE.Vector3 | null;
+  /** A root in template space and the frame at the start of the stroke. */
+  section?: { root: [number, number, number]; inverse: THREE.Matrix3 };
   attachment?: { local: THREE.Vector3; matrix: THREE.Matrix4 };
 }
 
@@ -52,6 +54,8 @@ function onMount(
 
 export interface Guides {
   rest: Float32Array;
+  sites: Int16Array;
+  pinned: boolean;
   current: THREE.StorageBufferAttribute;
   bounds: THREE.Box3;
 }
@@ -67,8 +71,9 @@ export async function pick(
   guides: Guides | null,
   ray: THREE.Ray,
   mounted?: Mounted,
+  styling?: THREE.Matrix4,
 ): Promise<Hit | null> {
-  const buffers = Promise.all([read(skin), guides && read(guides.current)]);
+  const buffers = Promise.all([read(skin), guides && !guides.pinned && read(guides.current)]);
   // Sample the mount in the same frame as the submitted skin readback.
   const attachment = mounted && onMount(ray, pose, mounted);
   const [surface, hair] = await buffers;
@@ -114,14 +119,21 @@ export async function pick(
   // Test the live lengths with their own fitted thickness. Pinned roots
   // belong to the head, not to the free part of a lock.
   let lock: THREE.Vector3 | null = null;
-  if (guides && hair) {
-    const current = new Float32Array(hair);
+  let site = -1;
+  if (guides && (hair || styling)) {
+    // A fully fixed cut does not run the solver. Transform its rest guides
+    // using the same snapshot as the pick, with no second GPU readback.
+    const current = hair ? new Float32Array(hair) : guides.rest;
+    const node = (v: THREE.Vector3, i: number) => {
+      v.fromArray(current, i);
+      if (!hair) v.applyMatrix4(styling!);
+    };
     for (let i = 0; i < current.length; i += 4) {
       const code = guides.rest[i + 3]!;
-      if ((i / 4) % GUIDE_POINTS === 0 || code % 1 < 0.02) continue;
-      b.fromArray(current, i);
+      if ((i / 4) % GUIDE_POINTS === 0 || (!styling && code % 1 < 0.02)) continue;
+      node(b, i);
       if (b.distanceTo(ray.origin) > distance + 0.12) continue;
-      a.fromArray(current, i - 4);
+      node(a, i - 4);
       const r = clamp(Math.floor(code) * 0.0001, 0.0025, 0.012);
       const gap = ray.distanceSqToSegment(a, b, intersection);
       if (gap > r * r) continue;
@@ -132,6 +144,7 @@ export async function pick(
       normal.copy(ray.direction).negate();
       lock ??= new THREE.Vector3();
       lock.fromArray(guides.rest, i);
+      site = 3 * Math.floor(i / (4 * GUIDE_POINTS));
       joint = model.jointNames.indexOf("head");
     }
   }
@@ -144,6 +157,18 @@ export async function pick(
     joint,
     pose,
     lock,
+    ...(guides && styling && site >= 0
+      ? {
+          section: {
+            root: [guides.sites[site]!, guides.sites[site + 1]!, guides.sites[site + 2]!] as [
+              number,
+              number,
+              number,
+            ],
+            inverse: new THREE.Matrix3().setFromMatrix4(styling).invert(),
+          },
+        }
+      : {}),
     surface: !lock && face ? { vertices, face } : null,
   };
 }

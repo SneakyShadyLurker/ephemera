@@ -97,6 +97,9 @@ export async function controlFrames(page: Page) {
     const present = GPUCanvasContext.prototype.getCurrentTexture;
     let queue: GPUQueue | undefined;
     let scheduled: FrameRequestCallback | undefined;
+    // The popover cancels -1 before its first measurement. Keep the
+    // held callback outside both that sentinel and native unsigned IDs.
+    const heldFrame = Number.MAX_SAFE_INTEGER;
     let presenting = false;
     let time = 0;
     GPUCanvasContext.prototype.getCurrentTexture = function () {
@@ -114,12 +117,12 @@ export async function controlFrames(page: Page) {
       if (!presenting) return ask((now) => draw(scheduled ? now : time));
       presenting = false;
       scheduled = draw;
-      return -1;
+      return heldFrame;
     };
     // The studio cancels its pending frame when the last sitter leaves.
     // A held callback must not put the next sitter back on wall-clock time.
     window.cancelAnimationFrame = (id) => {
-      if (id === -1) scheduled = undefined;
+      if (id === heldFrame) scheduled = undefined;
       else cancel(id);
     };
     Reflect.set(window, "drawFrames", async (count: number, step: number) => {

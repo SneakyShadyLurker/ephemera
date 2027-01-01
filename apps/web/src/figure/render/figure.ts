@@ -3,16 +3,18 @@ import {
   type FigureState,
   FRECKLE_ZONES,
   faceValues,
+  type HairStroke,
   sideOf,
   skinDetails,
   TAN_LINES,
 } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { growBeard } from "../body/beard.ts";
-import { fitBlink, type Lashes } from "../body/brows.ts";
+import type { Lashes } from "../body/brows.ts";
 import { Collider, type Grid } from "../body/collider.ts";
 import type { DensePortrait } from "../body/dense.ts";
 import type { EnsemblePart } from "../body/ensemble.ts";
+import { fitEyes } from "../body/eyes.ts";
 import { random } from "../body/face.ts";
 import { gluteLayout } from "../body/glutes.ts";
 import { type GroomedHair, prepareHair } from "../body/groom.ts";
@@ -50,6 +52,7 @@ import { CLAY, clayMaterial, finishClay } from "./clay.ts";
 import { earSite, facePaint } from "./complexion.ts";
 
 import { type DynamicTopology, GpuDynamics, identityNippleXform } from "./dynamics.ts";
+import { Eyes } from "./eyes.ts";
 import { browMesh, eyeMesh, type Feature, mouthMesh, tearMesh, trackFeature } from "./face.ts";
 import { bareFootMesh } from "./feet.ts";
 import type { HairDynamics } from "./hair.ts";
@@ -388,7 +391,10 @@ export class Figure {
   readonly faceFrame = { halfHeight: 0.18, halfWidth: 0.15 };
   private readonly chest = new THREE.Box3();
   private load?: ReturnType<typeof forwardLoad>;
-  readonly spec: FigureSpec;
+  private currentSpec: FigureSpec;
+  get spec() {
+    return this.currentSpec;
+  }
   readonly clay: boolean;
   private readonly look: Look;
   private readonly surface: Surface;
@@ -418,8 +424,9 @@ export class Figure {
   private meshTier: MeshTier = 0;
   private lastSurfBandMask = 0;
   private lastSurfTier: MeshTier = 0;
-  private readonly blinkUniform: Uniform<number> = uniform(0.13);
+  readonly eyes = new Eyes();
   private hairDynamics: HairDynamics | null = null;
+  private scalp?: HairMeshes;
   private readonly leftToeDelta: Uniform<THREE.Matrix4> = uniform(new THREE.Matrix4());
   private readonly rightToeDelta: Uniform<THREE.Matrix4> = uniform(new THREE.Matrix4());
   private readonly leftToePivotZ: Uniform<number> = uniform(0.088);
@@ -520,12 +527,33 @@ export class Figure {
   private delay = 0;
   private response: Response | undefined;
 
-  hit(ray: THREE.Ray): Promise<Hit | null> {
+  /** A named section should hit even a single box braid when the tool
+   * is narrower than the gap between the braid roots. */
+  hairRoot(near: HairStroke["root"]): HairStroke["root"] | undefined {
+    const sites = this.hairDynamics?.guides.sites;
+    if (!sites?.length) return;
+    let closest = 0,
+      distance = Infinity;
+    for (let i = 0; i < sites.length; i += 3) {
+      const d =
+        (sites[i]! - near[0]) ** 2 +
+        (sites[i + 1]! - near[1]) ** 2 +
+        (sites[i + 2]! - near[2]) ** 2;
+      if (d < distance) {
+        closest = i;
+        distance = d;
+      }
+    }
+    return [sites[closest]!, sites[closest + 1]!, sites[closest + 2]!];
+  }
+
+  hit(ray: THREE.Ray, styling = false): Promise<Hit | null> {
     if (!this.lastPose || !this.gpuDynamics) return Promise.resolve(null);
     const local = ray.clone();
     local.origin.sub(this.group.position);
     const { origin: p, direction: d } = local;
-    const guides = this.hairDynamics?.guides ?? null;
+    const hair = this.hairDynamics?.guides;
+    const guides = hair && (styling || !hair.pinned) ? hair : null;
     const intervals: (readonly [number, number])[] = [];
     this.clearanceIntervals(ray.origin.x, p.y, ray.origin.z, d.x, d.y, d.z, 0.24, intervals);
     if (!intervals.length) {
@@ -561,6 +589,7 @@ export class Figure {
       guides,
       local,
       mounted,
+      styling ? this.headMount.shown.matrix.clone() : undefined,
     );
   }
 
@@ -581,7 +610,7 @@ export class Figure {
   constructor(spec: FigureSpec, shared: Shared) {
     const { renderer, model, weave, scans, lashes, counting, clothed, state } = shared;
     this.shared = shared;
-    this.spec = spec;
+    this.currentSpec = spec;
     this.clay = shared.clay;
     const traits = faceValues(spec);
     this.pupil = clamp(1 + 0.14 * traits.pupil - 0.0025 * (spec.age - 32), 0.58, 1.56);
@@ -646,6 +675,7 @@ export class Figure {
     const pubProf = pubicProfile(spec.pubic, spec.intimate.anatomy);
     const look: Look = {
       atlas: shared.atlas,
+      eyes: this.eyes,
       expression: this.drive.expression,
       finish: uniform(
         new THREE.Vector4(
@@ -755,7 +785,7 @@ export class Figure {
       scale: this.irisScale,
     };
     const socket = {
-      blink: this.blinkUniform,
+      eyes: this.eyes,
       expression: look.expression,
       sides: this.drive.sides,
     };
@@ -771,7 +801,7 @@ export class Figure {
       lashes,
       spec.browColour ? uniform(vector(spec.browColour)) : root,
       shared.pixel,
-      this.blinkUniform,
+      this.eyes,
       model,
       look.expression,
       this.drive.sides,
@@ -780,7 +810,7 @@ export class Figure {
     const rims = tearMesh(
       model,
       lashes.lids,
-      this.blinkUniform,
+      this.eyes,
       look.expression,
       look.tone,
       this.drive.sides,
@@ -792,7 +822,7 @@ export class Figure {
     for (const { mesh } of this.features) {
       if (this.clay) finishClay(mesh.material as THREE.MeshPhysicalNodeMaterial);
       if (mesh === brows.mesh) continue; // Transparent fibres leave the skin's depth and motion intact.
-      trackFeature(mesh, this.blinkUniform, look.expression, this.drive.sides);
+      trackFeature(mesh, this.eyes, look.expression, this.drive.sides);
       if (counting !== null) marks(mesh.material as THREE.Material);
     }
   }
@@ -1098,8 +1128,9 @@ export class Figure {
       : createMalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL);
     this.surface.wear(renderer, shape);
     const livePasses: THREE.ComputeNode[] = [];
-    const closure = fitBlink(model, shape.skin, this.shared.lashes);
-    for (const { wear } of this.features) wear(shape.skin, closure);
+    const fit = fitEyes(model, shape.skin, this.shared.lashes, shape.rig.joints);
+    this.eyes.fit(fit);
+    for (const { wear } of this.features) wear(shape.skin, fit);
 
     // Precompute standing bone transforms, inverses, and real-time WebGPU XPBD soft-tissue dynamics engine.
     const standEval = this.poser.evaluate(
@@ -1143,7 +1174,8 @@ export class Figure {
       this.surface.strainDirControl,
       this.pelvis.tissue !== undefined,
       this.drive,
-      closure,
+      fit,
+      this.eyes,
       [look.reliefLeft, look.reliefRight],
       nippleMuscleLifts,
     );
@@ -1327,23 +1359,10 @@ export class Figure {
 
     let scalp: HairMeshes | undefined;
     if (hair !== null) {
-      look.hairline.value.set(...hair.scalp);
-      const dye: Dye = { root, tip: uniform(vector(this.clay ? CLAY : spec.hair.tip)) };
-      const { meshes, dynamics } = scalpMeshes(
-        renderer,
-        hair,
-        spec.hair,
-        this.surface,
-        dye,
-        pixel,
-        counting,
-        this.clay,
-      );
-      scalp = meshes;
-      this.hairDynamics = dynamics;
-      livePasses.push(...dynamics.passes);
-      if (meshes.sieve) livePasses.push(...meshes.sieve.passes);
-      addHair(meshes, this.headMount);
+      const fitted = this.fitScalp(spec, hair);
+      this.wearScalp(fitted);
+      livePasses.push(...fitted.passes);
+      scalp = fitted.meshes;
     }
     if (beard !== null)
       addHair(
@@ -1354,6 +1373,69 @@ export class Figure {
         this.headMount,
       );
     return { passes: livePasses, scalp };
+  }
+
+  /** Build a replacement independently. Until compilation succeeds the
+   * current scalp remains attached, with its own solver and output. */
+  fitScalp(spec: FigureSpec, hair: GroomedHair) {
+    const { renderer, pixel, counting } = this.shared;
+    const dye: Dye = {
+      root: this.look.hair,
+      tip: uniform(vector(this.clay ? CLAY : spec.hair.tip)),
+    };
+    const { meshes, dynamics } = scalpMeshes(
+      renderer,
+      hair,
+      spec.hair,
+      this.surface,
+      dye,
+      pixel,
+      counting,
+      this.clay,
+    );
+    const passes = [...dynamics.passes, ...(meshes.sieve?.passes ?? []), ...meshes.shelter.passes];
+    return { spec, scalp: hair.scalp, meshes, dynamics, passes };
+  }
+
+  wearScalp({ spec, scalp, meshes, dynamics }: ReturnType<Figure["fitScalp"]>) {
+    const prior = this.scalp;
+    if (prior) {
+      this.strands.splice(this.strands.indexOf(prior), 1);
+      const pair = this.pairs.indexOf(prior);
+      if (pair >= 0) this.pairs.splice(pair, 1);
+      this.releaseScalp(prior);
+      // A paused or quarter-speed clock may present before the next
+      // motion tick. Seed the new guides at the current pose in that case.
+      if (this.lastPose && this.activeMotion) {
+        this.pendingDisplay = {
+          pose: this.lastPose,
+          clampedDt: 0,
+          discontinuous: true,
+          time: this.lastMotionTime,
+          motion: this.activeMotion === "relaxedIdle" ? "idle" : this.activeMotion,
+        };
+      }
+    }
+    this.currentSpec = spec;
+    this.look.hairline.value.set(...scalp);
+    this.scalp = meshes;
+    this.hairDynamics = dynamics;
+    this.add(meshes, this.headMount);
+    this.cast(meshes.caster, this.headMount);
+    this.strands.push(meshes);
+  }
+
+  releaseScalp(meshes: HairMeshes) {
+    for (const mesh of [meshes.shown, ...meshes.counted, meshes.caster]) {
+      mesh.removeFromParent();
+      mesh.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.geometry.dispose();
+          (object.material as THREE.Material).dispose();
+        }
+      });
+    }
+    meshes.dispose();
   }
 
   /** Dispatches initial GPU mottle compute passes for live attached anatomy after async compilation. */
@@ -1507,6 +1589,7 @@ export class Figure {
     if (body === null || gpuDynamics === null) return;
     const display = phase === "display";
     const clampedDt = Math.min(1 / 30, Math.max(1 / 240, dt));
+    const elapsed = phase === "rebase" || time === this.lastMotionTime ? 0 : dt;
     const restarted = this.activeMotion !== playback || time < this.lastMotionTime;
     const discontinuous =
       phase === "rebase" ||
@@ -1571,6 +1654,14 @@ export class Figure {
     const current = { ...frame, blink: action.blink, heading };
     const pose = this.response ? this.response.resolve(current, body.rig, poseOf) : poseOf(current);
 
+    this.eyes.advance(
+      action.blink,
+      current.gazePitch,
+      this.deltaBone(pose, this.jointIdx.head, this.scratchMatA),
+      elapsed,
+    );
+    this.eyes.emote(this.drive);
+
     // 1. Run GPU DQS + correctives + adaptive XPBD soft tissue + strain + GPU nipple frames (rebasing cleanly on discontinuities).
     if (discontinuous) {
       this.pelvisSpring.primed = false;
@@ -1624,11 +1715,8 @@ export class Figure {
       );
     }
 
-    // 2. Drive live eyelid blink on upper & lower lashes.
     if (display || phase === "rebase") {
-      this.blinkUniform.value = action.blink;
-
-      // 3. Transform rigid skeletal mounts (`ΔM = M_live * M_stand⁻¹`) and distal bare toe articulation.
+      // Transform rigid skeletal mounts (`ΔM = M_live * M_stand⁻¹`) and distal bare toe articulation.
       const { head, leftEye, rightEye, leftFoot, rightFoot, leftToe, rightToe } = this.jointIdx;
       const dHead = this.deltaBone(pose, head, this.scratchMatA);
       setMountMatrix(this.headMount, dHead);

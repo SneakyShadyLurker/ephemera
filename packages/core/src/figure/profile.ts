@@ -8,7 +8,9 @@ import { boundWeightForHeight } from "./anthropometry.ts";
 import { FACE_AXES } from "./face-references.ts";
 import { type FaceValues, isFaceShift, MEASURED_FACE_TRAITS } from "./features.ts";
 import {
+  compactDressing,
   cutFor,
+  dressingSchema,
   HAIR_CONDITIONS,
   HAIR_STYLES,
   type HairShape,
@@ -320,6 +322,7 @@ const faceRecordSchema = z.strictObject(
 const hairSchema = z.strictObject({
   style: z.enum(HAIR_STYLES).exactOptional(),
   condition: z.enum(HAIR_CONDITIONS).exactOptional(),
+  dressing: dressingSchema.exactOptional(),
   length: finite(0, 1.2),
   sides: finite(0, 1.2),
   curl: finite(0, 1),
@@ -524,6 +527,7 @@ export const figureUserOverridesSchema = z.strictObject({
       mess: hairSchema.shape.mess.exactOptional(),
       parting: hairSchema.shape.parting.exactOptional(),
       fringe: hairSchema.shape.fringe.exactOptional(),
+      dressing: hairSchema.shape.dressing,
     })
     .exactOptional(),
   hairCondition: z.enum(HAIR_CONDITIONS).nullable().exactOptional(),
@@ -1241,6 +1245,11 @@ export function mergeUserOverrides(
   // A new cut replaces the previous custom styling. Only the adjustments
   // made to this cut in the same submission go on top of it.
   const hair = cleanSub(patch.hairstyle === undefined ? base?.hair : undefined, patch.hair);
+  // A dressing is submitted as a whole so undo can remove individual strokes.
+  if (hair?.dressing) {
+    hair.dressing = compactDressing(hair.dressing);
+    if (!Object.keys(hair.dressing).length) delete hair.dressing;
+  }
   const skin = cleanSub(base?.skin, patch.skin);
   const intimate = cleanSub(base?.intimate, patch.intimate);
   if (
@@ -1258,7 +1267,7 @@ export function mergeUserOverrides(
     ...(skin === undefined ? {} : { skin }),
     ...(intimate === undefined ? {} : { intimate }),
   };
-  if (!hair) delete out.hair;
+  if (!hair || !Object.keys(hair).length) delete out.hair;
   if (proportions?.underbustGirth === null) {
     delete proportions.underbustGirth;
     if (!Object.keys(proportions).length) delete out.proportions;

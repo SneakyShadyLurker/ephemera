@@ -19,13 +19,14 @@ import { brow as browCurve } from "../body/brows.ts";
 import { HAIRLINE, HAIRLINE_STEP, partAt, WHORL } from "../body/scalp.ts";
 import { montgomeryField } from "./areola.ts";
 import { FACE_PAINT_ORIGIN, FACE_PAINT_SCALE } from "./complexion.ts";
+import { type Eyes, tearFilm } from "./eyes.ts";
 import { foreheadY } from "./facial.ts";
 import { garment } from "./garment.ts";
 import { perinealChart, VERGE_Z } from "./glutes.ts";
 import { StudioLighting } from "./light.ts";
 import { motionOutput, type N, tangentBasis, tsl, type Uniform } from "./nodes.ts";
 import { OFF_NAIL } from "./paint.ts";
-import { facet } from "./sunlight.ts";
+import { facet, reflection } from "./sunlight.ts";
 import {
   areolaPatch,
   areolaPlane,
@@ -72,6 +73,7 @@ const {
 
 /** How one person's skin looks. */
 export interface Look extends Relief {
+  eyes: Eyes;
   atlas: FaceAtlas;
   /** Relative lean mass from the fitted body, in [0, 1]. */
   muscle: Uniform<number>;
@@ -1412,6 +1414,8 @@ function areolaGain(look: Look, texture: N): N {
 /** One person's skin and training clothes, wherever `site` says a pixel lies on them. */
 export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPhysicalNodeMaterial {
   const material = new THREE.MeshPhysicalNodeMaterial();
+  const glint = property("vec3", "tearReflection");
+  (material as unknown as Record<string, N>).emissiveNode = glint;
   // Scans are read and noises worked out only where they show, so all of it is one run of code.
   settle(material, site, () => {
     const {
@@ -2826,6 +2830,44 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       fabricSlope.assign(mix(knitSlope.mul(0.75), sockSlope.mul(0.85), wornSocks));
     });
 
+    // Squeezing the outer orbicularis gathers short folds towards the
+    // temple. The crease above the margin unfolds as the eye looks down.
+    If(r.y.greaterThan(1.58).and(r.y.lessThan(1.62)).and(r.z.greaterThan(0.096)), () => {
+      const pose = r.x.greaterThan(0).select(look.eyes.left.pose, look.eyes.right.pose);
+      const x = abs(r.x).mul(1000).sub(31).toVar();
+      const h = r.y.mul(1000).sub(1602);
+      const span = smoothstep(16, 10, abs(x));
+      const arc = float(1).sub(x.mul(x).div(225)).max(0);
+      const crease = h.sub(2.5).sub(arc.mul(7.9)).sub(x.mul(0.095)).toVar();
+      const down = pose.x.mul(0.85).sub(pose.y.mul(230)).clamp(-0.4, 1);
+      const fold = tsl.exp(crease.mul(crease).mul(-0.72)).mul(span).mul(down);
+      const crow = h.sub(x.mul(0.082));
+      const run = smoothstep(11, 17, x).mul(smoothstep(31, 20, x));
+      const gather = run.mul(pose.w).mul(smoothstep(8, 2, abs(crow)));
+      const grooves = crow.mul(1.7).add(x.mul(0.47));
+      const gradient = fold.mul(crease).mul(-0.088).add(tsl.sin(grooves).mul(gather).mul(0.09));
+      skinBump.addAssign(site.poseSlope(vec3(0, gradient, 0)));
+      colour.mulAssign(fold.mul(0.038).add(tsl.cos(grooves).sub(1).mul(gather).mul(0.05)).add(1));
+    });
+    glint.assign(vec3(0));
+    const film = tearFilm(look.eyes, r);
+    If(film.x.greaterThan(0), () => {
+      // Pose the water normal in exactly the chart used by the underlying pores.
+      skinBump.assign(mix(skinBump, site.poseSlope(vec3(film.y, film.z, 0)), film.x));
+      skinCoat.assign(mix(skinCoat, 1, film.x));
+      skinRough.assign(mix(skinRough, 0.2, film.x));
+      filmRough.assign(mix(filmRough, 0.065, film.x));
+      // Water reflects the same window as the cornea. Preserve the bright
+      // specular edge even where the skin's diffuse light scatters laterally.
+      const normal = transformNormalToView(normalize(n0.sub(skinBump))).toVar();
+      const ray = tsl.positionViewDirection
+        .negate()
+        .reflect(normal)
+        .transformDirection(cameraWorldMatrix);
+      const facing = tsl.positionViewDirection.dot(normal).clamp();
+      glint.assign(reflection(ray, mix(0.032, 0.36, facing.oneMinus().pow(5))).mul(film.x));
+      colour.mulAssign(film.x.mul(-0.24).add(film.w.mul(0.045)).add(1));
+    });
     const bump = mix(skinBump, fabricSlope, cover).mul(nail.mul(0.92).oneMinus()).toVar();
     settled.normal.assign(
       transformNormalToView(normalize(n0.sub(bump.sub(n0.mul(dot(n0, bump)))))),

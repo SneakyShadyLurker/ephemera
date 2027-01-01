@@ -42,6 +42,7 @@ import type { DensePortrait } from "./body/dense.ts";
 import { type EditStatus, FigureEditor } from "./FigureEditor.tsx";
 import { FigureFacts, type Girths } from "./FigureFacts.tsx";
 import { FigurePlate } from "./FigurePlate.tsx";
+import type { DressingRoom, HairSession } from "./HairTools.tsx";
 import { applyPortraitFace } from "./match.ts";
 import { isFaceTakenByOther, PortraitPanel } from "./PortraitPanel.tsx";
 import type { FigurePerson } from "./people.ts";
@@ -456,7 +457,23 @@ function Sitting({
   const statuses = Array.from(edits.values());
   const needsReview = statuses.includes("review");
   const scroller = useRef<HTMLDivElement>(null);
+  const [styling, setStyling] = useState<{
+    session: HairSession;
+    prior: FigurePreview | null;
+  } | null>(null);
   const previewOrigin = useRef<{ fromEnd: number; trigger: HTMLElement } | null>(null);
+  const onAvailable = useCallback(
+    (open: boolean | null) => {
+      setAvailable(open);
+      if (open !== false) return;
+      // The editor already owns every staged stroke. Retire the broken
+      // preview so retry cannot restore the snapshot from entry into styling.
+      setStyling(null);
+      previewOrigin.current = null;
+      onPreview(null);
+    },
+    [onPreview],
+  );
   const nextFocusNonce = useRef(0);
   const [focusFace, setFocusFace] = useState<FaceFocus | null>(null);
   /** Set when this cast revision is rejected as missing/obsolete; retries reload the sheet instead of replaying 404s. */
@@ -849,10 +866,45 @@ function Sitting({
       saved === undefined ? undefined : precomputedHeads.get(portraitFaceKey(saved.coefficients));
     return applyPortraitFace(projected?.get(person.id) ?? person, saved, precomputed);
   });
+  // Keep the editors mounted, including unsaved edits on other members of
+  // a cast. The close-up and its tools belong only to the selected person.
+  const session = styling?.session;
+  const stylingHair =
+    session && available && shown.includes(session.person) && preview?.person === session.person;
+  const room: DressingRoom | null = stylingHair
+    ? {
+        session,
+        preview: (edits) => {
+          // The anatomy draft owns unsaved changes and protects them
+          // from navigation even while its panel is hidden.
+          session.stage(edits);
+          onPreview({ person: session.person, patch: session.patch(edits) ?? {} });
+        },
+        close: (edits) => {
+          if (!edits) session.stage(session.initial);
+          const next = edits && session.patch(edits);
+          onPreview(
+            edits ? (next ? { person: session.person, patch: next } : null) : styling.prior,
+          );
+          setStyling(null);
+          requestAnimationFrame(() => {
+            session.trigger.focus({ preventScroll: true });
+            session.trigger.scrollIntoView({ block: "center", behavior: "instant" });
+            const panel = scroller.current;
+            if (next && panel)
+              previewOrigin.current = {
+                trigger: session.trigger,
+                fromEnd: panel.scrollHeight - panel.scrollTop,
+              };
+          });
+        },
+      }
+    : null;
+  const viewing = stylingHair ? sitters.filter(({ id }) => id === session.person.id) : sitters;
   const label =
-    shown.length === 1
-      ? `Figure of ${shown[0]?.name ?? ""}, standing`
-      : `Figures of ${new Intl.ListFormat("en-GB").format(shown.map(({ name }) => name))}, standing side by side`;
+    viewing.length === 1
+      ? `Figure of ${viewing[0]?.name ?? ""}, standing`
+      : `Figures of ${new Intl.ListFormat("en-GB").format(viewing.map(({ name }) => name))}, standing side by side`;
   return (
     <div
       inert={leaving}
@@ -878,20 +930,31 @@ function Sitting({
         }
       />
       <div
-        className={`${FRAME} grid grid-cols-[minmax(0,1fr)] gap-5 pt-4 pb-6 desktop:h-[calc(100%-3rem)] desktop:grid-rows-[minmax(0,1fr)] desktop:grid-cols-[minmax(0,1fr)_20rem] desktop:gap-8 desktop:pt-6`}
+        className={`${FRAME} grid grid-cols-[minmax(0,1fr)] gap-5 pt-4 pb-6 desktop:h-[calc(100%-3rem)] desktop:grid-rows-[minmax(0,1fr)] ${stylingHair ? "" : "desktop:grid-cols-[minmax(0,1fr)_20rem]"} desktop:gap-8 desktop:pt-6`}
       >
         <FigurePlate
-          sitters={sitters}
+          sitters={viewing}
+          room={room}
           reading={reading}
           defaultMotion={figureMotion}
           defaultView={figureView}
           focusFace={focusFace}
-          onAvailable={setAvailable}
+          onAvailable={onAvailable}
           label={label}
           onBuilt={onBuilt}
-          className="h-[max(24rem,68dvh)] desktop:h-auto short:touch:h-[max(12rem,75dvh)]"
+          className={
+            stylingHair
+              ? "h-[max(18rem,calc(100dvh-6rem))] desktop:h-auto"
+              : "h-[max(24rem,68dvh)] desktop:h-auto short:touch:h-[max(12rem,75dvh)]"
+          }
         />
-        <aside className="grid min-h-0 scroll-pb-28 content-start gap-5 desktop:overflow-y-auto desktop:pr-1">
+        <aside
+          className={
+            stylingHair
+              ? "hidden"
+              : "grid min-h-0 scroll-pb-28 content-start gap-5 desktop:overflow-y-auto desktop:pr-1"
+          }
+        >
           {preview && shown.includes(preview.person) && (
             <div className="flex items-center justify-between gap-2 text-note desktop:hidden">
               <span className="truncate text-dusk">Previewing {preview.person.name}</span>
@@ -997,9 +1060,15 @@ function Sitting({
                     person={person}
                     refit={refit}
                     previewing={preview?.person === person}
+                    onStyle={(session) => {
+                      setStyling({ session, prior: preview });
+                      onPreview({ person, patch: session.patch(session.initial) ?? {} });
+                      reveal();
+                    }}
                     onPreview={
                       available
                         ? (patch, trigger) => {
+                            setStyling(null);
                             const panel = scroller.current;
                             // The facts above the editor change height as the preview loads.
                             previewOrigin.current =

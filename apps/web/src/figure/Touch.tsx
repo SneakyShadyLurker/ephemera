@@ -6,7 +6,7 @@ export const FIGURE_GESTURES =
 
 /** The mark never intercepts the hand. Its transform follows input without
  * running a React render on every move. Keyboard users aim the same ray. */
-export function Touch({ studio }: { studio: Studio | null }) {
+export function Touch({ studio, ready = true }: { studio: Studio | null; ready?: boolean }) {
   const tip = studio?.orbit.fingertip;
   // A streaming reply can move the chat band out of view, removing the
   // focused button without delivering blur or the matching keyup.
@@ -19,7 +19,9 @@ export function Touch({ studio }: { studio: Studio | null }) {
   const key = (event: KeyboardEvent<HTMLButtonElement>) => {
     const down = event.type === "keydown";
     if (down && (event.altKey || event.ctrlKey || event.metaKey)) return;
-    if (tip?.key(event.key, down, event.shiftKey)) {
+    // Keep the aim and keyboard focus while the new scalp is being fitted.
+    const waiting = !ready && (event.key === " " || event.key === "Enter");
+    if (waiting || tip?.key(event.key, down, event.shiftKey)) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -36,6 +38,7 @@ export function Touch({ studio }: { studio: Studio | null }) {
       <button
         type="button"
         aria-label="Touch figure"
+        aria-disabled={!ready}
         aria-description="Aim with the arrow keys. Hold Space to press and use the arrows to drag. Shift moves in finer steps."
         className="pointer-events-none absolute inset-x-3 top-3 z-(--z-raised) mx-auto w-fit rounded-lg bg-canvas px-3 py-1.5 text-note text-ink shadow-leaf not-focus-visible:sr-only"
         onFocus={() => tip?.aim(true)}
@@ -43,6 +46,7 @@ export function Touch({ studio }: { studio: Studio | null }) {
         onKeyDown={key}
         onKeyUp={key}
         onClick={() => {
+          if (!ready) return;
           tip?.key("Enter", true);
           tip?.key("Enter", false);
         }}

@@ -1,4 +1,5 @@
-import type { FigureHair } from "@ephemera/core";
+import { DRESSING_LIMITS, type FigureHair } from "@ephemera/core";
+import { clamp } from "./model.ts";
 import type { Vec } from "./vec.ts";
 
 /*
@@ -13,7 +14,37 @@ interface Tie {
   rise: number;
 }
 
-export function tieOf({ style, tie }: FigureHair, side: number): Tie {
+export function tieOf(hair: FigureHair, side: number) {
+  const { towards: base, rise } = placement(hair, side);
+  // The tie cannot sit below the nape. Give the editor the same usable
+  // range in millimetres, including when a saved offset is past the stop.
+  const minY = Math.max(-DRESSING_LIMITS.tieY, -66 - Math.round(base[1] * 1000));
+  const tieY = Math.max(minY, hair.dressing?.tieY ?? 0);
+  const towards: Vec = [
+    base[0] + (hair.dressing?.tieX ?? 0) / 1000,
+    base[1] + tieY / 1000,
+    base[2],
+  ];
+  return { towards, rise, base, minY, tieY };
+}
+
+/** A tap is absolute. A drag starts where the tie actually sits. */
+export function moveTie(hair: FigureHair, root: Vec, drag?: Vec) {
+  const { base, tieY, minY } = tieOf(hair, root[0] < 0 ? -1 : 1);
+  const x = drag ? (hair.dressing?.tieX ?? 0) + drag[0] : root[0] - Math.round(base[0] * 1000);
+  const y = drag ? tieY + drag[1] : root[1] - Math.round(base[1] * 1000);
+  return {
+    tieX: clamp(x, -DRESSING_LIMITS.tieX, DRESSING_LIMITS.tieX),
+    tieY: clamp(y, minY, DRESSING_LIMITS.tieY),
+  };
+}
+
+function placement({ style, tie }: FigureHair, side: number): Tie {
+  if (style === "Pinned waves") return { towards: [0.062 * side, 0.015, -0.076], rise: 0.03 };
+  if (style === "Waterfall ponytail") return { towards: [0, 0.061, -0.081], rise: 0.74 };
+  if (style === "Romantic bun") return { towards: [0.021, -0.034, -0.082], rise: 0.1 };
+  if (style === "French twist") return { towards: [-0.01, -0.021, -0.085], rise: 0 };
+  if (style === "Crown updo") return { towards: [0, 0.046, -0.081], rise: 0.15 };
   if (tie === "twintails") return { towards: [0.074 * side, 0.03, -0.036], rise: 0.35 };
   if (style === "High ponytail" || style === "Messy bun")
     return { towards: [0, 0.058, -0.075], rise: 0.55 };

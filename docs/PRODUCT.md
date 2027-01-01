@@ -427,6 +427,17 @@ person and keeps a matched portrait. Choose **From card** to restore
 the hairstyle or hair condition separately. Changing the cut replaces
 earlier styling adjustments, so choose the cut before fine-tuning it.
 
+Choose **Hair > Style hair on figure** for a close-up. Tap or drag a lock
+or choose a section by name from the tool menu. Use **Hair settings** to
+adjust the part, tie and fibre properties. **Done** adds your
+[styling](FIGURE.md#styling-a-lock) to the draft. **Apply** saves it.
+**Cancel** leaves the draft as it was when you opened the close-up.
+
+Open **Eyes** on the figure to squint, widen the eyes, wink on either
+side or try watery eyes and crying. Choose the person first in a group.
+Expressions last for this visit. **Natural** returns to the usual gaze
+and blinking as any remaining tears dry.
+
 Open **Facial features**, choose a region and move a slider to lock a feature.
 Sliders marked **Shift** start from the generated shape or matched portrait.
 A shift of zero keeps that shape. Choose **Reset** next to a feature to

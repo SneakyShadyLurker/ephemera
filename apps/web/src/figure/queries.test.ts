@@ -72,6 +72,17 @@ describe("the anatomy editor's unsaved edits", () => {
     expect(pruneRevertedOnFailure(back.dirty, back.reverted)).toEqual({});
   });
 
+  it("releases a reverted hairstyle so refreshed strokes can show through", () => {
+    const saved = { dressing: { part: 7, oil: 0.2 } };
+    const edit = { dirty: { dressing: { part: 12, oil: 0.2 } }, reverted: new Set<"dressing">() };
+    const back = { oil: 0.2, part: 7 };
+    expect(nextDirtyStateAfterEdit(edit, saved, "dressing", back, null).dirty).toEqual({});
+    const during = nextDirtyStateAfterEdit(edit, saved, "dressing", back, new Set(["dressing"]));
+    expect(pruneDirtyAfterSave(during.dirty, edit.dirty)).toEqual(saved);
+    expect(pruneDirtyAfterSave(during.dirty, {}, saved)).toEqual({});
+    expect(pruneDirtyAfterSave(during.dirty, saved)).toEqual({});
+  });
+
   it("send only what differs from the card, down to a volume of nothing", () => {
     const stated = draftFromSpec(specOf({ breasts: "1 mL combined" }));
     expect(diffToOverrides(stated, stated)).toBeNull();

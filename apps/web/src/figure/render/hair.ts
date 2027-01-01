@@ -1,6 +1,7 @@
 import type { FigureHair } from "@ephemera/core";
 import * as THREE from "three/webgpu";
-import { type GroomedHair, GUIDE_POINTS, isGathered, isWet, MOBILE } from "../body/groom.ts";
+import { fibreOf, MECHANICS } from "../body/fibre.ts";
+import { type GroomedHair, GUIDE_POINTS, isGathered, MOBILE } from "../body/groom.ts";
 import { GRAVITY } from "../sim/tissue.ts";
 import { blank } from "./blank.ts";
 import { motionOutput, type N, tsl } from "./nodes.ts";
@@ -80,7 +81,7 @@ class HairVolume {
 /** A workgroup owns an entire guide. Only its centreline is simulated. The rest
  * curl, crossovers, loose ends and root bindings are shared by all draw passes. */
 export class HairDynamics {
-  readonly guides: import("./pick.ts").Guides | null;
+  readonly guides: import("./pick.ts").Guides;
   private readonly brush = uniform(new THREE.Vector4());
   private readonly stroke = uniform(new THREE.Vector3());
 
@@ -128,11 +129,13 @@ export class HairDynamics {
     own: THREE.StorageBufferAttribute,
   ) {
     const { points, spines, locks, bindings } = plan;
-    const wet = isWet(hair);
+    const fibre = fibreOf(hair);
     const nodes = spines.length / 4;
     this.offsetBase = uniform(locks.length / 4, "uint");
-    this.wet = uniform(wet ? 1 : 0);
-    this.roughness = uniform((hair.locks ? 1.65 : 1 + 0.75 * hair.curl) * (wet ? 0.66 : 1));
+    this.wet = uniform(fibre.moisture);
+    this.roughness = uniform(
+      (hair.locks ? 1.65 : 1 + 0.75 * hair.curl) * (1 - 0.31 * fibre.moisture - 0.14 * fibre.oil),
+    );
     this.taperAt = uniform(0.9);
     this.rootFade = uniform(Math.min(0.39, 0.006 / hair.length));
     this.cropped = hair.length < 0.03;
@@ -146,11 +149,23 @@ export class HairDynamics {
     };
     const data = (a: Float32Array<ArrayBuffer>) =>
       storage(hold(new THREE.StorageBufferAttribute(a, 4)), "vec4").toReadOnly();
-    const rest = data(spines);
+    // Append material properties, keeping the solve within its existing
+    // storage budget. All lanes in the workgroup share one fibre.
+    const packed = new Float32Array(spines.length + plan.mechanics.length);
+    packed.set(spines);
+    packed.set(plan.mechanics, spines.length);
+    const rest = data(packed);
+    const materialBase = uniform(nodes, "uint");
     const curl = data(locks);
     this.links = data(bindings);
     const liveGuides = hold(blank(renderer, nodes));
-    this.guides = this.pinned ? null : { rest: spines, current: liveGuides, bounds };
+    this.guides = {
+      rest: spines,
+      current: liveGuides,
+      bounds,
+      sites: plan.sites,
+      pinned: this.pinned,
+    };
     const current = storage(liveGuides, "vec4");
     const velocity = storage(hold(blank(renderer, nodes)), "vec4");
     const delta = hold(blank(renderer, nodes));
@@ -165,8 +180,6 @@ export class HairDynamics {
     const skin = storage(surface.position, "vec4").toReadOnly();
     const normals = storage(surface.normal, "vec4").toReadOnly();
     const wind = hair.condition === "Breezy" || hair.condition === "Wind and rain";
-    const braid = hair.tie === "braid" || hair.tie === "braids" || hair.locks;
-    const curliness = hair.curl;
     const origin = (p: N) => transform(this.head, p);
     const local = (p: N) => transform(this.inverse, p);
     const reset = this.valid.lessThan(0.5);
@@ -205,11 +218,16 @@ export class HairDynamics {
       )
         .add(CELLS)
         .toVar();
-      const v = velocity.element(id).xyz.mul(FIXED).toVar();
-      atomicAdd(add.element(cell), uint(1));
-      atomicAdd(add.element(cell.add(CELLS)), uint(int(v.x)));
-      atomicAdd(add.element(cell.add(CELLS * 2)), uint(int(v.y)));
-      atomicAdd(add.element(cell.add(CELLS * 3)), uint(int(v.z)));
+      // Single fibres feel the neighbouring bundles but contribute
+      // negligible volume of their own.
+      const speed = velocity.element(id).toVar();
+      If(speed.w.lessThan(0.5), () => {
+        const v = speed.xyz.mul(FIXED).toVar();
+        atomicAdd(add.element(cell), uint(1));
+        atomicAdd(add.element(cell.add(CELLS)), uint(int(v.x)));
+        atomicAdd(add.element(cell.add(CELLS * 2)), uint(int(v.y)));
+        atomicAdd(add.element(cell.add(CELLS * 3)), uint(int(v.z)));
+      });
       return undefined;
     })().compute(nodes, [128]);
     // Resolve writes the 3D hair density/velocity volume and immediately zeroes all 5 grid
@@ -235,6 +253,10 @@ export class HairDynamics {
       const j = localId.x;
       const i0 = id.sub(min(j, uint(1))).toVar();
       const i2 = id.add(min(uint(LAST).sub(j), uint(1))).toVar();
+      const base = materialBase.add(id.div(GUIDE_POINTS).mul(MECHANICS / 4)).toVar();
+      const elastic = rest.element(base).toVar();
+      const losses = rest.element(base.add(1)).toVar();
+      const surfaceForces = rest.element(base.add(2)).toVar();
       const target = rest.element(id).toVar();
       const mobility = fract(target.w).div(MOBILE).toVar();
       const gap = floor(target.w).mul(1e-4).toVar();
@@ -269,21 +291,19 @@ export class HairDynamics {
       const pressure = vec3(gradient(1, 0, 0), gradient(0, 1, 0), gradient(0, 0, 1)).clamp(-1, 1);
       const h = this.step;
       const dt2 = h.mul(h).toVar();
-      const compliance = float(braid ? 0.00000008 : 0.0000003 + curliness * 0.000002)
-        .div(dt2)
-        .toVar();
-      const weight = wet ? 1.18 : 1;
-      // The groom already hangs under gravity at rest. Rotate its rest load
-      // out of the restoring force so a bow or tilt can change the drape.
-      const gravity = vec3(0, -GRAVITY * weight, 0).add(carried(vec3(0, GRAVITY * 0.95, 0)));
+      const compliance = elastic.x.div(dt2).toVar();
+      // The standing groom already hangs under its own weight. Subtract
+      // that preload in the carried frame, leaving wet lengths less lifted.
+      const gravity = vec3(0, -GRAVITY, 0).add(carried(vec3(0, losses.w.mul(GRAVITY), 0)));
+      // At the edge of a damp lock surface tension attracts its neighbours.
+      // In a dense cell pressure wins. Static charge separates dry ends.
+      const packed = smoothstep(0.028, 0.22, crowd.w);
+      const attraction = surfaceForces.y.mul(packed.oneMinus());
+      const repulsion = surfaceForces.x.mul(packed).add(surfaceForces.z.mul(tail));
       const force = gravity
-        .sub(
-          turn(this.head, pressure)
-            .mul(this.valid)
-            .mul(braid ? 0.08 : wet ? 0.34 : 1.65),
-        )
+        .add(turn(this.head, pressure).mul(attraction.sub(repulsion)).mul(this.valid))
         .toVar();
-      const stiffness = float(braid ? 17 : wet ? 19 : 26 + curliness ** 2 * 88)
+      const stiffness = elastic.z
         // Shoulder support adds a 6 rad/s spring to loose lengths. A tail hangs from its tie.
         .add(drape.mul(this.gathered ? 6 : 36))
         .add(mobility.oneMinus().mul(470))
@@ -302,27 +322,18 @@ export class HairDynamics {
           .mul(0.65)
           .add(sin(this.gustPhase.y.add(old.x.mul(13))).mul(0.21))
           .add(1);
-        const air = vec3(3.2, 0.42, -1.65)
-          .mul(gust)
-          .mul(wet ? 0.62 : 1)
-          .mul(tail)
-          .toVar();
+        const air = vec3(3.2, 0.42, -1.65).mul(gust).mul(elastic.w).mul(tail).toVar();
         force.addAssign(air);
         // Start near the wind-deflected equilibrium, even for a still portrait.
         If(reset, () => {
           pos.addAssign(limit(air.div(stiffness).mul(0.52), float(0.08)).mul(alpha));
         });
       }
-      const damping = exp(h.mul(wet ? -5.8 : braid ? -3.2 : -4.25)).toVar();
+      const damping = exp(h.mul(losses.x).negate()).toVar();
       const frameTime = max(h.mul(float(this.steps)), 1e-6).toVar();
       const maxSpeed = float(3.4);
-      const bendWeight = alpha.mul(braid ? 0.285 : 0.12 + curliness * 0.12);
-      const drag = crowd.w
-        .mul(6)
-        .clamp(0, 1)
-        .mul(h)
-        .mul(this.valid)
-        .mul(wet ? 13 : 7);
+      const bendWeight = alpha.mul(elastic.y);
+      const drag = crowd.w.mul(6).clamp(0, 1).mul(h).mul(this.valid).mul(losses.y);
       const left = chain.element(j.sub(min(j, uint(1))));
       const right = chain.element(j.add(min(uint(LAST).sub(j), uint(1))));
       const here = chain.element(j);
@@ -434,7 +445,7 @@ export class HairDynamics {
                 .and(penetration.greaterThan(0)),
               () => {
                 corrected.addAssign(away.mul(penetration).mul(yields));
-                slip.assign(0.62);
+                slip.assign(losses.z);
                 contactVelocity.assign(travel.div(frameTime));
               },
             );
@@ -450,7 +461,7 @@ export class HairDynamics {
         },
       );
       current.element(id).assign(vec4(pos, 1));
-      velocity.element(id).assign(vec4(speed, 0));
+      velocity.element(id).assign(vec4(speed, surfaceForces.w));
       const delta = local(pos).sub(target.xyz).toVar();
       movement.element(id).assign(vec4(delta, 0));
       return undefined;
