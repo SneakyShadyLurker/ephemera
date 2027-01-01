@@ -296,10 +296,7 @@ kind tag (Scenarios have no figures). Groups stand side by side at true
 relative heights, and you can view everyone together or individually. Figures
 read from the card's [cast sheet](#cast). If the card has not been read yet or
 changed since, the page offers to read it first. The body model covers
-adults. The sheet needs a stated adult age and an adult appearance.
-If the sheet repeats the same year or the saved age came from an older
-fit, the figure extraction model reads apparent age directly from the card. Until
-both readings are clear, the page shows text. In a mixed group
+adults (18 or older on the cast sheet). In a mixed group
 you can view and edit the other figures. Reading measurements or scanning
 faces from the whole card needs a complete cast. The figure appears once its
 measurements and first simulated frame are ready. The panel beside the 3D

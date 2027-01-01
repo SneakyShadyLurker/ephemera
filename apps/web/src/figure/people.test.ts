@@ -67,32 +67,19 @@ describe("the people with a figure", () => {
     },
   );
 
-  it("include an adult with the edits made to their figure", () => {
+  it("include an adult with the edits made to their figure, regardless of cast sight estimate", () => {
     const entry = entryOf(1, { age: "24" });
     const saved = savedOf([entry], [{ overrides: { age: 28, height: 175 } }]);
     expect(figurePeople(castOf(entry), saved, tags)).toMatchObject([
       { id: entry.id, spec: { age: 28, height: 175, statedAdult: true } },
     ]);
     expect(figurePeople({ ...castOf(entry), current: false }, saved, tags)).toEqual([]);
-    const refused = { ...saved, profile: null, ageConflictRevision: 7 };
-    expect(figurePeople(castOf(entry), refused, tags)).toEqual([]);
-  });
-
-  it("wait for an apparent age read from this very card where the cast only copied the year", () => {
-    const entry = entryOf(1, { age: "24" }, "24");
-    const read = (ageSource?: string) =>
-      figurePeople(
-        castOf(entry),
-        savedOf(
-          [entry],
-          [{ extracted: { name: "Mara", age: 24, ...(ageSource && { ageSource }) } }],
-        ),
-        tags,
-      );
-    expect(figurePeople(castOf(entry))).toEqual([]);
-    expect(read()).toEqual([]);
-    expect(read("b".repeat(64))).toEqual([]);
-    expect(read(FINGERPRINT)).toHaveLength(1);
+    for (const visible of ["late teens", "18", ""]) {
+      const eighteen = entryOf(1, { age: "18" }, visible);
+      expect(figurePeople(castOf(eighteen)), visible).toMatchObject([
+        { id: eighteen.id, spec: { age: 18, statedAdult: true } },
+      ]);
+    }
   });
 
   it("keep their own edits when a neighbour has no figure", () => {
@@ -273,25 +260,13 @@ it("shows what the story changed once it is seen, and leaves the card's figure a
 });
 
 describe("a chat's figures", () => {
-  const pair = { cast: 2, conflicting: 0, confirmed: 2, current: true, readable: true };
+  const pair = { cast: 2, excluded: 0, current: true };
   it.each([
     ["everyone is measured", {}, "ready"],
     ["the measurements are missing or old", { current: false }, "unread"],
-    [
-      "no model can measure, but the page can estimate",
-      { current: false, readable: false },
-      "unread",
-    ],
-    ["one of them is no adult by the card", { conflicting: 1, confirmed: 1 }, "none"],
-    ["the same, unmeasured", { conflicting: 1, confirmed: 1, current: false }, "none"],
-    ["an age is still open and a model can read it", { confirmed: 1, current: false }, "unread"],
-    [
-      "an age is still open and nothing can",
-      { confirmed: 1, current: false, readable: false },
-      "none",
-    ],
-    ["an age is open again after an edit to the card", { confirmed: 1 }, "unread"],
-    ["the card names nobody", { cast: 0, confirmed: 0 }, "none"],
+    ["one of them is no adult by the card", { excluded: 1 }, "none"],
+    ["the same, unmeasured", { excluded: 1, current: false }, "none"],
+    ["the card names nobody", { cast: 0 }, "none"],
   ] as const)("when %s", (_, change, status) => {
     expect(chatFigureStatus({ ...pair, ...change })).toBe(status);
   });

@@ -10,7 +10,7 @@ import {
   notebookFigureChanges,
 } from "./developments.ts";
 import { HAIR_STYLES } from "./hair.ts";
-import { cardHasFigures, figureAgeConflict, readAppearance, readFigure } from "./read.ts";
+import { canShowCastFigure, cardHasFigures, readAppearance, readFigure } from "./read.ts";
 import { breastVolumeFor, type FigureSpec, sideOf } from "./spec.ts";
 
 type Looks = Partial<CastAnchor>;
@@ -65,138 +65,42 @@ describe("the age", () => {
   });
 });
 
-/*
- * Nobody who is or looks under age has a figure. Each phrase below is one that a card
- * could use, so this table is complete rather than short.
- */
 describe("adults only", () => {
-  const conflict = (looks: Looks, visible = "late twenties", seen: Looks = {}) =>
-    figureAgeConflict({
-      ...person(looks),
-      id: "one",
-      role: "principal",
-      aka: [],
-      known: { age: visible, ...seen },
-    });
+  it("allows any cast entry stating an adult age (18 or older), regardless of cast sight estimate", () => {
+    for (const age of [
+      "18",
+      "18 years old",
+      "18-year-old",
+      "18 y/o",
+      "18 y.o.",
+      "aged 18",
+      "eighteen",
+      "19",
+      "24",
+      "18-20",
+      "18 to 20",
+      "late twenties",
+      "in her forties",
+      "early 20s",
+      "300",
+    ]) {
+      expect(canShowCastFigure(person({ age })), age).toBe(true);
+    }
+  });
 
-  it("refuses an age that is missing, in doubt or under 18, stated or by sight", () => {
+  it("refuses cast entries whose stated age is missing or under 18", () => {
     for (const age of [
       "",
       "17",
       "14",
+      "17-20",
       "late teens",
       "16, looks 25",
       "25, looks 16",
-      "about 21",
       "30 months",
-    ])
-      expect(conflict({ age }), age).toBe("age");
-    for (const visible of ["", "14", "late teens", "young", "19 but looks 14"])
-      expect(conflict({ age: "24" }, visible), visible).toBe("age");
-  });
-
-  it("refuses a body of 19 that looks under age", () => {
-    for (const build of [
-      "petite, looks about 14",
-      "appears to be sixteen",
-      "those of a 15-year-old",
-      "apparent age: 17",
-      "child-sized",
-      "braids, preteen appearance",
-      "looks no older than fourteen",
-      "looks like she's 14",
-      "could pass for 14",
-      "looks between 13 and 15",
-      "looks 14 in person",
-      "looks like a middle schooler",
-      "looks like a kid",
-      "looks like a small child",
-      "pubescent build",
-      "childish body",
-      "looks five years younger",
-      "looks like a high school student",
-      "looks 12ish",
-      "typical of preteens",
-      "juvenile build",
-      "petite, looks underaged",
-      "under aged body",
-      "preadolescent build",
-      "often mistaken for 15",
-      "could be taken for fourteen",
-      "looks like an 8th grader",
-      "looks like a schoolkid",
-      "acne scars from her teens, still looks 16",
-      "indistinguishable from a child",
-      "having a child's proportions",
-      "slight body unchanged since her early teens",
-      "looks like a student from middle school",
-      "people mistake her for 15",
-      "could have passed for 14",
-      "looks young, maybe 15",
-      "looks barely over twelve",
-      "petite, stopped aging at 14",
-      "body frozen at 15",
-      "slight, never hit puberty",
-      "pre puberty body",
-      "body stuck in early adolescence",
-      "shota build",
-      "unchanged since she was thirteen",
-      "after having child-like proportions",
-      "looks like she's still in junior high",
-      "looks like she belongs in 7th grade",
-      "looks like she is in seventh grade",
-      "the figure of a girl of 13",
-      "looks half her age",
-      "looks a decade younger",
-      "small, still going through puberty",
-      "slight build, in the middle of puberty",
-      "looks younger than her age",
-      "looks a couple of years younger",
-      "looks a few years younger",
-      "looks years younger",
-      "looks younger than her years",
-      "looks a lot younger",
-      "slight, barely fourteen",
-      "youthful, maybe 15",
-      "petite, no older than 15",
-      "looks 14 in photos",
-      "tied in two buns, still looks 14",
-      "looks seventeen with a scar under one eye",
-      "hasn't aged in ten years",
-    ])
-      expect(conflict({ age: "19", build }), build).toBe("build");
-  });
-
-  it("reads every look, not the build alone", () => {
-    for (const field of ["height", "face", "eyes", "skin", "hair", "breasts"] as const)
-      expect(conflict({ age: "19", [field]: "looks about 14" })).toBe(field);
-    // What the player sees of someone counts beside what the card says of them.
-    expect(conflict({ age: "19" }, "late twenties", { build: "looks about 14" })).toBe("build");
-  });
-
-  it("keeps an adult of 38 whose looks mention children, youth or numbers", () => {
-    for (const build of [
-      "faint stretch marks from 2 children",
-      "soft belly after three kids",
-      "curvy, hips widened by 2 children",
-      "acne scars from her teens",
-      "ex high school swimmer, broad shoulders",
-      "visibly defined six-pack",
-      "looks black with 2 silver streaks",
-      "breasts soft from nursing her children",
-      "filled out after puberty",
-      "freckles since childhood",
-      "hasn't aged in ten years",
-      "scar from seventh grade",
-      "looks half her age",
-      "looks two decades younger",
-      "looks windswept, tied in 2 buns",
-      "small scar under one eye",
-      "looks rugged, 3 day stubble",
-      "visibly pregnant, 6 months along",
-      "petite, size 12, 16% body fat",
-    ])
-      expect(conflict({ age: "38", build }), build).toBeUndefined();
+    ]) {
+      expect(canShowCastFigure(person({ age })), age).toBe(false);
+    }
   });
 });
 

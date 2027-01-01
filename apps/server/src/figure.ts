@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import {
   type CallAccounting,
   type CastSheet,
-  type CastSheetEntry,
   type CharacterCard,
   canShowCastFigure,
   cardHasFigures,
   castFingerprintInput,
   castKey,
+  clampFigureExtractAnswer,
   duplicateExtractedNames,
   FIGURE_PROFILE_VERSION,
   type FigureAnalyzeRequest,
@@ -15,7 +15,6 @@ import {
   type FigureProfile,
   type FigureRefusal,
   type FigureSubjectProfile,
-  figureAgeConflict,
   figureAnalyzeRequestSchema,
   figureCardAppearance,
   figureExtractAnswerSchema,
@@ -28,7 +27,6 @@ import {
   matchExtractedSubjects,
   mergeUserOverrides,
   notebookFigureChanges,
-  readFigureModelAnswer,
   rebindProfileToSheet,
   reconcilePriorSubjects,
   remapJobExtractions,
@@ -78,11 +76,7 @@ type AnalyzeOutcome = ({ ok: true; profile: FigureProfile | null } | Refused) & 
 interface ExtractionSource {
   sheet: CastSheet;
   appearanceHash: string;
-  pending: ReadonlySet<string>;
 }
-
-const needsAgeReading = (entry: CastSheetEntry, pending: ReadonlySet<string>) =>
-  pending.has(entry.id) || !canShowCastFigure(entry);
 
 /** Coalesce only calls for the same card, cast revision, appearance and names. */
 const jobsOf = perUserMap<{ seq: number; outcome: Promise<AnalyzeOutcome> }>();
@@ -99,13 +93,6 @@ const sha256 = (text: string) => createHash("sha256").update(text).digest("hex")
 const isCurrentSheet = (sheet: CastSheet, card: CharacterCard) =>
   sheet.fingerprint === sha256(castFingerprintInput(card));
 
-// An incompatible measurement invalidates the fit for this particular
-// reading. Keep the subjects (including edits and portrait coefficients)
-// intact for reconciliation after a new reading. Domain separation keeps
-// this digest distinct from the digest of any usable set of measurements.
-const incompatibleFit = (sheet: CastSheet) =>
-  sha256(JSON.stringify(["figure.age", sheet.fingerprint, sheet.revision]));
-
 const subjectParams = zValidator(
   "param",
   z.object({ characterId: z.uuid(), subjectId: z.uuid() }),
@@ -117,7 +104,6 @@ const REFUSAL_STATUSES = {
   not_found: 404,
   cast_missing: 409,
   figure_failed: 409,
-  figure_age_conflict: 409,
 } as const satisfies RefusalStatuses<FigureRefusal>;
 
 export function createFigureApi(deps: ModelRouteDeps) {
@@ -144,30 +130,13 @@ export function createFigureApi(deps: ModelRouteDeps) {
       figureCardAppearance(card, sheet.entries),
       stored?.appearanceHash,
     );
-    // A repeated year or an old fitted age can be measured, but cannot
-    // open the Studio or be edited before that measurement succeeds.
-    const matched =
-      source.matches && stored ? reconcilePriorSubjects(sheet.entries, stored.subjects, true) : [];
-    const visible = new Set<string>();
-    const pending = new Set<string>();
-    for (const [i, entry] of sheet.entries.entries()) {
-      if (
-        canShowCastFigure(entry, {
-          fingerprint: sheet.fingerprint,
-          extracted: matched[i]?.extracted,
-        })
-      )
-        visible.add(entry.id);
-      else if (figureAgeConflict(entry) === undefined) pending.add(entry.id);
-    }
-    if (!visible.size && !pending.size) return null;
+    const visible = new Set(sheet.entries.filter(canShowCastFigure).map((entry) => entry.id));
+    if (!visible.size) return null;
     return {
       sheet,
       stored,
       visible,
-      pending,
-      complete: visible.size + pending.size === sheet.entries.length,
-      ageConflict: stored?.appearanceHash === incompatibleFit(sheet),
+      complete: visible.size === sheet.entries.length,
       // Read only when returning the view. Neither the extraction job nor
       // the persisted profile takes any of the character's notebook.
       memoryView: () => {
@@ -192,14 +161,6 @@ export function createFigureApi(deps: ModelRouteDeps) {
     appearance: ReturnType<typeof currentAppearance>,
   ) => {
     if (appearance === null) return { profile: null, current: false, appearanceHash: null };
-    if (appearance.ageConflict) {
-      return {
-        profile: null,
-        current: false,
-        appearanceHash: null,
-        ageConflictRevision: appearance.sheet.revision,
-      };
-    }
     const current =
       profile !== null &&
       (profile.appearanceHash === appearance.appearanceHash ||
@@ -228,13 +189,10 @@ export function createFigureApi(deps: ModelRouteDeps) {
         : undefined;
     return {
       profile: rebound?.profile ?? profile,
-      ...(rebound?.changed && appearance.complete && !appearance.pending.size
-        ? { needsSave: true }
-        : {}),
+      ...(rebound?.changed && appearance.complete ? { needsSave: true } : {}),
       current,
       appearanceHash: appearance.appearanceHash,
       ...appearance.memoryView(),
-      ...(appearance.pending.size ? { pendingAgeIds: [...appearance.pending] } : {}),
     };
   };
 
@@ -311,33 +269,20 @@ export function createFigureApi(deps: ModelRouteDeps) {
         instructions: job.instructions,
         message: job.message,
         room: job.room,
-        // A conflict is a final answer. Never ask for a retry that could obscure it.
-        schema: figureExtractAnswerSchema.nullable(),
-        clamp: (value) => readFigureModelAnswer(value, job.sheet.entries),
+        schema: figureExtractAnswerSchema,
+        clamp: clampFigureExtractAnswer,
         correct: (value) => {
-          if (value === null) return null;
           const dups = duplicateExtractedNames(value.subjects);
           const matched = matchExtractedSubjects(job.sheet.entries, value.subjects);
           const missing = job.sheet.entries
             .filter((_, i) => matched[i] === undefined)
             .map((e) => e.anchor.name);
-          const missingAges = job.sheet.entries
-            .filter(
-              (entry, i) =>
-                matched[i] && matched[i]?.age === undefined && needsAgeReading(entry, job.pending),
-            )
-            .map((entry) => entry.anchor.name);
           const issues: string[] = [];
           if (dups.length > 0) {
             issues.push(`duplicate subject(s): ${dups.join(", ")}`);
           }
           if (missing.length > 0) {
             issues.push(`omitted or unmatched subject(s): ${missing.join(", ")}`);
-          }
-          if (missingAges.length > 0) {
-            issues.push(
-              `missing apparent age in years from the card for ${missingAges.join(", ")}`,
-            );
           }
           if (!issues.length) return null;
           return `Your answer had ${issues.join("; ")}. Return exactly one entry for each subject in the cast list.`;
@@ -358,17 +303,6 @@ export function createFigureApi(deps: ModelRouteDeps) {
         nowAppearance.sheet.fingerprint !== job.sheet.fingerprint
       ) {
         return { ok: true, profile: latest };
-      }
-      if (nowAppearance.ageConflict) return { ok: false, error: "figure_age_conflict" };
-      if (answered.value === null) {
-        if (nowAppearance.sheet.revision !== job.sheet.revision) {
-          return { ok: true, profile: latest };
-        }
-        user.stores.figureProfiles.put(characterId, {
-          appearanceHash: incompatibleFit(job.sheet),
-          subjects: latest?.subjects ?? [],
-        });
-        return { ok: false, error: "figure_age_conflict" };
       }
       const entries = nowAppearance.sheet.entries;
       if (entries.length !== job.sheet.entries.length) {
@@ -397,7 +331,7 @@ export function createFigureApi(deps: ModelRouteDeps) {
       const subjects: FigureSubjectProfile[] = [];
       for (const [idx, entry] of entries.entries()) {
         const fresh = extractedPerEntry[idx];
-        if (!fresh || (fresh.age === undefined && needsAgeReading(entry, nowAppearance.pending))) {
+        if (!fresh) {
           return { ok: false, error: "figure_failed" };
         }
         // One-time readings fill gaps without changing a fitted body.
@@ -427,11 +361,6 @@ export function createFigureApi(deps: ModelRouteDeps) {
             }
             extracted.intimate = { ...extracted.intimate, nipples: mergedNipples };
           }
-        }
-        if (fresh.age !== undefined && (!saved || nowAppearance.pending.has(entry.id))) {
-          extracted.name = fresh.name;
-          extracted.age = fresh.age;
-          extracted.ageSource = nowAppearance.sheet.fingerprint;
         }
         subjects.push(
           resolveFigureSubject({
@@ -475,7 +404,7 @@ export function createFigureApi(deps: ModelRouteDeps) {
     user: UserInstance,
     characterId: string,
     card: CharacterCard,
-    { sheet, appearanceHash, pending }: ExtractionSource,
+    { sheet, appearanceHash }: ExtractionSource,
     request: FigureAnalyzeRequest & { model: string },
     signal: AbortSignal,
   ): Promise<{ ok: true; outcome: Promise<AnalyzeOutcome> } | Refused> {
@@ -527,7 +456,6 @@ export function createFigureApi(deps: ModelRouteDeps) {
           room,
           appearanceHash,
           sheet,
-          pending,
           force: request.force === true,
         }),
       };
@@ -561,19 +489,10 @@ export function createFigureApi(deps: ModelRouteDeps) {
         if (!appearance?.complete) {
           return c.json({ error: "cast_missing" as const }, 409);
         }
-        if (appearance.ageConflict) return c.json({ error: "figure_age_conflict" as const }, 409);
-        if (
-          (request.model === undefined || !card.description.trim()) &&
-          (appearance.pending.size ||
-            (request.force && appearance.sheet.entries.some((entry) => !canShowCastFigure(entry))))
-        ) {
-          return c.json({ error: "cast_missing" as const }, 409);
-        }
         const { sheet, appearanceHash, stored, matches: storedMatches } = appearance;
         if (
           stored !== null &&
           storedMatches &&
-          !appearance.pending.size &&
           stored.subjects.length === sheet.entries.length &&
           !request.force &&
           (request.model === undefined || stored.subjects.every(hasFigureExtraction))
@@ -684,9 +603,6 @@ export function createFigureApi(deps: ModelRouteDeps) {
         if (card === undefined) return notFound(c);
         const appearance = currentAppearance(user, characterId, card);
         if (appearance === null) return c.json({ error: "cast_missing" as const }, 409);
-        // A refresh in another tab can invalidate the fit. Use the same
-        // reload path as any other superseded edit, including portrait writes.
-        if (appearance.ageConflict) return conflict(c, appearance.stored?.revision ?? 0);
         const { sheet, appearanceHash } = appearance;
         const targetIndex = sheet.entries.findIndex((e) => e.id === subjectId);
         if (targetIndex < 0) return notFound(c);

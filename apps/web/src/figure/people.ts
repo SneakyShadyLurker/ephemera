@@ -60,7 +60,6 @@ export function figurePeople(
   appearance = "",
 ): FigurePerson[] {
   if (!response?.current || !response.sheet) return [];
-  if (profileResponse?.ageConflictRevision === response.sheet.revision) return [];
   const cast = response.sheet.entries;
   // Both the stored key and the identity match use the complete cast.
   // Selecting a subset first could give it a hidden neighbour's edits.
@@ -71,14 +70,8 @@ export function figurePeople(
       : figureSource(cast, cardTags, appearance, profile?.appearanceHash);
   const appearanceHash = source?.appearanceHash;
   const profileMatches = profile !== null && (source?.matches ?? profileResponse?.current === true);
-  const { fingerprint, characterId } = response.sheet;
-  const measured =
-    profileMatches && profile ? reconcilePriorSubjects(cast, profile.subjects, true) : [];
-  const entries = cast.filter(
-    (entry, i) =>
-      !profileResponse?.pendingAgeIds?.includes(entry.id) &&
-      canShowCastFigure(entry, { fingerprint, extracted: measured[i]?.extracted }),
-  );
+  const { characterId } = response.sheet;
+  const entries = cast.filter(canShowCastFigure);
   if (entries.length === 0) return [];
   const person = (entry: CastSheetEntry, profileSubject?: FigureSubjectProfile): FigurePerson => {
     const body = profileSubject
@@ -226,25 +219,16 @@ export function currentFigures(
  */
 export function chatFigureStatus({
   cast,
-  conflicting,
-  confirmed,
+  excluded,
   current,
-  readable,
 }: {
   /** How many people the card has. */
   cast: number;
-  /** How many of them have no adult age, or conflicting ones. */
-  conflicting: number;
-  /** How many the saved readings confirm as adults. */
-  confirmed: number;
+  /** How many of them have no adult age. */
+  excluded: number;
   /** The saved profile measures the card as it is. */
   current: boolean;
-  /** A model can read the card for the ages still open. */
-  readable: boolean;
 }): "ready" | "unread" | "none" {
-  if (cast === 0 || conflicting > 0) return "none";
-  const everyone = confirmed === cast;
-  if (current && everyone) return "ready";
-  // A profile can outlive an age read from older words of the card: its page reads that again.
-  return everyone || readable ? "unread" : "none";
+  if (cast === 0 || excluded > 0) return "none";
+  return current ? "ready" : "unread";
 }

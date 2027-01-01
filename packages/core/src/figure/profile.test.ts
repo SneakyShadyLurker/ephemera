@@ -15,7 +15,6 @@ import {
   matchExtractedSubjects,
   mergeUserOverrides,
   profileToFigureSpec,
-  readFigureModelAnswer,
   rebindProfileToSheet,
   reconcilePriorSubjects,
   remapJobExtractions,
@@ -94,25 +93,6 @@ describe("the reading of a card", () => {
         skin: { tone: 1 },
       },
     ]);
-  });
-
-  it("refuses a figure when the model reads anybody of the card as under age", () => {
-    const elin = { ...entryOf(1, "Elin Varga"), aka: ["Elle"] };
-    const group = [elin, entryOf(2, "Teodor Varga", {}, "male")];
-    const read = (cast: CastSheetEntry[], ...subjects: { name: string; age: unknown }[]) =>
-      readFigureModelAnswer({ subjects }, cast);
-    // `null` refuses the card. `undefined` is an answer nobody can use, and asks again.
-    expect(read([elin], { name: "Élin", age: 14 })).toBeNull();
-    expect(read([elin], { name: "Elin Varga", age: "17-20" })).toBeNull();
-    expect(read([elin], { name: "Elin Varga", age: 29 }, { name: "ÉLLE", age: 14 })).toBeNull();
-    expect(read(group, { name: "Elin", age: 14 }, { name: "Teodor", age: 34 })).toBeNull();
-    expect(read([elin], { name: "Elin Varga", age: "unknown" })).toBeUndefined();
-    expect(readFigureModelAnswer(null)).toBeUndefined();
-    // Somebody the cast does not know says nothing about it.
-    expect(read([elin], { name: "Anna Varga", age: 6 })).toEqual({ subjects: [] });
-    expect(read([elin], { name: "Elin Varga", age: "late twenties" })).toMatchObject({
-      subjects: [{ age: 28 }],
-    });
   });
 });
 

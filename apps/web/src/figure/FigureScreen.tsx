@@ -4,12 +4,10 @@ import {
   type FigurePortraitFace,
   type FigureProfileResponse,
   type FigureUserOverrides,
-  figureAgeConflict,
   figureModelOf,
   figureReasoningOf,
   hasFigureExtraction,
   portraitFaceKey,
-  readFigureAge,
 } from "@ephemera/core";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -21,14 +19,12 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { clearOnPageHide } from "@/lib/pagehide.ts";
 import { isNotFound } from "../api.ts";
 import { ReadFailure } from "../cast/CastSection.tsx";
-import { CAST_FIELD_LABELS } from "../cast/labels.ts";
 import { castSheetQuery } from "../cast/queries.ts";
 import { readCastSheet } from "../cast/read.ts";
 import { characterQuery } from "../characters/queries.ts";
 import { chatStore } from "../chat/session.ts";
 import { boundedTracker } from "../chat/usage.ts";
 import { currentSettings, settingsQuery } from "../settings/settings.ts";
-import { WindowLink } from "../settings/window-link.tsx";
 import { HELP } from "../sheet/fields.ts";
 import {
   type BackTarget,
@@ -88,7 +84,6 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
     cast,
     profile,
     card,
-    entries,
     excluded,
     hasFigures,
     clientAppearanceHash,
@@ -104,10 +99,6 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
   } | null>(null);
   const state = useSheetState(id, cast);
   const fitState = useSheetState(`${id}:${cast.data?.sheet?.revision}`, profile);
-  const pending =
-    entries?.filter(
-      (entry) => !excluded.includes(entry) && !people.some((person) => person.id === entry.id),
-    ) ?? [];
 
   // Retain a confirmed 404 by character ID until fresh successful reads prove it exists again,
   // so a subsequent availability outage cannot restore stale cached controls.
@@ -200,11 +191,6 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
           notice={activeFailedWrite ? failedWriteMessage(activeFailedWrite, false) : null}
           onReadComplete={() => setFailedWrite(null)}
         />
-      ) : profile.data?.ageConflictRevision === cast.data.sheet.revision ? (
-        <Without id={id} title="Conflicting age information">
-          The card and cast reading disagree about an adult age. Check the card and read it again
-          before opening the Studio.
-        </Without>
       ) : !hasFigures ? (
         <Without
           id={id}
@@ -222,14 +208,13 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
           fromChat={from === "chat"}
           characterId={id}
           castRevision={cast.data.sheet.revision}
-          portrait={excluded.length + pending.length === 0 ? character.data.portrait : null}
+          portrait={excluded.length === 0 ? character.data.portrait : null}
           people={people}
           refit={refit}
           preview={preview}
           onPreview={setPreview}
           projected={projected}
           excluded={excluded}
-          pending={pending}
           profile={profile.data}
           loadingProfile={
             profile.isPending ||
@@ -245,42 +230,23 @@ export function FigureScreen({ id, from }: { id: string; from?: FigureFrom }) {
   );
 }
 
-/** Age estimates are text only. Never fit a body to show this notice. */
+/** Age notices are text only. Never fit a body to show this notice. */
 function AgeNotice({ entries }: { entries: readonly CastSheetEntry[] }) {
   return (
     <div className="grid gap-3 text-note text-reed">
       <p>
-        The cast sheet needs an adult age and an adult appearance for each figure. Check the details
-        below, then read the card again.
+        The cast sheet needs an adult age (18 or older) for each figure. Check the card, then read
+        it again.
       </p>
-      {entries.map((entry) => {
-        const { id, anchor, known } = entry;
-        const age = readFigureAge(anchor.age);
-        const field = figureAgeConflict(entry);
-        return (
-          <section key={id} aria-label={anchor.name} className="[overflow-wrap:anywhere]">
-            <h3 className="text-ink">{anchor.name}</h3>
-            <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
-              <span>Age on card</span>
-              <span className="text-ink">{anchor.age.trim() || "Not stated"}</span>
-              <span>Age in cast</span>
-              <span className="text-ink">{known?.age?.trim() || "Not stated"}</span>
-              {field && field !== "age" && (
-                <>
-                  <span>Check description</span>
-                  <span className="text-ink">{CAST_FIELD_LABELS[field]}</span>
-                </>
-              )}
-              {!age.stated && (
-                <>
-                  <span>Model age</span>
-                  <span>{age.age} (estimated)</span>
-                </>
-              )}
-            </div>
-          </section>
-        );
-      })}
+      {entries.map(({ id, anchor }) => (
+        <section key={id} aria-label={anchor.name} className="[overflow-wrap:anywhere]">
+          <h3 className="text-ink">{anchor.name}</h3>
+          <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3">
+            <span>Age on card</span>
+            <span className="text-ink">{anchor.age.trim() || "Not stated"}</span>
+          </div>
+        </section>
+      ))}
     </div>
   );
 }
@@ -413,7 +379,6 @@ function Sitting({
   preview,
   onPreview,
   excluded,
-  pending,
   profile,
   loadingProfile,
   clientAppearanceHash,
@@ -431,7 +396,6 @@ function Sitting({
   preview: FigurePreview | null;
   onPreview: (value: FigurePreview | null) => void;
   excluded: readonly CastSheetEntry[];
-  pending: readonly CastSheetEntry[];
   profile: FigureProfileResponse | undefined;
   loadingProfile: boolean;
   clientAppearanceHash: string | null;
@@ -503,15 +467,14 @@ function Sitting({
   const canPersist = serverHash !== null && clientAppearanceHash === serverHash;
   const canAnalyze = canPersist && excluded.length === 0;
   const stored = profile?.current ? profile.profile : null;
-  const hasFit =
-    pending.length === 0 && stored !== null && stored.subjects.length === people.length;
+  const hasFit = stored !== null && stored.subjects.length === people.length;
   const hasExtracted = hasFit && stored.subjects.every(hasFigureExtraction);
   const needsExtraction = canAnalyze && hasDescription && !hasExtracted;
   const model = settings.data ?? null;
   const extractWith = needsExtraction ? model : null;
-  // Save a local reading once, including a version upgrade returned by GET. Keep
-  // pending ages on the model-only path and don't overwrite a fit during a reload.
-  const saveLocal = canAnalyze && pending.length === 0 && (!hasFit || profile?.needsSave);
+  // Save a local reading once, including a version upgrade returned by GET.
+  // Don't overwrite a fit during a reload.
+  const saveLocal = canAnalyze && (!hasFit || profile?.needsSave);
   const attemptKey =
     !loadingProfile &&
     (extractWith !== null || (saveLocal && (!needsExtraction || settings.isSuccess)))
@@ -526,19 +489,6 @@ function Sitting({
     (needsExtraction && settings.isLoading) ||
     start ||
     (settled?.key === attemptKey && profileRevision < settled.revision);
-
-  // An age conflict must unmount the Studio instead of releasing the local
-  // fallback. A response for an earlier reading cannot veto a newer one.
-  const withholdReading = useCallback(() => {
-    const sheet = queryClient.getQueryData(castSheetQuery(characterId).queryKey)?.sheet;
-    if (sheet?.revision !== castRevision) return;
-    queryClient.setQueryData<FigureProfileResponse>(FIGURE_PROFILE_KEY(characterId), {
-      profile: null,
-      current: false,
-      appearanceHash: null,
-      ageConflictRevision: castRevision,
-    });
-  }, [characterId, castRevision, queryClient]);
 
   // Only stable primitives drive this effect. A PATCH during analysis must
   // neither abort the existing listener nor start a second request.
@@ -561,7 +511,6 @@ function Sitting({
     ).then((outcome) => {
       usage.finish(outcome);
       if (life.signal.aborted) return;
-      if (!outcome.ok && outcome.reason === "figure_age_conflict") return withholdReading();
       const accepted = outcome.ok
         ? commitFigureProfile(queryClient, characterId, outcome.response, serverHash)
         : undefined;
@@ -569,7 +518,7 @@ function Sitting({
       setSettled({ key: attemptKey, revision: accepted?.profile?.revision ?? 0 });
     });
     return () => life.abort();
-  }, [characterId, serverHash, start, attemptKey, extractWith, queryClient, withholdReading]);
+  }, [characterId, serverHash, start, attemptKey, extractWith, queryClient]);
 
   const refresh = useMutation({
     mutationFn: async () => {
@@ -586,7 +535,7 @@ function Sitting({
         {
           ...(model === null ? {} : { model }),
           ...(model !== null && reasoning !== null ? { reasoning } : {}),
-          force: pending.length === 0,
+          force: true,
         },
         controller.signal,
         usage.onReceipt,
@@ -595,7 +544,6 @@ function Sitting({
       return { outcome, submittedHash };
     },
     onSuccess: ({ outcome, submittedHash }) => {
-      if (!outcome.ok && outcome.reason === "figure_age_conflict") return withholdReading();
       if (outcome.ok) {
         setRefreshError(null);
         commitFigureProfile(queryClient, characterId, outcome.response, submittedHash);
@@ -793,32 +741,7 @@ function Sitting({
     return null;
   };
 
-  const pendingNotice =
-    pending.length > 0 && !reading ? (
-      <div className="grid gap-2 text-note text-reed [overflow-wrap:anywhere]">
-        <p>
-          {new Intl.ListFormat("en-GB").format(pending.map(({ anchor }) => anchor.name))}
-          {pending.length === 1 ? " needs" : " need"} a separate apparent age. A repeated age or an
-          older estimate cannot supply it.
-        </p>
-        <p>
-          {!canAnalyze ? (
-            "Complete the cast before measuring the group."
-          ) : model === null ? (
-            <>
-              Choose a figure extraction model in{" "}
-              <WindowLink model={null} section="3d">
-                3D settings
-              </WindowLink>{" "}
-              to read the card.
-            </>
-          ) : (
-            "Check the apparent age in the card, then retry the reading."
-          )}
-        </p>
-      </div>
-    ) : null;
-  const refreshControl = canAnalyze && (pending.length === 0 || model !== null) && (
+  const refreshControl = canAnalyze && (
     <div className="flex flex-wrap items-center gap-2">
       <Button
         size="inline"
@@ -826,13 +749,7 @@ function Sitting({
         disabled={reading || refresh.isPending}
         onClick={() => refresh.mutate()}
       >
-        {pending.length > 0
-          ? refresh.isPending
-            ? "Reading the card"
-            : "Retry reading"
-          : refresh.isPending
-            ? "Refreshing anatomy"
-            : "Refresh anatomy"}
+        {refresh.isPending ? "Refreshing anatomy" : "Refresh anatomy"}
       </Button>
       {refreshError !== null && (
         <p role="alert" className={HELP}>
@@ -842,21 +759,10 @@ function Sitting({
     </div>
   );
   if (people.length === 0) {
-    if (reading) {
-      return (
-        <div className={`${FRAME} self-center py-6`} role="status">
-          <p className={HELP}>Reading measurements from the card…</p>
-        </div>
-      );
-    }
     return (
-      <Without id={characterId} title="Apparent age needed">
-        <div data-figure="unavailable" className="grid gap-3">
-          {pendingNotice}
-          {excluded.length > 0 && <AgeNotice entries={excluded} />}
-          {refreshControl}
-        </div>
-      </Without>
+      <div className={`${FRAME} self-center py-6`} role="status">
+        <p className={HELP}>Reading measurements from the card…</p>
+      </div>
     );
   }
   const shown = one ? [one] : people;
@@ -1063,7 +969,7 @@ function Sitting({
                     girths={
                       girths[person.id]?.specKey === sitter.specKey ? girths[person.id] : undefined
                     }
-                    heading={people.length > 1 || excluded.length + pending.length > 0}
+                    heading={people.length > 1 || excluded.length > 0}
                   />
                 )}
                 {(canPersist || edits.has(person.id)) && (
@@ -1101,7 +1007,6 @@ function Sitting({
               </div>
             );
           })}
-          {pendingNotice}
           {excluded.length > 0 && (
             <div className="grid gap-2">
               <AgeNotice entries={excluded} />
