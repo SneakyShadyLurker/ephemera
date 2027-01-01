@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import type { EyeFit } from "../body/eyes.ts";
 import { retractBareFeet } from "../body/feet.ts";
 import { FOLD_TRAVEL } from "../body/ground.ts";
 import { PALM } from "../body/hand.ts";
@@ -7,6 +8,7 @@ import {
   areaNormals,
   type BodyModel,
   FACIAL_STRIDE,
+  LIDS,
   long,
 } from "../body/model.ts";
 import {
@@ -69,6 +71,7 @@ import {
 import { HAND_FLOATS, PALM_DAMPING, PALM_FLOATS, Palms } from "../sim/palm.ts";
 import { PelvicFrame, pelvicAnchors } from "../sim/pelvic.ts";
 import { COMPRESSION_START, GRAVITY, RECRUITMENT } from "../sim/tissue.ts";
+import { type Eyes, lidOffset, lidPose } from "./eyes.ts";
 import { type FacialDrive, facialOffset } from "./facial.ts";
 import { foldDiscs, foldVisibility } from "./folds.ts";
 import { attachmentFrame, type SurfaceAnchor } from "./nipples.ts";
@@ -784,7 +787,8 @@ export class GpuDynamics {
     targetStrainDir: THREE.StorageBufferAttribute,
     hasPelvicTissue: boolean,
     drive: FacialDrive,
-    closure: Float32Array,
+    fit: EyeFit,
+    eyes: Eyes,
     areolaRelief: readonly [N, N],
     nippleMuscleLifts: readonly [number, number] = [0, 0],
   ) {
@@ -822,14 +826,16 @@ export class GpuDynamics {
     retractBareFeet(model, standBare4);
     // Keep fitted garment offsets in the second half of the same binding.
     // They follow the live skin rotation without loading the tissue solver.
-    const unposedSkin4 = new Float32Array(8 * skinCount);
+    const unposedSkin4 = new Float32Array(8 * skinCount + fit.arc.length);
+    unposedSkin4.set(fit.arc, 8 * skinCount);
     const retractedIdx: number[] = [];
     for (let v = 0; v < skinCount; v++) {
       unposedSkin4[4 * v] = rig.unposedRestSkin[3 * v]!;
       unposedSkin4[4 * v + 1] = rig.unposedRestSkin[3 * v + 1]!;
       unposedSkin4[4 * v + 2] = rig.unposedRestSkin[3 * v + 2]!;
-      // Fitted vertical lid travel, only applied beyond the relaxed pose.
-      unposedSkin4[4 * v + 3] = closure[v]!;
+      // Reuse both spare words. The second row's xyz still holds clothing.
+      unposedSkin4[4 * v + 3] = fit.row[v]!;
+      unposedSkin4[4 * (v + skinCount) + 3] = fit.closure[v]!;
       const k = 4 * v;
       const dx = clothedSkin4[k]! - standBare4[k]!;
       const dy = clothedSkin4[k + 1]! - standBare4[k + 1]!;
@@ -1207,12 +1213,17 @@ export class GpuDynamics {
       const v = instanceIndex;
       const r = tplRestRO.element(v).xyz.toVar();
       const n = tplNormRO.element(v).xyz;
-      const blink = frameRO.element(OFF_DRIVERS + 3).w;
       const corr = tslCorrectiveOffset(r, n, frameRO, false);
       const source = unposedSkinRO.element(v).toVar();
       const lid = closedRO.element(v).toVar();
-      const baseP = source.xyz.add(corr).add(lid.xyz.mul(blink)).toVar();
-      baseP.y.addAssign(source.w.mul(blink.sub(0.13)));
+      const baseP = source.xyz.add(corr).toVar();
+      If(source.w.greaterThan(0), () => {
+        const { pose, axis } = lidPose(eyes, r.x);
+        const arc = unposedSkinRO.element(uint(source.w).add(uint(2 * skinCount))).toVar();
+        const correction = unposedSkinRO.element(v.add(uint(skinCount))).w;
+        const delta = lid.xyz.add(vec3(0, correction, 0));
+        baseP.addAssign(lid.xyz.mul(LIDS).add(lidOffset(delta, arc, pose, axis)));
+      });
       If(lid.w.greaterThan(0), () => {
         baseP.addAssign(facialOffset(closedRO, uint(lid.w), drive));
       });

@@ -2,9 +2,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { Engine } from "../sim/engine.ts";
 import { CURVY, MAN, shippedModel, specOf } from "../testing.ts";
 import { growBeard } from "./beard.ts";
-import type { Collider } from "./collider.ts";
-import { prepareHair } from "./groom.ts";
+import { GUIDE_POINTS, prepareHair } from "./groom.ts";
 import type { BodyModel } from "./model.ts";
+import { moveTie, tieOf } from "./ties.ts";
 import { atOnce } from "./work.ts";
 
 let model: BodyModel;
@@ -25,7 +25,7 @@ function groomed(words: string, skin: Float32Array, seed = 51) {
   if (!plan) return null;
   const { locks, points, skull } = plan;
   return {
-    skull: skull as Collider,
+    skull,
     locks: Array.from({ length: locks.length / (4 * points) }, (_, lock) =>
       Array.from({ length: points }, (_, k) => {
         const o = 4 * (lock * points + k);
@@ -104,6 +104,107 @@ describe("hair", () => {
       return rise > 0.02;
     });
     expect(climbing.length / locks.length).toBeLessThan(0.01);
+  });
+
+  it("only gathers locks which reach a low tie and spends the remaining length once", () => {
+    const hair = { ...specOf({ hair: "low ponytail" }).hair, length: 0.22, sides: 0.22 };
+    const { spines } = atOnce(prepareHair(model, woman, hair, 51))!;
+    const stride = 4 * GUIDE_POINTS;
+    let gathered = 0,
+      loose = 0,
+      longest = 0;
+    for (let root = 0; root < spines.length; root += stride) {
+      // The fixed section reaches the band. The tail beyond it can swing.
+      const fixed = (j: number) => spines[root + 4 * j + 3]! % 1 === 0;
+      if (!fixed(8)) loose++;
+      else if (!fixed(9)) {
+        gathered++;
+        let spent = 0;
+        for (let i = root + 4; i < root + stride; i += 4)
+          spent += Math.hypot(...[0, 1, 2].map((k) => spines[i + k]! - spines[i + k - 4]!));
+        longest = Math.max(longest, spent);
+      }
+    }
+    expect(gathered).toBeGreaterThan(loose);
+    expect(loose).toBeGreaterThan(0);
+    expect(longest).toBeLessThanOrEqual(hair.length + 1e-6);
+  });
+
+  it("moves a low tie from the nape even if its saved offset was beyond it", () => {
+    const hair = { ...specOf({ hair: "low ponytail" }).hair, dressing: { tieY: -65, tieX: 17 } };
+    const root: [number, number, number] = [1, -19, -84];
+    const after = (drag?: [number, number, number]) =>
+      tieOf({ ...hair, dressing: moveTie(hair, root, drag) }, 1).towards;
+    expect(after()[1]).toBeCloseTo(-0.019, 5);
+    expect(after([0, 5, 0])[1]).toBeCloseTo(-0.061, 5);
+  });
+
+  it("turns the whole plait when a brush catches only a few roots", () => {
+    const hair = specOf({ hair: "French braid" }).hair;
+    const root: [number, number, number] = [0, 99, 0];
+    const pull: [number, number, number] = [94, 0, -12];
+    const strokes = (["curl", "brush"] as const).map((tool) => ({
+      tool,
+      root,
+      pull,
+      strength: 1,
+      radius: 28,
+    }));
+    const { spines } = atOnce(prepareHair(model, woman, { ...hair, dressing: { strokes } }, 51))!;
+    // Sample one cross section 13 cm below the band. The ends differ in
+    // length, so comparing tips would mistake taper for a split.
+    const stride = 4 * GUIDE_POINTS;
+    const shifts: number[] = [];
+    for (let i = 0; i < spines.length; i += stride) {
+      const band = i + 4 * 8;
+      if (spines[band + 3]! % 1 !== 0 || spines[band + 7]! % 1 === 0) continue;
+      const y = spines[band + 1]! - 0.13;
+      for (let j = band + 4; j < i + stride; j += 4) {
+        if (spines[j + 1]! > y) continue;
+        const t = (y - spines[j - 3]!) / (spines[j + 1]! - spines[j - 3]!);
+        shifts.push(spines[j - 4]! + t * (spines[j]! - spines[j - 4]!) - spines[band]!);
+        break;
+      }
+    }
+    expect(shifts.length).toBeGreaterThan(100);
+    expect(Math.min(...shifts)).toBeGreaterThan(0.01);
+    expect(Math.max(...shifts) - Math.min(...shifts)).toBeLessThan(0.002);
+  });
+
+  it("trims a section without moving distant locks or reshuffling the roots", () => {
+    const hair = specOf({ hair: "long wavy brown hair" }).hair;
+    const before = atOnce(prepareHair(model, woman, hair, 51))!;
+    const root: [number, number, number] = [0, 90, 0];
+    const after = atOnce(
+      prepareHair(
+        model,
+        woman,
+        {
+          ...hair,
+          dressing: {
+            strokes: [{ tool: "cut", root, pull: [0, 0, 0], strength: 0.8, radius: 32 }],
+          },
+        },
+        51,
+      ),
+    )!;
+    const stride = 4 * GUIDE_POINTS;
+    let changed = 0,
+      outside = 0;
+    for (let i = 0; i < before.sites.length / 3; i++) {
+      const d = Math.hypot(...root.map((v, k) => before.sites[3 * i + k]! - v));
+      const start = i * stride;
+      const moved = before.spines
+        .subarray(start, start + stride)
+        .some((v, k) => v !== after.spines[start + k]);
+      if (moved) {
+        changed++;
+        if (d >= 32) outside++;
+      }
+    }
+    expect(after.sites).toEqual(before.sites);
+    expect(changed).toBeGreaterThan(0);
+    expect(outside).toBe(0);
   });
 
   it.each(["low ponytail", "long skater cut"])("stays clear of the eyes: %s", (words) => {

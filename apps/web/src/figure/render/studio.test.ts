@@ -181,23 +181,35 @@ it("fits a staggered Standing group in a chat column and restores stride room fo
   expect([left.z, middle.z, right.z]).toEqual([0, 0, 0]);
 });
 
-it("draws the frame that a late shader held up", async () => {
-  const studio = studioOf({ blocked: false, samples: 64, frame: 0, last: 0 }) as {
-    blocked: boolean;
-    trackCompile(work: Promise<void>): Promise<void>;
-    wake(): void;
-    tick(time: number): void;
-  };
-  const shader = Promise.withResolvers<void>();
-  const compiled = studio.trackCompile(shader.promise);
-  studio.wake();
-  frames.shift()?.(16);
-  expect(studio.blocked).toBe(true);
-  expect(frames).toHaveLength(0);
-  shader.resolve();
-  await compiled;
-  expect(frames).toHaveLength(1);
-});
+it.each(["resolves", "rejects"])(
+  "unblocks drawing and disposal when a late shader %s",
+  async (outcome) => {
+    const studio = studioOf({ blocked: false, samples: 64, frame: 0, last: 0 }) as {
+      blocked: boolean;
+      trackCompile(work: Promise<void>): Promise<void>;
+      compiled(): Promise<unknown>;
+      wake(): void;
+      tick(time: number): void;
+    };
+    const shader = Promise.withResolvers<void>();
+    const compiled = studio.trackCompile(shader.promise);
+    const disposal = studio.compiled();
+    studio.wake();
+    frames.shift()?.(16);
+    expect(studio.blocked).toBe(true);
+    expect(frames).toHaveLength(0);
+    if (outcome === "rejects") {
+      const failure = new Error("Shader failed");
+      shader.reject(failure);
+      await expect(compiled).rejects.toBe(failure);
+    } else {
+      shader.resolve();
+      await compiled;
+    }
+    await disposal;
+    expect(frames).toHaveLength(1);
+  },
+);
 
 it.each([
   [15, 1],

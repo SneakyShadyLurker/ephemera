@@ -1,31 +1,36 @@
 import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
 import { growBeard } from "../body/beard.ts";
-import { fitBlink, type Lashes, lashes } from "../body/brows.ts";
+import { type Lashes, lashes } from "../body/brows.ts";
+import { type EyeFit, fitEyes } from "../body/eyes.ts";
 import { type BodyModel, FACIAL_STRIDE } from "../body/model.ts";
 import { atOnce } from "../body/work.ts";
 import { Engine } from "../sim/engine.ts";
 import { MAN, shippedModel, specOf } from "../testing.ts";
+import { Eyes } from "./eyes.ts";
 import { eyeMesh, mouthMesh, tearMesh } from "./face.ts";
 import { tsl } from "./nodes.ts";
 
 let model: BodyModel;
 let skin: Float32Array;
 let paths: Lashes;
+let fit: EyeFit;
 const expression = tsl.uniform(new THREE.Vector3());
 const sides = tsl.uniform(new THREE.Vector2());
 beforeAll(() => {
   model = shippedModel();
   paths = lashes(model, specOf({}));
-  ({ skin } = atOnce(new Engine(model).build(MAN)));
+  const figure = atOnce(new Engine(model).build(MAN));
+  skin = figure.skin;
+  fit = fitEyes(model, skin, paths, figure.rig.joints);
 });
 
 describe("a moving face", () => {
   it("seats each eye under its lid, whose rims meet in a blink", () => {
-    const closure = fitBlink(model, skin, paths);
-    const blink = tsl.uniform(0.13);
-    const rims = tearMesh(model, paths.lids, blink, expression, tsl.uniform(0.45), sides);
-    rims.wear(skin, closure);
+    const eyes = new Eyes();
+    eyes.fit(fit);
+    const rims = tearMesh(model, paths.lids, eyes, expression, tsl.uniform(0.45), sides);
+    rims.wear(skin, fit);
     const rest = rims.mesh.geometry.getAttribute("position");
     const closed = rims.mesh.geometry.getAttribute("closedDelta");
     const row = rest.count / 4;
@@ -42,9 +47,9 @@ describe("a moving face", () => {
         new THREE.Texture(),
         side,
         paths.lids[index]!,
-        { eyeToHead: tsl.uniform(new THREE.Matrix4()), blink, expression, sides },
+        { eyeToHead: tsl.uniform(new THREE.Matrix4()), eyes, expression, sides },
       );
-      eye.wear(skin, closure);
+      eye.wear(skin, fit);
       const { geometry } = eye.mesh;
       const v = geometry.index!.getX(0);
       const recessed =
@@ -60,9 +65,40 @@ describe("a moving face", () => {
     }
   });
 
+  it("tracks gaze independently, winks to full contact and dries a gravity-led spill", () => {
+    const eyes = new Eyes();
+    eyes.fit(fit);
+    const head = new THREE.Matrix4().makeRotationZ(0.21);
+    const run = (frames: number) => {
+      for (let i = 0; i < frames; i++) eyes.advance(0.13, 0.12, head, 1 / 60);
+    };
+    eyes.wink("left");
+    run(10);
+    expect(eyes.left.pose.value.x).toBe(1);
+    expect(Math.hypot(eyes.left.pose.value.y, eyes.left.pose.value.z)).toBe(0);
+    const other = eyes.right.pose.value;
+    expect(other.y).toBeLessThan(other.z);
+    expect(other.z).toBeLessThan(0);
+    run(60);
+    expect(eyes.left.pose.value.x).toBeCloseTo(0.13);
+    eyes.expression = "watery";
+    run(270);
+    expect(eyes.left.pool.value.x).toBeGreaterThan(0.7);
+    expect(eyes.left.trail.value.w).toBe(0);
+    eyes.expression = "cry";
+    run(110);
+    expect(eyes.left.trail.value.z).toBeGreaterThan(20);
+    expect(eyes.left.drift.value.w).toBeLessThan(0);
+    expect(eyes.right.drift.value.w).toBeGreaterThan(0);
+    eyes.expression = "natural";
+    run(420);
+    expect(eyes.left.trail.value.w).toBe(0);
+    expect(eyes.right.trail.value.w).toBe(0);
+  });
+
   it("moves the lower teeth and the tongue with the jaw, and leaves the upper teeth", () => {
     const mouth = mouthMesh(model, expression, specOf({}));
-    mouth.wear(skin, fitBlink(model, skin, paths));
+    mouth.wear(skin, fit);
     const { geometry } = mouth.mesh;
     const drop = geometry.getAttribute("mandible");
     const tissue = geometry.getAttribute("tissue");

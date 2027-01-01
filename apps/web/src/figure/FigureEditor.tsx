@@ -19,6 +19,7 @@ import {
   HAIR_CONDITIONS,
   HAIR_STYLES,
   type HairCondition,
+  type HairDressing,
   type HairStyle,
   isFaceShift,
   NIPPLE_SHAPES,
@@ -34,7 +35,7 @@ import {
   VULVA_SHAPES,
   type VulvaShape,
 } from "@ephemera/core";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   useCallback,
@@ -57,6 +58,7 @@ import { cn } from "@/lib/cn";
 import { HELP } from "../sheet/fields.ts";
 import { FACE_HELP, SCULPT_HELP } from "./anatomy-help.ts";
 import { compose, waistGrowth } from "./body/person.ts";
+import type { HairSession } from "./HairTools.tsx";
 import { applyPortraitFace } from "./match.ts";
 import type { FigurePerson } from "./people.ts";
 import { commitFigureProfile, FIGURE_PROFILE_KEY, patchFigureSubject } from "./queries.ts";
@@ -84,6 +86,7 @@ const PROPORTIONS = [
   ],
 ] as const;
 
+const untouched: HairDressing = {};
 interface Draft
   extends Record<SculptKey, number>,
     Record<FaceTrait, number | null>,
@@ -98,6 +101,7 @@ interface Draft
   penisLeftLower: 1 | -1;
   beard: FigureBeard;
   parting: FigureSpec["hair"]["parting"];
+  dressing: HairDressing;
   fringe: boolean;
   canTrimSides: boolean;
   length: number;
@@ -254,6 +258,7 @@ export function draftFromSpec(
     penisLeftLower: penis.leftLower,
     beard: spec.beard,
     parting,
+    dressing: spec.hair.dressing ?? untouched,
     fringe,
     canTrimSides: spec.hair.style !== "Cornrows",
     length: Number(length.toFixed(2)),
@@ -298,6 +303,12 @@ export function draftFromSpec(
   };
 }
 
+/** A dressing is the one structured edit. Returning to the same strokes
+ * must release the field so a refreshed profile can supply its new value. */
+function sameEdit(key: PropertyKey, a: unknown, b: unknown) {
+  return a === b || (key === "dressing" && hashKey([a]) === hashKey([b]));
+}
+
 export function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides | null {
   const patch: FigureUserOverrides = {};
   for (const key of FACE_TRAITS)
@@ -317,6 +328,7 @@ export function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides |
     if (next[key] !== base[key]) hair[key] = next[key];
   if (next.fringe !== base.fringe) hair.fringe = next.fringe;
   if (next.parting !== base.parting) hair.parting = next.parting;
+  if (!sameEdit("dressing", next.dressing, base.dressing)) hair.dressing = next.dressing;
   if (Object.keys(hair).length) patch.hair = hair;
 
   const proportions: NonNullable<FigureUserOverrides["proportions"]> = {};
@@ -390,7 +402,7 @@ export function nextDirtyStateAfterEdit<T extends object, K extends keyof T>(
   value: T[K],
   pendingFields: ReadonlySet<keyof T> | null,
 ): { dirty: Partial<T>; reverted: ReadonlySet<keyof T> } {
-  const sameAsBase = value === base[key];
+  const sameAsBase = sameEdit(key, value, base[key]);
   if (sameAsBase && !(pendingFields?.has(key) ?? false)) {
     const dirty = key in prev.dirty ? { ...prev.dirty } : prev.dirty;
     if (key in dirty) delete dirty[key];
@@ -437,8 +449,8 @@ export function pruneDirtyAfterSave<T extends object>(
 ): Partial<T> {
   const next: Partial<T> = {};
   for (const key of Object.keys(prev) as (keyof T)[]) {
-    if (key in submitted && prev[key] === submitted[key]) continue;
-    if (resolvedBase !== undefined && prev[key] === resolvedBase[key]) continue;
+    if (key in submitted && sameEdit(key, prev[key], submitted[key])) continue;
+    if (resolvedBase !== undefined && sameEdit(key, prev[key], resolvedBase[key])) continue;
     next[key] = prev[key];
   }
   return next;
@@ -652,7 +664,16 @@ function FaceEditor({
 type Numeric = { [K in keyof Draft]: Draft[K] extends number ? K : never }[keyof Draft];
 const HAIRCUTS = ["From card", ...HAIR_STYLES] as const;
 const CUSTOM_HAIRCUTS = ["Custom", ...HAIRCUTS] as const;
-const HAIR_DETAILS = ["length", "sides", "curl", "volume", "mess", "parting", "fringe"] as const;
+const HAIR_DETAILS = [
+  "length",
+  "sides",
+  "curl",
+  "volume",
+  "mess",
+  "parting",
+  "dressing",
+  "fringe",
+] as const;
 const CONDITIONS = ["From card", ...HAIR_CONDITIONS] as const;
 const BEARDS = {
   none: "Clean-shaven",
@@ -727,6 +748,7 @@ export function FigureEditor({
   refit,
   previewing,
   onPreview,
+  onStyle,
   revision,
   appearanceHash,
   onStatus,
@@ -736,6 +758,7 @@ export function FigureEditor({
   refit: RefitFigure;
   previewing: boolean;
   onPreview: ((patch: FigureUserOverrides | null, trigger?: HTMLElement) => void) | undefined;
+  onStyle?: (session: HairSession) => void;
   revision: number;
   appearanceHash: string | null;
   onStatus: (id: string, status: EditStatus | null) => void;
@@ -908,6 +931,11 @@ export function FigureEditor({
     setSaved(false);
     setEditState((prev) => {
       const next = nextDirtyStateAfterEdit(prev, base, key, value, pendingFields);
+      if (key === "parting" && draft.dressing.part !== undefined) {
+        const dressing = { ...draft.dressing };
+        delete dressing.part;
+        return nextDirtyStateAfterEdit(next, base, "dressing", dressing, pendingFields);
+      }
       if (key !== "hairstyle" && key !== "nippleShape") return next;
       const dirty = { ...next.dirty };
       const reverted = new Set(next.reverted);
@@ -1257,6 +1285,41 @@ export function FigureEditor({
           />
           {draft.hairstyle !== "Shaved" && (
             <>
+              {onPreview && onStyle && draft.length >= 0.01 && (
+                <Button
+                  variant="outline"
+                  disabled={save.isPending}
+                  onClick={(event) =>
+                    onStyle({
+                      trigger: event.currentTarget,
+                      person,
+                      initial: { dressing: draft.dressing, hairCondition: draft.hairCondition },
+                      patch: (changes) => diffToOverrides(base, { ...draft, ...changes }),
+                      stage: ({ dressing, hairCondition }) => {
+                        setSaved(false);
+                        setEditState((prev) => {
+                          const next = nextDirtyStateAfterEdit(
+                            prev,
+                            base,
+                            "dressing",
+                            dressing,
+                            null,
+                          );
+                          return nextDirtyStateAfterEdit(
+                            next,
+                            base,
+                            "hairCondition",
+                            hairCondition,
+                            null,
+                          );
+                        });
+                      },
+                    })
+                  }
+                >
+                  Style hair on figure
+                </Button>
+              )}
               <Choice
                 label="Hair condition"
                 tip="Change how the strands hang, clump and catch the light."

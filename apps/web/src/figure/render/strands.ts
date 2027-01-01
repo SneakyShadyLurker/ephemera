@@ -200,6 +200,24 @@ interface HairSite {
   open: N;
 }
 
+/** The same lock colour and local wetness must reach both the solid hair
+ * and its soft veil. The guide stores the tone between moisture steps. */
+function finishOf(own: N, scalp?: HairDynamics) {
+  const finish = scalp ? own.z.abs() : own.z;
+  const step = scalp ? finish.mul(0.5).add(0.25).floor().toVar() : float(0);
+  const local = step.div(127);
+  const tone = own.x
+    .sub(0.5)
+    .mul(0.55)
+    .add(finish.sub(step.mul(2)).sub(0.5).mul(0.5))
+    .add(1);
+  return {
+    tone,
+    wet: scalp ? max(scalp.wet, local) : float(0),
+    roughness: scalp ? scalp.roughness.mul(float(1).sub(local.mul(0.31))) : float(2.1),
+  };
+}
+
 function hairMaterial(
   { tangent, own, along, open }: HairSite,
   dye: Dye,
@@ -207,11 +225,10 @@ function hairMaterial(
   veilFast?: { colour: N; logColour: N },
 ): THREE.NodeMaterial {
   const lit = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide });
+  const { tone, wet, roughness } = finishOf(own, scalp);
   const colour =
     veilFast?.colour ??
     (() => {
-      const tone = own.x.sub(0.5).mul(0.55).add(own.z.sub(0.5).mul(0.5)).add(1);
-      const wet = scalp?.wet ?? float(0);
       return (
         mix(dye.root, dye.tip, smoothstep(0.26, 0.93, along))
           .mul(tone)
@@ -246,7 +263,7 @@ function hairMaterial(
       logColour,
       seed: own.x,
       // A beard's hair is coarse and flat, and catches the light less evenly.
-      roughness: scalp?.roughness ?? float(2.1),
+      roughness,
       open: share,
     }) as never;
   return lit;
@@ -474,7 +491,16 @@ function buildHairMeshes(
   );
   const castOrigin = displace ? castHere.add(displace(castStrand)) : castHere;
   const tip = smoothstep(1, 0.66, float(castIdx).div(float(each.sub(1))));
-  const casting = own.element(castStrand).w.mul(CASTING * (scalp ? 0.29 : 0.9));
+  const proxy = own.element(castStrand);
+  // A sparse edge blocks less sunlight than a full seven-fibre bundle.
+  const casting = scalp
+    ? proxy.z
+        .greaterThan(0)
+        .select(
+          proxy.w.mul(CASTING * 0.29).mul(smoothstep(0.39, 0.095, openAt(castStrand, castIdx).w)),
+          float(0),
+        )
+    : proxy.w.mul(CASTING * 0.9);
   (dark as unknown as Record<string, N>).positionNode = castOrigin.add(
     turned
       .mul(corner.x)
@@ -685,8 +711,7 @@ function buildHairMeshes(
     const veilIdx = int(sieve.veilPiece.mod(each).add(sieve.end));
     const veilRibbon = ribbon(veilStrand, veilIdx, sieve.side, 1.6);
     const { own: vOwn, along: vAlong, point: vPoint } = veilRibbon.site;
-    const vTone = vOwn.x.sub(0.5).mul(0.55).add(vOwn.z.sub(0.5).mul(0.5)).add(1);
-    const vWet = scalp?.wet ?? float(0);
+    const { tone: vTone, wet: vWet } = finishOf(vOwn, scalp);
     // Hoist smooth per-vertex hair colour out of overdrawn veil fragments.
     const vColour = mix(dye.root, dye.tip, smoothstep(0.26, 0.93, vAlong))
       .mul(vTone)
@@ -816,15 +841,23 @@ export function scalpMeshes(
     undefined,
     dynamics,
   );
-  for (const { at, axis, radius } of plan.bands) {
-    const velvet = new THREE.MeshPhysicalNodeMaterial({ color: 0x30252b, roughness: 0.87 });
+  for (const { at, axis, radius, clip } of plan.bands) {
+    const velvet = new THREE.MeshPhysicalNodeMaterial(
+      clip
+        ? { color: 0xaa834a, metalness: 0.78, roughness: 0.32 }
+        : { color: 0x30252b, roughness: 0.87 },
+    );
     if (clay) finishClay(velvet);
     else velvet.setupLightingModel = () => new StudioLighting(null, false) as never;
     marks(velvet);
-    const band = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.0038, 10, 32), velvet);
+    const band = new THREE.Mesh(
+      new THREE.TorusGeometry(radius, clip ? 0.0016 : 0.0038, 10, 32),
+      velvet,
+    );
     band.position.set(...at);
     band.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(...axis));
-    band.scale.z = 1.38;
+    if (clip) band.scale.y = 0.38;
+    else band.scale.z = 1.38;
     band.receiveShadow = true;
     meshes.shown.add(band);
   }

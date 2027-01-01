@@ -11,7 +11,7 @@ Paths below are relative to `apps/web/src/figure/` unless noted.
   <img src="images/figure.png" alt="Two 3D figures of different heights standing side by side in the sunlit reading room">
 </p>
 
-- [Who has one](#who-has-one) · [From words to numbers](#from-words-to-numbers) · [The body](#the-body) · [Portrait fitting](#local-portrait-fitting) · [Hair](#hair) · [The picture](#the-picture)
+- [Who has one](#who-has-one) · [From words to numbers](#from-words-to-numbers) · [The body](#the-body) · [Portrait fitting](#local-portrait-fitting) · [Hair](#hair) · [The picture](#the-picture) · [Eyes](#eyes)
 - [Where it runs](#where-it-runs) · [Limits](#limits) · [Rebuilding the data](#rebuilding-the-data) · [Anatomical shape references](#anatomical-shape-references)
 
 ## Who has one
@@ -1029,8 +1029,8 @@ frame before subdivision.
   Idle and movement drive asymmetric smiles, independent brow lifts, jaw
   opening, lip pursing and compression, nostril flare and cheek tension.
   A seeded resting expression, gaze and pupil changes give each person
-  a distinct rhythm. Lids meet on each fitted head. Lashes and tear rims
-  follow them. Brow hairs lie along the fitted skin and beard roots follow
+  a distinct rhythm. The [eye controls](#eyes) change the live pose only.
+  Brow hairs lie along the fitted skin and beard roots follow
   the same actions as the face. The teeth, gums and tongue sit inside
   the fitted arch, where lip separation controls illumination.
 
@@ -1234,6 +1234,29 @@ precedence. A parting or thinning hair preserves the existing cut length.
 A breeze changes the resting drape and applies gusts during motion. Wet
 hair hangs in tighter, darker clumps.
 
+### Styling a lock
+
+**Style hair on figure** frames one head. Tap a lock or drag in the
+direction it should go. **Brush** redirects the free lengths and **Comb**
+also smooths the curl. **Curl** winds a section, **Trim** shortens it,
+**Pin** clips it to the head and **Tie** gathers a little tail. **Release**
+pulls a lock free. **Mist** dampens just that section. The menu beside the
+tool name sets the radius and strength and can apply a stroke to a named
+section without pointing at the figure.
+
+In **Hair settings**, place a part or shift a tie using the figure or
+the sliders. **Move tie** lets you tap a new position or drag from the
+current one. Low ties stop at the nape. **Wash** wets the hair, removes
+oil and keeps only trim, tie, pin and release strokes. **Dry** removes
+moisture. **Clear styling** resets all hand styling while keeping the
+hair condition. Undo and redo stay within the open session.
+
+The profile stores up to 32 ordered strokes per person. They refer to the
+roots in template millimetres, so a lock follows its wearer through head
+fits and changes of pose. The studio fits a replacement scalp against the
+same skin when only the dressing or condition changed. It swaps in the new
+guides after compilation, leaving the pose and facial animation intact.
+
 ### How hair grows
 
 Nothing of a hairstyle is modelled by hand. Every cut is grown on the
@@ -1254,17 +1277,25 @@ gives it.
    the front or the back, and ends at the hem. Hair that is drawn back passes
    over the ear, and the sideburn hangs down before it. Short hair holds the
    angle it grows at and is brushed down onto the rest. Tails and braids fall
-   from their tie (`body/ties.ts`) and rest on the back.
+   from their tie (`body/ties.ts`). Each guide spends its own length getting
+   to the tie, including its route over the skull. The rest can hang,
+   coil or weave. A lock that falls short slips along its swept path and
+   hangs free.
 3. **A cut** (`body/cuts.ts`) is a handful of numbers: which way the hair is
    combed, its angle at the root and the tip, how far it stands off the skull,
    layers, a fringe, tips that turn in or out. Measurements on the card set
    the lengths. A cut that is combed towards the face and has outgrown it is
-   swept aside.
+   swept aside. Recipes in `body/recipes.ts` section the roots and combine
+   sweeps, gathers, twists, wraps and loose tendrils. The French twist rolls
+   up a seam, the waterfall ponytail leaves the underlayer free, the crown
+   updo winds several coils, the romantic bun sits low and pinned waves
+   draw back two sections from the temples.
 4. **Strands** follow up to three guides. Towards the tips they gather in
    wisps around one of their own. Two guides on either side of a part, or that
    go different ways at the shoulder, share no strand. A head has at most
    110,000 strands and 4.2 million points. Distant heads draw a stable subset
-   with wider fibres.
+   with wider fibres. Up to 124 fine hairs move independently on guides
+   reserved from the same budget. Each carries just one strand.
 
 To change a cut, edit its entry in `body/cuts.ts`. Compare it from the front,
 the side, the back and above on several heads and in every clip.
@@ -1278,8 +1309,15 @@ is drawn by the skin shader along the same lines.
 
 `render/hair.ts` advances 24 points per guide on WebGPU using the studio
 pose clock, with steps of at most 1/120 s. Each guide has pinned roots and
-optional ties, XPBD length constraints and a preferred curvature. The roots
-follow the head. Loose lengths below the neck take part of their support
+optional ties, XPBD length constraints and a preferred curvature.
+`body/fibre.ts` derives mass per length and bending rigidity from a circular
+fibre. Their ratios to a dry 70 µm hair set the bundle response. Water adds
+mass, softens the fibre and narrows locks. Surface oil reduces slip resistance.
+Cohesion attracts nearby locks at their edges while density pressure resists
+crowding. Static charge separates dry strands, especially fine hairs.
+These are calibrated bundle approximations.
+
+The roots follow the head. Loose lengths below the neck take part of their support
 from the shoulders, so a glance back does not drag the entire lock around
 the neck, or a braid through the back. Tails swing more freely from their
 tie. Each substep
@@ -1471,7 +1509,25 @@ its own seeded rotation, its attached mesh and surrounding skin share the same
 fitted coordinates, texture filtering follows the projected chart, and both
 surfaces use unit tangents for the normal map so widening the patch does not
 introduce a step in relief at the collar.
-Each iris has its own texture orientation. The cornea reflects the sun,
+
+### Eyes
+
+`body/eyes.ts` fits each lid to the measured corners, eye pivot and resting
+contour. The shared displacement in `render/eyes.ts` follows a curved section
+of the globe with a small corneal correction. A residual keeps the fitted
+open and closed shapes. Vertical gaze moves the upper lid farther than the
+lower. The fold follows the margin and lash tips rotate as their roots move.
+Skin, lashes, wet rims and the shadow on the eye use the same pose.
+
+The lower rim collects fluid near its lowest point in the current head
+pose. The curved pool refracts the iris and reflects the room as the eye
+turns beneath it. **Watery** holds it below the spill level. During **Crying** each
+eye fills at its own rate and a blink squeezes more fluid into the rim.
+A spill follows projected gravity down the cheek. The moving highlight
+and drying trail stay in the skin's coordinates when the head turns.
+
+Each iris has its own texture orientation. Fine radial fibres bunch as
+the pupil expands. The cornea reflects the sun,
 the window and the cooler ceiling above the warm floor. The moving lids
 shade the reflection.
 The eye shader traces a ray through a spherical surface to the recessed

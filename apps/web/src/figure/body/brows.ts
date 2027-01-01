@@ -1,6 +1,6 @@
 import { type FigureSpec, faceValues } from "@ephemera/core";
 import { random } from "./face.ts";
-import { type BodyModel, clamp, inRegion } from "./model.ts";
+import { type BodyModel, clamp, inRegion, LIDS } from "./model.ts";
 
 /** Brow hairs and lashes: where each one grows and which way it lies. */
 export interface Lashes {
@@ -26,6 +26,19 @@ export interface Lid {
   lower: number[];
 }
 
+/** Spread boundary values through the orbital skin without crossing the slit. */
+export function softenFolds(folds: Lashes["folds"], field: Float32Array) {
+  const next = new Float32Array(field.length);
+  for (let pass = 0; pass < 14; pass++) {
+    for (const [v, adjacent] of folds) {
+      let sum = 0;
+      for (const u of adjacent) sum += field[u]!;
+      next[v] = (0.93 * sum) / adjacent.length;
+    }
+    for (const v of folds.keys()) field[v] = next[v]!;
+  }
+}
+
 /** Vertical correction in metres per unit of blink, relative to relaxed lids.
  * The shared GNM closure can leave a gap or overshoot on a fitted face.
  * Meet at the same horizontal position on the opposite lid, with the upper
@@ -33,7 +46,7 @@ export interface Lid {
 export function fitBlink(model: BodyModel, skin: Float32Array, { lids, folds }: Lashes) {
   const { closed, skinCount } = model;
   const shut = (v: number, axis: number) =>
-    skin[4 * v + axis]! + 0.87 * closed.values[3 * v + axis]! * closed.step;
+    skin[4 * v + axis]! + (1 - LIDS) * closed.values[3 * v + axis]! * closed.step;
   const x = (v: number) => Math.abs(shut(v, 0));
   const y = (v: number) => shut(v, 1);
   const correction = new Float32Array(skinCount);
@@ -46,22 +59,14 @@ export function fitBlink(model: BodyModel, skin: Float32Array, { lids, folds }: 
         b = opposite[j]!;
       const w = clamp((x(v) - x(a)) / Math.max(1e-8, x(b) - x(a)), 0, 1);
       const target = (1 - w) * y(a) + w * y(b) + (high ? -0.00014 : 0.00014);
-      correction[v] = (clamp(target - y(v), -0.004, 0.004) * (high ? 0.8 : 0.2)) / 0.87;
+      correction[v] = (clamp(target - y(v), -0.004, 0.004) * (high ? 0.8 : 0.2)) / (1 - LIDS);
     }
   }
   for (const { upper, lower } of lids) {
     meet(upper, lower, true);
     meet(lower, upper, false);
   }
-  const next = new Float32Array(skinCount);
-  for (let pass = 0; pass < 14; pass++) {
-    for (const [v, adjacent] of folds) {
-      let sum = 0;
-      for (const u of adjacent) sum += correction[u]!;
-      next[v] = (0.93 * sum) / adjacent.length;
-    }
-    for (const v of folds.keys()) correction[v] = next[v]!;
-  }
+  softenFolds(folds, correction);
   return correction;
 }
 

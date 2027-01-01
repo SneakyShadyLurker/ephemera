@@ -14,7 +14,12 @@ it("keeps a quick flick while picking and discards a late hit after cancellation
   const turns: number[] = [],
     contacts: Gesture[] = [];
   const tip = new Fingertip(canvas, new THREE.PerspectiveCamera(), (dx) => turns.push(dx));
-  const hit: Target = { distance: 2, take: (hand) => contacts.push(hand) };
+  const strokes: number[] = [];
+  const hit: Target = {
+    distance: 2,
+    take: (hand) => contacts.push(hand),
+    finish: (hand) => strokes.push(hand.travel.x),
+  };
   const start = { clientX: 240, clientY: 240, timeStamp: 50 };
   for (const [answer, cancel] of [
     [hit, false],
@@ -36,6 +41,8 @@ it("keeps a quick flick while picking and discards a late hit after cancellation
   expect(contacts[0]!.released).toBe(true);
   expect(contacts[0]!.speed.x).toBeGreaterThan(0);
   expect(turns).toEqual([20]);
+  expect(strokes).toEqual([contacts[0]!.travel.x]);
+  expect(strokes[0]).toBeGreaterThan(0);
 });
 
 it.each(["left", "right"])("turns only while both buttons are held, %s first", async (first) => {

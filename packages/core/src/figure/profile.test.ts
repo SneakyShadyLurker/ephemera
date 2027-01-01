@@ -178,9 +178,30 @@ describe("one person's figure", () => {
     expect(again.facts.find(({ key }) => key === "height")?.from).toBe("user");
 
     const styled = mergeUserOverrides(overrides, {
-      hair: { length: 0.45, curl: 0.3 },
+      hair: {
+        length: 0.45,
+        curl: 0.3,
+        dressing: {
+          diameter: 64,
+          tieY: -12,
+          strokes: [
+            { tool: "release", root: [60, 33, 54], pull: [10, -30, 0], strength: 0.7, radius: 18 },
+          ],
+        },
+      },
       proportions: { underbustGirth: 77 },
     });
+    const dressed = resolveFigureSubject({ entry, prior: again, overrides: styled });
+    expect(resolveFigureSubject({ entry: renamed, prior: dressed, extracted })).toMatchObject({
+      seed: 987,
+      spec: { hair: styled.hair },
+    });
+    for (const dressing of [{}, { strokes: [] }]) {
+      expect(mergeUserOverrides(styled, { hair: { dressing } }).hair).toEqual({
+        length: 0.45,
+        curl: 0.3,
+      });
+    }
     const shaved = mergeUserOverrides(styled, { hairstyle: "Shaved" });
     expect(resolveFigureSubject({ entry, overrides: shaved }).spec.hair.length).toBe(0);
     const restyled = mergeUserOverrides(styled, { hairstyle: "Bob", hair: { curl: 0.52 } });

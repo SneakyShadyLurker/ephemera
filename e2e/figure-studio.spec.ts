@@ -17,6 +17,7 @@ import {
   ready,
   watchDetail,
 } from "./support/figure.ts";
+import { expectSound } from "./support/layout.ts";
 import { expect, test } from "./support/test.ts";
 
 /*
@@ -288,6 +289,42 @@ test("a figure that is edited gives back what the one before held", async ({ pag
   // The first of these is changed again before it is calculated.
   await grow(170);
   await grow(171);
+  await ready(page);
+  await drawFrames(page, 2);
+  expect((await held()) / once).toBeLessThan(1.05);
+
+  // Refit just the scalp several times, then save the draft. The chosen
+  // expression stays on stage and old guide buffers must be released.
+  await button(page, "Eyes, Natural").click();
+  await button(page, "Watery").click();
+  await page.keyboard.press("Escape");
+  const editor = editorOf(page);
+  await editor.getByRole("button", { name: /^Hair / }).click();
+  await button(page, "Style hair on figure").click();
+  // Switching to a cached, unchanged fit reuses the pending presentation.
+  await drawFrames(page, 1);
+  await ready(page);
+  await button(page, "Curl").click();
+  await expectSound(page);
+  await page.getByRole("button", { name: /tool size and strength/i }).click();
+  const curl = button(page, "Curl section");
+  await curl.focus();
+  await page.keyboard.press("Enter");
+  const undo = button(page, "Undo hair edit");
+  await expect(undo).toBeEnabled();
+  await ready(page);
+  await expect(curl).toBeFocused();
+  await page.keyboard.press("Escape");
+  await undo.click();
+  await ready(page);
+  await button(page, "Redo hair edit").click();
+  await ready(page);
+  await button(page, "Done").click();
+  await expect(button(page, "Eyes, Watery")).toBeVisible();
+  await expect(button(page, "Show saved")).toBeVisible();
+  await editor.getByRole("button", { name: "Apply" }).click();
+  await expect(editor.getByRole("button", { name: /^Hair Custom/ })).toBeVisible();
+  await drawFrames(page, 1);
   await ready(page);
   await drawFrames(page, 2);
   expect((await held()) / once).toBeLessThan(1.05);

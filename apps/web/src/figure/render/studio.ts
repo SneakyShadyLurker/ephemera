@@ -1,15 +1,20 @@
 import {
   canShowFigure,
   DEFAULT_SETTINGS,
+  DRESSING_LIMITS,
   type FigureMotion,
   type FigureSpec,
   type FigureState,
+  faceValues,
+  type HairStroke,
   type Rgb,
 } from "@ephemera/core";
+import { hashKey } from "@tanstack/react-query";
 import * as THREE from "three/webgpu";
 import { lashes } from "../body/brows.ts";
 import { type HeadBasis, type PortraitCoefficients, synthesizeHead } from "../body/dense.ts";
-import { coilReach } from "../body/groom.ts";
+import type { EyeExpression, EyeSide } from "../body/eyes.ts";
+import { coilReach, prepareHair } from "../body/groom.ts";
 import type { PlaybackMotion } from "../body/motion.ts";
 import { paced } from "../body/work.ts";
 import { MOTION_HZ } from "../sim/dynamic.ts";
@@ -142,11 +147,20 @@ function close(renderer: THREE.WebGPURenderer, device: GPUDevice): void {
 
 /** What a figure is built from, as text: the key of its finished build. */
 const wordsOf = (spec: FigureSpec, portrait?: PortraitCoefficients) =>
-  JSON.stringify(portrait ? [spec, portrait.coefficients] : spec);
+  hashKey([spec, portrait?.coefficients]);
+
+const cutOf = ({ hair }: FigureSpec) =>
+  hashKey([{ ...hair, condition: undefined, dressing: undefined }]);
+
+interface StyleTarget {
+  id: string;
+  stroke: (root: HairStroke["root"], pull: HairStroke["pull"]) => void;
+}
 
 /** A daylight studio where each person turns in place. */
 export class Studio {
   readonly orbit: Orbit;
+  private styling: StyleTarget | null = null;
   private slow = false;
   private reduced = false;
   private readonly device: GPUDevice;
@@ -238,8 +252,11 @@ export class Studio {
       return this.pose === "face" ? figure.liveHeadPoint().clone() : figure.liveTrunkPoint();
     };
     this.orbit.fingertip.pick = async (ray) => {
+      const styling = this.styling;
       const candidates = this.shown.map((id) => this.figures.get(id)!);
-      const hits = await Promise.all(candidates.map((figure) => figure.hit(ray)));
+      const hits = await Promise.all(
+        candidates.map((figure, i) => figure.hit(ray, styling?.id === this.shown[i])),
+      );
       let nearest = Infinity,
         index = -1;
       hits.forEach((hit, i) => {
@@ -250,7 +267,25 @@ export class Studio {
       });
       const hit = hits[index],
         figure = candidates[index];
-      if (!hit || !figure) return null;
+      if (!hit || !figure || this.styling !== styling) return null;
+      if (styling) {
+        if (!hit.section || this.figures.get(styling.id) !== figure) return null;
+        const { root, inverse } = hit.section;
+        return {
+          distance: nearest,
+          take: (hand) => figure.touch(hit, hand, this.reduced),
+          finish: (hand) => {
+            if (this.styling !== styling || this.figures.get(styling.id) !== figure) return;
+            const pull = hand.travel
+              .clone()
+              .applyMatrix3(inverse)
+              .multiplyScalar(1000)
+              .clampLength(0, DRESSING_LIMITS.pull)
+              .round();
+            styling.stroke(root, [pull.x, pull.y, pull.z]);
+          },
+        };
+      }
       return { distance: nearest, take: (hand) => figure.touch(hit, hand, this.reduced) };
     };
     this.orbit.clearance = (view, direction, floor) => this.viewClearance(view, direction, floor);
@@ -336,7 +371,9 @@ export class Studio {
         loadHead,
       );
       await paced(studio.room.furnish(studio.centre), until);
-      void studio.prepare([]);
+      // This warm-up is optional. The first figure compiles the room
+      // again and reports any failure to the preview.
+      void studio.prepare([]).catch(() => undefined);
       const { engine, topology } = await wanted(loading, signal);
       studio.stock = {
         engine,
@@ -373,6 +410,48 @@ export class Studio {
     // If the calculation fails before the scans arrive, cancel the other branch too.
     const pending = new AbortController();
     const alive = AbortSignal.any([signal, this.life.signal, pending.signal]);
+    // A brush stroke, shifted part or rinse changes only the scalp. Match
+    // the whole fitted body and portrait before sharing any cached data.
+    const priorKey = this.built.get(id);
+    const prior = priorKey ? cache?.get(priorKey) : undefined;
+    if (
+      known?.clay === clay &&
+      prior?.hair &&
+      // The first user change also updates the text in the facts panel.
+      wordsOf({ ...spec, hair: prior.spec.hair, facts: prior.spec.facts }, portrait) === priorKey &&
+      cutOf(spec) === cutOf(prior.spec)
+    ) {
+      const hair =
+        cached?.hair ??
+        (await paced(
+          prepareHair(
+            stock.engine.model,
+            prior.shape.skin,
+            spec.hair,
+            spec.seed,
+            undefined,
+            faceValues(spec).hairline,
+            prior.hair.skull,
+          ),
+          alive,
+        ));
+      if (hair) {
+        const fitted = known.fitScalp(spec, hair);
+        try {
+          await this.trackCompile(
+            this.darkroom.prepare(this.scene, this.camera, fitted.passes, fitted.meshes),
+          );
+          alive.throwIfAborted();
+        } catch (error) {
+          known.releaseScalp(fitted.meshes);
+          throw error;
+        }
+        known.wearScalp(fitted);
+        this.built.set(id, words);
+        if (!cached) cache?.set(words, { ...prior, spec, hair });
+        return known.shape;
+      }
+    }
     // The fitted bed adds a storage binding for both finishes.
     const variant = `${clay ? "clay" : "skin"}:${spec.intimate.anatomy}`;
     const first = !this.rehearsed.has(variant);
@@ -466,16 +545,17 @@ export class Studio {
 
   /** Registers an async GPU compilation and re-wakes rendering if a frame was deferred by it. */
   private trackCompile(work: Promise<void>): Promise<void> {
-    const compiled = work
-      .catch(() => undefined)
-      .finally(() => {
-        this.compiling.delete(compiled);
-        if (this.compiling.size === 0 && this.blocked) {
-          this.blocked = false;
-          this.wake();
-        }
-      });
-    this.compiling.add(compiled);
+    const compiled = work.finally(() => {
+      this.compiling.delete(settled);
+      if (this.compiling.size === 0 && this.blocked) {
+        this.blocked = false;
+        this.wake();
+      }
+    });
+    // Disposal only waits for completion. The caller needs the actual
+    // result so a failed replacement never displaces a working figure.
+    const settled = compiled.catch(() => undefined);
+    this.compiling.add(settled);
     return compiled;
   }
 
@@ -757,6 +837,28 @@ export class Studio {
     for (const id of this.shown) this.figures.get(id)?.setState(this.renderer, state);
     this.orbit.clampDistance();
     this.wake();
+  }
+
+  styleHair(target: StyleTarget) {
+    this.styling = target;
+    return () => {
+      if (this.styling !== target) return;
+      this.orbit.cancelGesture();
+      this.styling = null;
+    };
+  }
+
+  styleSection(near: HairStroke["root"]) {
+    if (!this.styling) return;
+    const root = this.figures.get(this.styling.id)?.hairRoot(near);
+    if (root) this.styling.stroke(root, [0, 0, 0]);
+  }
+
+  express(id: string, expression: EyeExpression, wink?: EyeSide) {
+    const eyes = this.figures.get(id)?.eyes;
+    if (!eyes) return;
+    eyes.expression = expression;
+    if (wink) eyes.wink(wink);
   }
 
   /** Rebase only when the clip changes. Speed changes keep the current pose and momentum. */

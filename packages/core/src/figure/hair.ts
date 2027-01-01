@@ -1,7 +1,65 @@
+import { z } from "zod";
 import type { FigureHair, HairTie } from "./spec.ts";
 import { CURL_WORDS, firstOf, HAIR_LENGTHS, SIDES_ONLY, TIE_WORDS } from "./words.ts";
 
-type Shape = Omit<FigureHair, "root" | "tip" | "style" | "condition">;
+/** Store a bounded list of grooming decisions in scalp coordinates. No
+ * pointer samples, canvas positions, body vertices or simulation state. */
+export const HAIR_TOOLS = [
+  "brush",
+  "comb",
+  "curl",
+  "cut",
+  "pin",
+  "tie",
+  "release",
+  "mist",
+] as const;
+/** Shared limits for the editor and saved styling. */
+export const DRESSING_LIMITS = {
+  strokes: 32,
+  radius: { min: 6, max: 50 },
+  diameter: { min: 35, max: 115 },
+  part: 45,
+  tieX: 50,
+  tieY: 65,
+  pull: 100,
+} as const;
+const mm = (limit: number) => z.number().int().min(-limit).max(limit);
+const fraction = z.number().min(0).max(1);
+const pull = mm(DRESSING_LIMITS.pull);
+const strokeSchema = z.strictObject({
+  tool: z.enum(HAIR_TOOLS),
+  /** Millimetres from the middle of the template skull. */
+  root: z.tuple([mm(130), mm(130), mm(130)]),
+  radius: z.number().int().min(DRESSING_LIMITS.radius.min).max(DRESSING_LIMITS.radius.max),
+  strength: fraction,
+  /** A displacement in the head's own frame, in millimetres. */
+  pull: z.tuple([pull, pull, pull]),
+});
+export const dressingSchema = z.strictObject({
+  diameter: z
+    .number()
+    .min(DRESSING_LIMITS.diameter.min)
+    .max(DRESSING_LIMITS.diameter.max)
+    .exactOptional(),
+  oil: fraction.exactOptional(),
+  charge: fraction.exactOptional(),
+  part: mm(DRESSING_LIMITS.part).exactOptional(),
+  tieX: mm(DRESSING_LIMITS.tieX).exactOptional(),
+  tieY: mm(DRESSING_LIMITS.tieY).exactOptional(),
+  strokes: z.array(strokeSchema).max(DRESSING_LIMITS.strokes).exactOptional(),
+});
+export type HairStroke = z.infer<typeof strokeSchema>;
+export type HairDressing = z.infer<typeof dressingSchema>;
+
+/** Removing the last stroke restores the unstyled cut, including in an open draft. */
+export function compactDressing(dressing: HairDressing): HairDressing {
+  if (dressing.strokes?.length !== 0) return dressing;
+  const { strokes, ...rest } = dressing;
+  return rest;
+}
+
+type Shape = Omit<FigureHair, "root" | "tip" | "style" | "condition" | "dressing">;
 function cut(words: RegExp, length: number, options: Partial<Shape> = {}) {
   // Only cuts that specify a texture or part change it on the underlying hair.
   const shape = {
@@ -24,6 +82,33 @@ const cuts = {
   "Dutch braid": cut(/\bdutch (?:braids?|plaits?)\b/i, 0.55, { tie: "braid", parting: "back" }),
   "French braid": cut(/\bfrench (?:braids?|plaits?)\b/i, 0.55, { tie: "braid", parting: "back" }),
   "Twin braids": cut(/\b(?:two|twin|double) (?:braids|plaits)\b/i, 0.5, { tie: "braids" }),
+  "French twist": cut(/\bfrench (?:twist|roll)\b/i, 0.51, {
+    tie: "bun",
+    parting: "back",
+    mess: 0.16,
+  }),
+  "Waterfall ponytail": cut(/\bwaterfall pony(?:[- ]?tail)?\b/i, 0.61, {
+    tie: "ponytail",
+    curl: 0.39,
+    volume: 0.72,
+    parting: "back",
+  }),
+  "Crown updo": cut(/\b(?:crown|braided|sculpted|elaborate) up[- ]?do\b/i, 0.59, {
+    tie: "bun",
+    volume: 0.68,
+    mess: 0.29,
+  }),
+  "Romantic bun": cut(/\b(?:soft |loose )?romantic (?:bun|up[- ]?do)\b/i, 0.54, {
+    tie: "bun",
+    curl: 0.42,
+    volume: 0.63,
+    mess: 0.76,
+  }),
+  "Pinned waves": cut(/\b(?:partially |half[- ]?)?pinned (?:waves|curls|back)\b/i, 0.49, {
+    tie: "ponytail",
+    curl: 0.38,
+    parting: "side",
+  }),
   "Half-up": cut(/\bhalf[- ]up\b/i, 0.46, { tie: "ponytail" }),
   "High ponytail": cut(/\bhigh pony[- ]?tail\b/i, 0.54, { tie: "ponytail", parting: "back" }),
   "Low ponytail": cut(/\blow pony[- ]?tail\b/i, 0.49, { tie: "ponytail" }),
@@ -153,10 +238,11 @@ export const isHairAttribute = (style: HairStyle) =>
 
 function hairDetails(text: string, crown: string) {
   const style = HAIR_STYLES.find((key) => cuts[key].words.test(key === "Buzz cut" ? crown : text));
-  const wind = /\b(?:wind[- ]?swept|wind[- ]?blown|breeze|breezy|blowing in the wind)\b/i.test(
-    text,
-  );
-  const wet = /\b(?:wet|damp|soaked|rain[- ]?slicked|dripping)\b/i.test(text);
+  const wind =
+    /\b(?:wind[- ]?swept|wind[- ]?blown|breeze|breezy|wind and rain|blowing in the wind)\b/i.test(
+      text,
+    );
+  const wet = /\b(?:wet|damp|soaked|rain[- ]?slicked|dripping|wind and rain)\b/i.test(text);
   const condition: HairCondition = wet ? (wind ? "Wind and rain" : "Wet") : wind ? "Breezy" : "Dry";
   return {
     ...(style === undefined ? {} : { style }),
@@ -208,9 +294,13 @@ export function hairShape(
   const named = details.style && !isHairAttribute(details.style) ? shape : undefined;
   const texture = textures.find(({ words }) => words.test(text));
   const curl = texture?.shape.curl ?? firstOf(text, CURL_WORDS) ?? naturalCurl;
+  // A braid can be wound into an updo. The named bun determines where
+  // the hair ends, while plural plaits still take precedence over a single braid.
   const tie = isMultiBraid(details.style)
     ? "loose"
-    : (firstOf(text, TIE_WORDS) ?? shape?.tie ?? "loose");
+    : named?.tie === "bun"
+      ? "bun"
+      : (firstOf(text, TIE_WORDS) ?? shape?.tie ?? "loose");
   // The fringe has its own length. A long fringe needn't turn a crop into long hair.
   const stated = firstOf(
     crown.replace(/\b(?:very )?(?:short|long)[- ](?:bangs|fringe)\b/gi, " "),

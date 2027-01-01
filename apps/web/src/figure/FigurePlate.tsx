@@ -25,7 +25,9 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/cn";
 import { sentence } from "@/lib/text";
 import { LEAF_EDGE } from "../portraits/Portrait.tsx";
+import { EyeControls } from "./EyeControls.tsx";
 import type { Girths } from "./FigureFacts.tsx";
+import { type DressingRoom, HairTools } from "./HairTools.tsx";
 import type { Sitter } from "./match.ts";
 import type { Pose } from "./render/orbit.ts";
 import { FIGURE_GESTURES, Touch } from "./Touch.tsx";
@@ -58,6 +60,7 @@ const isMotion = (value: string | undefined): value is FigureMotion =>
 const TURN = Math.PI / 6;
 
 interface FigurePlateProps {
+  room?: DressingRoom | null;
   sitters: readonly Sitter[];
   reading: boolean;
   defaultMotion?: FigureMotion;
@@ -83,6 +86,7 @@ export function FigurePlate(props: FigurePlateProps) {
  * the graphics device live only while this is on screen.
  */
 function StudioPlate({
+  room,
   sitters,
   reading,
   defaultMotion = DEFAULT_SETTINGS.figureMotion,
@@ -107,7 +111,9 @@ function StudioPlate({
   const form = useFormFactor();
   const compact = useCoarsePointer() && form !== "desktop";
   const [freeDrag, setFreeDrag] = useState(false);
-  const scrolls = compact && !freeDrag;
+  // While styling, the measurements are out of view. A vertical drag
+  // through the hair belongs to the tool, even on a scrolling phone.
+  const scrolls = !room && compact && !freeDrag;
   const [rendering, setRendering] = useState(["trace"]);
   const reducedMotion = useReducedMotion();
   const { studio, failure, again, visible, state, status } = useStudio({
@@ -148,9 +154,11 @@ function StudioPlate({
           role="img"
           aria-label={label}
           aria-description={
-            scrolls
-              ? "Swipe up to reach measurements. Enable Free drag in Controls to drag in all directions."
-              : FIGURE_GESTURES
+            room
+              ? "Tap or drag hair to style it. Drag the background to turn."
+              : scrolls
+                ? "Swipe up to reach measurements. Enable Free drag in Controls to drag in all directions."
+                : FIGURE_GESTURES
           }
           data-story-scroll={scrolls ? "" : undefined}
           className={cn(
@@ -180,142 +188,154 @@ function StudioPlate({
           {FAILURES[failure]}
         </InlineStatus>
       )}
-      {standing && (
-        <>
-          <Touch studio={studio} />
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute top-3 left-3 max-w-[calc(100%-1.5rem)] rounded-lg bg-canvas/85 px-2.5 py-1.5 text-note text-ink opacity-0 transition-opacity duration-(--duration-arrive) peer-data-over-figure:opacity-100 peer-active:opacity-0 touch:hidden"
-          >
-            Hold to press · Drag to pull · Drag with Alt or both mouse buttons to turn
-          </span>
-        </>
+      {open && <EyeControls studio={studio} sitters={sitters} ready={standing} hidden={!!room} />}
+      {(standing || (open && room)) && <Touch studio={studio} ready={standing} />}
+      {standing && !room && (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-3 left-3 max-w-[calc(100%-9rem)] rounded-lg bg-canvas/85 px-2.5 py-1.5 text-note text-ink opacity-0 transition-opacity duration-(--duration-arrive) peer-data-over-figure:opacity-100 peer-active:opacity-0 touch:hidden"
+        >
+          Hold to press · Drag to pull · Drag with Alt or both mouse buttons to turn
+        </span>
       )}
       {failure === null && (
         <div
           ref={controls}
           className="@container/controls pointer-events-none z-(--z-raised) mx-3 mt-48 mb-3 flex items-end gap-2 self-end max-tablet:flex-wrap desktop:mt-0 touch:mt-0 touch:items-center max-[22rem]:mx-2 max-[22rem]:gap-1"
         >
-          <PlateOptions
-            compact={compact}
-            standing={standing}
-            freeDrag={freeDrag}
-            onDrag={setFreeDrag}
-          >
-            <ToggleGroup
-              aria-label="View"
-              disabled={!standing}
-              value={isView(pose) ? [pose] : []}
-              onValueChange={(value) => {
-                const next = value[0];
-                look(isView(next) ? next : "turned");
-              }}
+          {room && studio && sitters[0] ? (
+            <HairTools
+              studio={studio}
+              hair={sitters[0].spec.hair}
+              room={room}
+              ready={standing}
+              reduced={reducedMotion}
+            />
+          ) : (
+            <PlateOptions
+              compact={compact}
+              standing={standing}
+              freeDrag={freeDrag}
+              onDrag={setFreeDrag}
             >
-              {FIGURE_VIEWS.map((view) => (
-                <ToggleGroupItem key={view} value={view} labelled>
-                  {sentence(view)}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-            {devTools && (
               <ToggleGroup
-                aria-label="Clothing"
+                aria-label="View"
                 disabled={!standing}
-                value={[clothed ? "clothed" : "bare"]}
+                value={isView(pose) ? [pose] : []}
                 onValueChange={(value) => {
                   const next = value[0];
-                  if (next === "bare" || next === "clothed") setClothed(next === "clothed");
+                  look(isView(next) ? next : "turned");
                 }}
               >
-                <ToggleGroupItem value="bare" labelled>
-                  Bare
-                </ToggleGroupItem>
-                <ToggleGroupItem value="clothed" labelled>
-                  Clothed
-                </ToggleGroupItem>
-              </ToggleGroup>
-            )}
-            {!clothed && (
-              <ToggleGroup
-                aria-label="State"
-                disabled={!standing}
-                value={[bodyState]}
-                onValueChange={(value) => {
-                  const next = value[0];
-                  if (isState(next)) setBodyState(next);
-                }}
-              >
-                {STATES.map(([stateKey, name]) => (
-                  <ToggleGroupItem
-                    key={stateKey}
-                    value={stateKey}
-                    labelled
-                    className="@max-[20rem]/controls:px-1.5"
-                  >
-                    {name}
+                {FIGURE_VIEWS.map((view) => (
+                  <ToggleGroupItem key={view} value={view} labelled>
+                    {sentence(view)}
                   </ToggleGroupItem>
                 ))}
               </ToggleGroup>
-            )}
-            <ToggleGroup
-              aria-label="Motion"
-              className="max-w-full flex-wrap"
-              disabled={!standing}
-              value={[motion]}
-              onValueChange={(value) => {
-                const next = value[0];
-                if (isMotion(next)) setMotion(next);
-              }}
-            >
-              {FIGURE_MOTIONS.map((key) => (
-                <ToggleGroupItem
-                  key={key}
-                  value={key}
-                  labelled
-                  className="@max-[20rem]/controls:px-1.5"
-                >
-                  {sentence(key)}
-                </ToggleGroupItem>
-              ))}
-            </ToggleGroup>
-            <ToggleGroup
-              aria-label="Rendering"
-              multiple
-              disabled={!standing}
-              value={rendering}
-              onValueChange={setRendering}
-            >
               {devTools && (
-                <ToggleGroupItem
-                  value="clay"
-                  labelled
-                  title="Inspect the sculpture in one matte colour, without skin textures or pubic hair."
+                <ToggleGroup
+                  aria-label="Clothing"
+                  disabled={!standing}
+                  value={[clothed ? "clothed" : "bare"]}
+                  onValueChange={(value) => {
+                    const next = value[0];
+                    if (next === "bare" || next === "clothed") setClothed(next === "clothed");
+                  }}
                 >
-                  Clay
-                </ToggleGroupItem>
+                  <ToggleGroupItem value="bare" labelled>
+                    Bare
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="clothed" labelled>
+                    Clothed
+                  </ToggleGroupItem>
+                </ToggleGroup>
               )}
-              <ToggleGroupItem
-                value="slow"
-                labelled
-                className="@max-[44rem]/controls:px-2"
-                title="Play the pose and its physical response at quarter speed."
+              {!clothed && (
+                <ToggleGroup
+                  aria-label="State"
+                  disabled={!standing}
+                  value={[bodyState]}
+                  onValueChange={(value) => {
+                    const next = value[0];
+                    if (isState(next)) setBodyState(next);
+                  }}
+                >
+                  {STATES.map(([stateKey, name]) => (
+                    <ToggleGroupItem
+                      key={stateKey}
+                      value={stateKey}
+                      labelled
+                      className="@max-[20rem]/controls:px-1.5"
+                    >
+                      {name}
+                    </ToggleGroupItem>
+                  ))}
+                </ToggleGroup>
+              )}
+              <ToggleGroup
+                aria-label="Motion"
+                className="max-w-full flex-wrap"
+                disabled={!standing}
+                value={[motion]}
+                onValueChange={(value) => {
+                  const next = value[0];
+                  if (isMotion(next)) setMotion(next);
+                }}
               >
-                ¼ speed
-              </ToggleGroupItem>
-              <ToggleGroupItem
-                value="trace"
-                labelled
-                className="@max-[19rem]/controls:touch:px-1"
-                title="Trace additional light bounces during motion. Uses more GPU time."
+                {FIGURE_MOTIONS.map((key) => (
+                  <ToggleGroupItem
+                    key={key}
+                    value={key}
+                    labelled
+                    className="@max-[20rem]/controls:px-1.5"
+                  >
+                    {sentence(key)}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+              <ToggleGroup
+                aria-label="Rendering"
+                multiple
+                disabled={!standing}
+                value={rendering}
+                onValueChange={setRendering}
               >
-                Path tracing
-              </ToggleGroupItem>
-            </ToggleGroup>
-          </PlateOptions>
+                {devTools && (
+                  <ToggleGroupItem
+                    value="clay"
+                    labelled
+                    title="Inspect the sculpture in one matte colour, without skin textures or pubic hair."
+                  >
+                    Clay
+                  </ToggleGroupItem>
+                )}
+                <ToggleGroupItem
+                  value="slow"
+                  labelled
+                  className="@max-[44rem]/controls:px-2"
+                  title="Play the pose and its physical response at quarter speed."
+                >
+                  ¼ speed
+                </ToggleGroupItem>
+                <ToggleGroupItem
+                  value="trace"
+                  labelled
+                  className="@max-[19rem]/controls:touch:px-1"
+                  title="Trace additional light bounces during motion. Uses more GPU time."
+                >
+                  Path tracing
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </PlateOptions>
+          )}
           <div
             role="toolbar"
             aria-label="Turn and zoom"
-            className="pointer-events-auto ml-auto flex shrink-0 gap-0.5 rounded-lg border border-rush bg-canvas p-0.5"
+            className={cn(
+              "pointer-events-auto ml-auto flex shrink-0 gap-0.5 rounded-lg border border-rush bg-canvas p-0.5",
+              room && "absolute right-3 top-3",
+            )}
           >
             {(
               [

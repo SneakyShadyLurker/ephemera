@@ -633,6 +633,8 @@ describe("the looks", () => {
 
   it.each<[string, Partial<FigureSpec["hair"]>]>([
     ["waist-length wavy black hair in a braid", { length: 0.74, curl: 0.36, tie: "braid" }],
+    ["braided updo", { style: "Crown updo", tie: "bun" }],
+    ["Dutch braids", { style: "Dutch braid", tie: "braids" }],
     ["bald", { length: 0 }],
     ["long black hair with an undercut and shaved sides", { length: 0.55, sides: 0.006 }],
     ["blonde bob with bangs", { style: "Bob", length: 0.25, fringe: true }],

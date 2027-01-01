@@ -398,7 +398,10 @@ export class Darkroom {
     Object.assign(renderer, { depth, stencil });
     const passes = [...(scalp ? [] : (counting?.depths.passes ?? [])), ...more];
     if (passes.length > 0) compiled.push(renderer.compileComputeAsync(passes));
-    await Promise.all(compiled);
+    // A failed refit releases its meshes as soon as prepare rejects. Let
+    // the other pipelines finish using those meshes before handing them back.
+    const failed = (await Promise.allSettled(compiled)).find((p) => p.status === "rejected");
+    if (failed) throw failed.reason;
   }
 
   /** Advance the jittered camera only on displayed frames. Sample zero discards previous history. */

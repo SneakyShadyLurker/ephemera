@@ -29,10 +29,15 @@ export {
   type MeasuredFaceTrait,
 } from "./features.ts";
 export {
+  compactDressing,
+  DRESSING_LIMITS,
   FALL_LENGTH,
   HAIR_CONDITIONS,
   HAIR_STYLES,
+  HAIR_TOOLS,
   type HairCondition,
+  type HairDressing,
+  type HairStroke,
   type HairStyle,
   hairAtLength,
 } from "./hair.ts";

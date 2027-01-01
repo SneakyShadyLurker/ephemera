@@ -5,6 +5,7 @@ import { Gesture } from "./response.ts";
 export interface Target {
   distance: number;
   take: (gesture: Gesture) => void;
+  finish?: (gesture: Gesture) => void;
 }
 
 interface Sample {
@@ -22,6 +23,7 @@ interface Press {
   moved: boolean;
   keyboard: boolean;
   waiting?: number;
+  finish?: (gesture: Gesture) => void;
 }
 
 /** One press stays attached to its original target, including when a
@@ -137,11 +139,12 @@ export class Fingertip {
           return;
         }
         press.scale = scale * target.distance * cosine;
+        if (target.finish) press.finish = target.finish;
         target.take(press.hand);
         press.last = sample;
         for (const point of press.pending) this.move(point);
         press.pending.length = 0;
-        if (press.hand.released) this.press = undefined;
+        if (press.hand.released) this.finish(press);
         else if (press.keyboard) this.mark(press.moved ? "drag" : "press");
         else this.track();
       });
@@ -183,7 +186,12 @@ export class Fingertip {
     p.hand.released = true;
     if (p.waiting !== undefined) this.engage(p);
     this.mark(p.keyboard ? "aim" : "");
-    if (p.scale) this.press = undefined;
+    if (p.scale) this.finish(p);
+  }
+
+  private finish(p: Press) {
+    this.press = undefined;
+    p.finish?.(p.hand);
   }
 
   cancel() {
