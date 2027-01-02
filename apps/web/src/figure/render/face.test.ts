@@ -9,6 +9,7 @@ import { Engine } from "../sim/engine.ts";
 import { MAN, shippedModel, specOf } from "../testing.ts";
 import { Eyes } from "./eyes.ts";
 import { eyeMesh, mouthMesh, tearMesh } from "./face.ts";
+import { fitFacialForm } from "./facial.ts";
 import { tsl } from "./nodes.ts";
 
 let model: BodyModel;
@@ -26,6 +27,42 @@ beforeAll(() => {
 });
 
 describe("a moving face", () => {
+  it("uses the portrait and its signed shifts for relief, including when detail sampling is off", () => {
+    const relief = (edits: Partial<typeof MAN>) => {
+      const vector = () => tsl.uniform(new THREE.Vector4());
+      const form = {
+        eyes: new Eyes(),
+        eyelids: vector(),
+        cheeks: vector(),
+        mouth: vector(),
+        maturity: vector(),
+      };
+      fitFacialForm(form, model, skin, { ...MAN, age: 75, ...edits }, true);
+      return {
+        lids: form.eyelids.value.toArray(),
+        mouth: form.mouth.value.toArray(),
+        cheeks: form.cheeks.value.toArray(),
+        hood: form.maturity.value.w,
+      };
+    };
+    const neutral = relief({});
+    expect(neutral.hood).toBe(0);
+    expect(relief({ face: { hooding: 2, lidCrease: 1, cupidsBow: -2, cheekFullness: 1 } })).toEqual(
+      neutral,
+    );
+    const sample = { portraitLidCrease: 0.8 };
+    expect(relief(sample)).not.toEqual(neutral);
+    expect(relief({ ...sample, faceLocks: { lidCrease: 0 } })).toEqual(relief(sample));
+    expect(relief({ faceLocks: { lidCrease: 0.8 } })).toEqual(relief(sample));
+    const aged = relief({ portraitAge: 30 });
+    expect(aged.hood).toBeGreaterThan(0);
+    for (const hooding of [-0.1, 0.1]) {
+      const shifted = relief({ portraitAge: 30, faceLocks: { hooding } });
+      expect(shifted.hood).toBe(aged.hood);
+      expect(shifted.lids).not.toEqual(aged.lids);
+    }
+  });
+
   it("seats each eye under its lid, whose rims meet in a blink", () => {
     const eyes = new Eyes();
     eyes.fit(fit);

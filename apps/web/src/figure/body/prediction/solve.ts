@@ -4,6 +4,9 @@ import { clamp } from "../model.ts";
 import type { ModelFile } from "../packing.ts";
 import { atOnce } from "../work.ts";
 
+import { type Field, outlineTargets } from "./contour.ts";
+import { MAX_VIEWS } from "./types.ts";
+
 type Vector = [number, number, number];
 const dot = (a: Vector, b: Vector) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const unit = (a: Vector): Vector => {
@@ -103,10 +106,11 @@ export interface Observations {
   /** Pixel x, y and uncertainty. Central skin first, then optional contour. */
   points: Float32Array;
   focal: number;
+  field?: Field;
 }
 
 type Head = ReturnType<typeof readHead>;
-function initialise(head: Head, { points, focal }: Observations) {
+function initialise(head: Head, { points, focal, field }: Observations, multiple: boolean) {
   const centreCount = 3 * head.local.length;
   if (
     (points.length !== head.xyz.length && points.length !== centreCount) ||
@@ -115,11 +119,23 @@ function initialise(head: Head, { points, focal }: Observations) {
   )
     throw new RangeError("Invalid GNM observations");
   const view = camera(head.xyz, points.subarray(0, centreCount));
-  if (view.z[2] < 0.6) throw new RangeError("Expected a visible, unmirrored face");
+  if (view.z[2] < (multiple ? 0.5 : 0.6))
+    throw new RangeError("Expected a visible, unmirrored face");
   // Artists routinely crop portraits. Fit inverse distance apart from
   // magnification with a weak field-of-view prior. Zero is orthographic.
   const prior = clamp((1000 * view.scale) / focal, 0.2, 2);
-  return { view, points, prior, perspective: prior, expression: new Float64Array(EXPRESSIONS) };
+  return {
+    view,
+    points,
+    prior,
+    field,
+    projected:
+      multiple && field && points.length === head.xyz.length
+        ? new Float64Array(points.length)
+        : undefined,
+    perspective: prior,
+    expression: new Float64Array(EXPRESSIONS),
+  };
 }
 
 /** Cholesky solve in the lower triangle. Each row has its RHS at n.
@@ -160,21 +176,37 @@ export function fitViews(
   head: Head,
   references: readonly Observations[],
 ): { portrait: DensePortrait; coefficients: number[] } {
-  if (!references.length || references.length > 2)
-    throw new RangeError("Expected one or two portraits");
-  const views = references.map((ref) => initialise(head, ref));
-  // Use the initial viewing directions so the shape fit cannot improve
-  // its score by turning a difficult view away. Foreshortening and
-  // occlusion make an oblique crop less reliable than a frontal one.
-  const first = views[0]!.view.z;
-  const second = views[1]?.view.z;
-  const best = Math.max(first[2], second?.[2] ?? 0);
-  const coverage = views.map(({ view }) => (view.z[2] / best) ** 4);
-  // Two copies of a crop must give the same shape as one. Balance the
-  // repeated evidence by doubling the identity prior for parallel views.
-  // Ease back to independent evidence as parallax reaches sin(30°).
-  const overlap = second ? clamp(1 - 4 * (1 - dot(first, second) ** 2), 0, 1) : 0;
-  const identityPrecision = 1 + overlap;
+  if (!references.length || references.length > MAX_VIEWS)
+    throw new RangeError("Invalid number of portraits");
+  // An identical photo cannot supply a new viewing angle, even if it is
+  // added to an otherwise useful set. Preserve the single-crop digest.
+  const unique = references.filter(
+    ({ points, focal }, i) =>
+      !references
+        .slice(0, i)
+        .some(
+          (other) =>
+            other.focal === focal &&
+            points.length === other.points.length &&
+            points.every((v, k) => v === other.points[k]),
+        ),
+  );
+  const views = unique.map((ref) => initialise(head, ref, unique.length > 1));
+  // Balance each cluster of similar views separately. Divide the whole
+  // view (including its camera and expression priors) by its overlap.
+  // Independent evidence takes full weight beyond 30 degrees of parallax.
+  const best = Math.max(...views.map(({ view }) => view.z[2]));
+  const independence = views.map(
+    ({ view }) =>
+      1 /
+      views.reduce(
+        (total, other) =>
+          total +
+          (view === other.view ? 1 : clamp(1 - 4 * (1 - dot(view.z, other.view.z) ** 2), 0, 1)),
+        0,
+      ),
+  );
+  const coverage = views.map(({ view }, i) => independence[i]! * (view.z[2] / best) ** 4);
   const { xyz, basis, identity, modes } = head;
   const shared = new Float64Array(identity);
   const p: Vector = [0, 0, 0];
@@ -187,16 +219,23 @@ export function fitViews(
     const n = count + nuisance * views.length;
     const normal = Array.from({ length: n }, () => new Float64Array(n + 1));
     for (let j = 0; j < count; j++) {
-      normal[j]![j] = identityPrecision;
-      normal[j]![n] = -identityPrecision * shared[j]!;
+      normal[j]![j] = 1;
+      normal[j]![n] = -shared[j]!;
     }
     for (const [index, state] of views.entries()) {
-      const { view, points, perspective, prior, expression } = state;
+      const { view, points, perspective, prior, expression, field, projected } = state;
+      const evidence = independence[index]!;
       const { x: rx, y: ry, z: rz, centre, scale, tx, ty } = view;
       const from = count + nuisance * index;
       const lens = from + actions;
       const row = new Float64Array(count + nuisance);
       const cam = count + actions;
+      // Refine from the previous projection only after the full identity
+      // has settled. The edge constrains motion along its normal alone.
+      const contour =
+        field && projected && pass >= 6 && evidence > 0.52
+          ? outlineTargets(field, projected, xyz, scale)
+          : undefined;
       for (let at = 0; at < points.length; at += 3) {
         const edge = at >= 3 * head.local.length;
         if (!count && edge) continue;
@@ -217,26 +256,41 @@ export function fitViews(
         // or inconsistent predictions should never dominate a frontal view.
         const variance = 0.55 ** 2 + ((1.85 * points[at + 2]!) / scale) ** 2;
         const robust = variance + (du * du + dv * dv) / (pass < 4 ? 110 : 6);
-        const weight = (coverage[index]! * (edge ? 0.44 : 1)) / robust;
-        for (let axis = 0; axis < 2; axis++) {
-          const r = axis === 0 ? rx : ry;
-          const depth = ((axis === 0 ? x : y) * inv * perspective) / 1000;
-          const a = (r[0] + depth * rz[0]) * inv,
-            b = (r[1] + depth * rz[1]) * inv,
-            c = (r[2] + depth * rz[2]) * inv;
+        if (projected) {
+          projected[at] = tx + scale * x * inv;
+          projected[at + 1] = ty + scale * y * inv;
+        }
+        const outline = contour?.get(at);
+        for (let axis = 0; axis < (outline ? 3 : 2); axis++) {
+          const nx = axis === 2 ? outline!.nx : axis === 0 ? 1 : 0;
+          const ny = axis === 2 ? outline!.ny : axis === 1 ? 1 : 0;
+          const along = nx * x + ny * y;
+          const residual =
+            axis === 2
+              ? (outline!.target - nx * tx - ny * ty) / scale - along * inv
+              : axis === 0
+                ? du
+                : dv;
+          const weight =
+            coverage[index]! *
+            (axis === 2 ? 0.58 / (1 + residual ** 2 / 4) : (edge ? 0.44 : 1) / robust);
+          const depth = (along * inv * perspective) / 1000;
+          const a = (nx * rx[0] + ny * ry[0] + depth * rz[0]) * inv,
+            b = (nx * rx[1] + ny * ry[1] + depth * rz[1]) * inv,
+            c = (nx * rx[2] + ny * ry[2] + depth * rz[2]) * inv;
           const o = at * modes;
           for (let j = 0; j < cam; j++) {
             const k = o + (j < count ? j : j - count + identity);
             row[j] = a * basis[k]! + b * basis[k + modes]! + c * basis[k + 2 * modes]!;
           }
           // Translation in mm, log scale, roll, yaw, pitch and perspective.
-          row[cam] = axis === 0 ? 1 : 0;
-          row[cam + 1] = axis === 0 ? 0 : 1;
-          row[cam + 2] = (axis === 0 ? x : y) * inv;
-          row[cam + 3] = (axis === 0 ? -y : x) * inv;
-          row[cam + 4] = ((axis === 0 ? z : 0) - depth * x) * inv;
-          row[cam + 5] = ((axis === 0 ? 0 : -z) + depth * y) * inv;
-          row[cam + 6] = ((axis === 0 ? x : y) * inv * inv * z) / 1000;
+          row[cam] = nx;
+          row[cam + 1] = ny;
+          row[cam + 2] = along * inv;
+          row[cam + 3] = (-nx * y + ny * x) * inv;
+          row[cam + 4] = (nx * z - depth * x) * inv;
+          row[cam + 5] = (-ny * z + depth * y) * inv;
+          row[cam + 6] = (along * inv * inv * z) / 1000;
           // Accumulate just the dense blocks. The two view-specific
           // parts have no common derivatives and stay zero off diagonal.
           for (let j = 0; j < row.length; j++) {
@@ -246,7 +300,7 @@ export function fitViews(
             const end = Math.min(count, j + 1);
             for (let k = 0; k < end; k++) line[k]! += w * row[k]!;
             for (let k = count; k <= j; k++) line[from + k - count]! += w * row[k]!;
-            line[n]! += w * (axis === 0 ? du : dv);
+            line[n]! += w * residual;
           }
         }
       }
@@ -255,15 +309,15 @@ export function fitViews(
       for (let start = 0; start < actions; start += 12) {
         let energy = 0;
         for (let j = start; j < start + 12; j++) energy += expression[j]! ** 2;
-        const precision = pass === 3 ? 1 : clamp(14 / (energy + 2), 0.28, 7);
+        const precision = evidence * (pass === 3 ? 1 : clamp(14 / (energy + 2), 0.28, 7));
         for (let j = start; j < start + 12; j++) {
           normal[from + j]![from + j]! += precision;
           normal[from + j]![n]! -= precision * expression[j]!;
         }
       }
-      for (let j = lens; j < lens + CAMERA; j++) normal[j]![j]! += 1e-4;
-      normal[lens + 6]![lens + 6]! += 1;
-      normal[lens + 6]![n]! += prior - perspective;
+      for (let j = lens; j < lens + CAMERA; j++) normal[j]![j]! += evidence * 1e-4;
+      normal[lens + 6]![lens + 6]! += evidence;
+      normal[lens + 6]![n]! += evidence * (prior - perspective);
     }
     const change = step(normal);
     for (let j = 0; j < count; j++) shared[j] = clamp(shared[j]! + change[j]!, -2.5, 2.5);

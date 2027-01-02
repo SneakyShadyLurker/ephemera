@@ -26,6 +26,8 @@ export interface Face {
 export type Failure =
   | "missing"
   | "changed"
+  | "referenceChanged"
+  | "duplicate"
   | "network"
   | "signedOut"
   | "timeout"
@@ -36,7 +38,9 @@ export type Failure =
   | "turned"
   | "image";
 export type Stage = "loading" | "finding" | "measuring" | "colours" | "pairing";
+export const MAX_VIEWS = 5;
 export interface Reference {
+  earlier?: readonly { image: Blob; key: string }[];
   image: Blob;
   primaryKey: string;
 }

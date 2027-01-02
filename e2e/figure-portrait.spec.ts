@@ -102,8 +102,10 @@ test("two people take the two faces of their portrait, and keep them without ano
   await openFigure(page, id);
   await button(page, SHEET_WOMAN).click();
   await ready(page);
-  // Nothing of it loads before it is asked for.
-  expect(models).toEqual([]);
+  // Generated heads share the neutral basis. Inference, segmentation
+  // and the WebAssembly runtime must still wait for an explicit scan.
+  expect(models).toEqual([expect.stringMatching(/\/head-/)]);
+  expect(workers).toEqual([]);
   writes.length = 0;
 
   await button(page, "Reconstruct face").click();
@@ -217,9 +219,20 @@ test("a face is fitted on a phone from two photos, after a failed download and w
     .setInputFiles({
       name: "second.png",
       mimeType: "image/png",
-      buffer: Buffer.from(await portraitPair()),
+      buffer: Buffer.from(await portraitPair(300)),
     });
   await button(page, "Second photo, face 1").click({ timeout: 25_000 });
+  await expect(panel(page).getByText("Using both views.")).toBeVisible();
+  await panel(page)
+    .locator('input[type="file"]')
+    .setInputFiles({
+      name: "third.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(await portraitPair(264)),
+    });
+  await button(page, "Third photo, face 1").click({ timeout: 35_000 });
+  await expect(panel(page).getByText("Using 3 views.")).toBeVisible();
+  await button(page, "Undo last photo").click();
   await expect(panel(page).getByText("Using both views.")).toBeVisible();
   await button(page, "Apply face").click();
   await expect(button(page, "Face")).toHaveAttribute("aria-pressed", "true");

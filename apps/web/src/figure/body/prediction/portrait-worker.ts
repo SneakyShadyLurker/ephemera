@@ -50,7 +50,7 @@ async function reconstruct({ png, wasm, model, head, reference }: Input): Promis
   const mean = file.part("mean", "Float32Array");
   configure(wasm);
   let weights: Uint8Array<ArrayBuffer> | undefined;
-  const scan = async (photo: Photo, primary?: Observations) => {
+  const scan = async (photo: Photo, primary?: readonly Observations[]) => {
     send({ stage: primary ? "pairing" : "finding" });
     const proposals = await usingModel(file.part("detector", "Uint8Array"), 128, (p) =>
       locate(photo, p),
@@ -60,7 +60,7 @@ async function reconstruct({ png, wasm, model, head, reference }: Input): Promis
     return usingModel(
       file.part("graph", "Uint8Array"),
       448,
-      (p) => measure(photo, proposals, file, p, headFile, primary),
+      (p) => measure(photo, proposals, file, p, headFile, primary, !!reference),
       weights,
     );
   };
@@ -73,11 +73,21 @@ async function reconstruct({ png, wasm, model, head, reference }: Input): Promis
         (f) => portraitFaceKey(f.coefficients) === reference.primaryKey,
       );
       if (!primary) return { failure: "changed" };
-      image.close();
-      image = await referenceImage(reference.image).catch(() => undefined);
-      if (!image) return { failure: "image" };
-      photo = photoOf(image);
-      result = await scan(photo, primary.observations);
+      const observations = [primary.observations];
+      // Resolve each previous choice against the same prefix of views
+      // that produced its key. Never guess which group member to reuse.
+      for (const input of [...(reference.earlier ?? []), reference]) {
+        image.close();
+        image = await referenceImage(input.image).catch(() => undefined);
+        if (!image) return { failure: "image" };
+        photo = photoOf(image);
+        result = await scan(photo, observations);
+        if ("key" in input) {
+          const picked = result.faces.find((f) => portraitFaceKey(f.coefficients) === input.key);
+          if (!picked) return { failure: "referenceChanged" };
+          observations.push(picked.observations);
+        }
+      }
     }
     if (!result.faces.length) return { failure: result.failure };
     const faces: Face[] = result.faces.map(({ box, size, portrait, coefficients }) => ({

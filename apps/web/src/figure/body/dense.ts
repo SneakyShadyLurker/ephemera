@@ -19,7 +19,7 @@ export interface DensePortrait {
 export interface PortraitCoefficients {
   kind: "gnm-coefficients";
   coefficients: readonly number[];
-  /** Already-synthesized surface from an active scan (skips fetching `head.gnm`). */
+  /** Already-synthesized surface from an active scan (skips a second synthesis). */
   portrait?: DensePortrait;
 }
 

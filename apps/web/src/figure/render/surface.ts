@@ -4,7 +4,7 @@ import type { BodyModel } from "../body/model.ts";
 import type { Work } from "../body/work.ts";
 import { areolaPucker3D, isBreastAreolaL5, isBreastAreolaL6, montgomeryField } from "./areola.ts";
 import { blank } from "./blank.ts";
-import { expressionHeight, facialHeight, facialLevel } from "./facial.ts";
+import { expressionHeight, type FacialForm, facialHeight, facialLevel } from "./facial.ts";
 import { garment } from "./garment.ts";
 import {
   floorLandmarks,
@@ -1684,7 +1684,7 @@ export function lowerBreastFold(relief: Relief, r: N, nipY: N, height: N): N {
     .mul(smoothstep(0.015, 0.038, abs(r.x)));
 }
 
-export interface Relief {
+export interface Relief extends FacialForm {
   /** Shared smile, brow lift and jaw opening for skin and its attachments. */
   expression: Uniform<THREE.Vector3>;
   /** 0 a man's muscle outline, 1 a woman's. */
@@ -2134,7 +2134,12 @@ export class Surface {
       If(r.y.greaterThan(1.46).and(rest.w.lessThan(0.5)), () => {
         h.addAssign(t.z);
         If(r.z.greaterThan(0.008).and(r.y.lessThan(1.67)), () => {
-          const face = facialHeight(r, age.add(relief.finish.z.mul(0.16)).clamp(0, 1.28), seed);
+          const face = facialHeight(
+            r,
+            age.add(relief.finish.z.mul(0.16)).clamp(0, 1.28),
+            seed,
+            relief,
+          );
           h.addAssign(face.height);
           t.w.mulAssign(face.occlusion.oneMinus());
         });
@@ -2406,7 +2411,7 @@ export class Surface {
               .and(r.z.greaterThan(0.106))
               .and(rest.w.lessThan(0.5)),
             () => {
-              h.addAssign(expressionHeight(r, expression));
+              h.addAssign(expressionHeight(r, expression, relief));
             },
           );
           const displaced = p.xyz.toVar();

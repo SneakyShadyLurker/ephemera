@@ -85,7 +85,7 @@ values.
   snapshot (`extracted`), canonical resolved `spec` + `facts`, user-locked
   manual `overrides`, and optional locally reconstructed `portraitFace`
   (170 GNM Head identity coefficients, optional colour and feature samples,
-  the portrait version when known and, for two views, the source crop key).
+  the age at application, the portrait version when known and, for a joint fit, the source crop key).
 
 Choose **Figure extraction model** and **Figure reasoning effort** under
 **Settings > 3D**. Each follows its cast setting until
@@ -476,10 +476,16 @@ fitter holds the stated measurements.
    `Shape.chest` reports the measured result in cm.
    Incompatible measurements can still miss their targets.
 3. [Faces](../apps/web/src/figure/body/face.ts) draws one identity from
-   GNM Shape's conditional decoder using the person's stable seed. The bake
-   projects the head onto 100 Body face directions and retains the three eye
-   and 80 dental directions. It removes the group means before sampling so
-   the body adds them once. In the absence of a stated group the facial
+   GNM Shape's conditional decoder using the person's stable seed. New
+   subjects store `faceModel: 2` and use all 170 Head directions. The bake
+   stores the decoder's final layer and the similarity transform for each
+   direction alongside the original projection. Each active condition uses
+   the same latent coordinates. Subtracting each condition's centre before
+   blending the results lets the body add the group mean once. The eye and
+   dental directions use that same draw. Subjects saved without the marker
+   retain the original decoder projected onto 100 Body face directions,
+   including after rereading the card. Both versions use the current
+   skin shading and fine surface detail. In the absence of a stated group the facial
    prior mixes the four groups equally. This leaves the skin and hair
    defaults alone.
    For a generated head, each [reference](FACIAL-REFERENCES.md) rotates
@@ -489,17 +495,30 @@ fitter holds the stated measurements.
    features the card specifies. The same seed gives stable variation in
    individual features such as the eyelids, lips and brows. A portrait
    match bypasses these adjustments. Removing it restores them.
-   Twenty measurements constrain all 100 face directions. If the card
+   Twenty measurements constrain the active face directions. If the card
    leaves one open, its slider shifts the generated feature. On a head
    with a reference, the viewer fits and limits the starting shape first.
    It then applies the shift while constraining the stated measurements.
    Without a reference it fits the stated measurements after the shift.
    On a matched portrait it applies shape edits once after registration.
    The 60 shape controls share a limit on their combined strength. On
-   generated heads with references, the fit also bounds the 100 model
-   coefficients together and checks their effect on the nine distances.
+   generated heads with references, the fit also bounds the model
+   root mean square of the coefficients at 1.2 and checks their effect
+   on the nine distances.
    Smooth local offsets of less than 5 mm refine the eyelids, nose tip,
    lips and ears.
+   [Facial age](../apps/web/src/figure/body/age.ts) shapes new generated
+   heads from 18 through the late seventies. Youthful cheek and lip fullness,
+   thinning at the temples and midface, outer brow and lower cheek descent and the two
+   stages of creasing follow separate continuous curves. Regional timing
+   stays with the seed. Composition affects volume and descent. Stated
+   measurements hold their landmarks, with a soft transition to mobile
+   tissue. The fold over the outer lid relaxes during blinks and downward
+   gaze without shifting the lash line. On a new portrait match only
+   changes since the recorded age move the fitted surface. Adding another
+   angle to the same original crop preserves that age. The eyelid crease
+   slider shifts the sampled fold relative to its fitted position. Matches without a recorded age keep their
+   original shape as surface details age.
    The nose wings retain the fitted width. Two rings of neighbours at
    radii of 5 and 11.5 mm sharpen the resting cheek, jaw and nasal planes
    by at most 0.68 mm. The measurement anchors, lips, eye sockets and
@@ -861,25 +880,27 @@ and state changes.
 ### Local portrait fitting
 
 **Reconstruct face** reads the full-size card PNG in a dedicated local worker.
-It downloads the detector, landmark model, head basis and WebAssembly runtime
-from Ephemera. Only a usable face triggers the 15 MB colour model
+It loads its own copy of the same head basis as the viewer, the detector, landmark model
+and WebAssembly runtime from Ephemera. Only a usable face triggers the 15 MB colour model
 (`parts.gnm`). Opening the viewer never starts a scan.
 
 Choose a person and check the crop. **Add a second photo** accepts a local
-PNG, JPEG or WebP up to 32 MB and 25 megapixels. A three-quarter view can help with
-depth. If the second picture contains multiple faces, pick the same person
-there too. The worker remeasures the selected crop from the same portrait
-version. It decodes one image at a time and releases the first before
-opening the second. **Use portrait only** drops the second view.
+PNG, JPEG or WebP up to 32 MB and 25 megapixels. Add up to four local
+photos, selecting the same person in each group picture. Different
+three-quarter angles can help with depth. For each addition the worker
+remeasures the original crop and checks earlier choices against the same
+sequence of views. It releases each decoded image before opening the next.
+**Undo last photo** restores the preceding selection. **Use portrait only**
+drops all the extra views.
 
-**Apply face** saves 170 neutral identity coefficients and the chosen
-appearance measurements in the character's encrypted `figure_profiles` row.
-A two-view fit stores the digest of the original single-view coefficients
+**Apply face** saves 170 neutral identity coefficients, age at fitting and
+the chosen appearance measurements in the encrypted `figure_profiles` row.
+A joint fit stores the digest of the original single-view coefficients
 so a group crop remains assigned to one person. Reloads and edits use the
 2.70 MB `head.gnm` basis, cached in tab memory. Changing a joint fit with
 the primary portrait alone replaces it with a single-view fit.
 **Remove match** returns to the generated face with any retained edits.
-**Discard crops** and `pagehide` clear temporary crops. The worker keeps the second photo,
+**Discard crops** and `pagehide` clear temporary crops. The worker keeps all extra photos,
 landmarks, camera and expression estimates off the network. All physiological
 states share the fit.
 
@@ -901,12 +922,21 @@ states share the fit.
    then releases the strongest identity modes and finally the full set.
    The more oblique view carries less weight. When the cameras point
    in nearly the same direction, the fitter discounts repeated evidence
-   so adding the same photo twice leaves the shape unchanged.
+   so adding the same photo twice leaves the shape unchanged. For sufficiently
+   large crops at distinct angles the last three passes also check the
+   projected cheek and jaw against nearby image edges. Only an isolated,
+   consistent contrast change along the outline contributes. Its constraint
+   acts across the edge, leaving motion along the edge free.
    The [studio](../apps/web/src/figure/body/dense.ts) aligns the fitted head
-   to the body with one scale and translation. Manual shape offsets build
-   on that surface. The fit blends into the scalp and neck and caps
-   displacement at 8 mm. A smooth local limit keeps an outlier inside the
-   mouth from weakening the fit elsewhere. Both eyes use a common scale.
+   to the body with one scale and translation. The group mean continues
+   into the scalp and throat without adding another random identity. The
+   matched jaw carries its movement across the hidden side of the mandible.
+   Manual shape offsets build on that surface. The fit blends into the scalp and neck and caps
+   displacement at 8 mm. Under the chin, the fitted offset tapers linearly
+   with depth to the fixed throat. This keeps the character's own contour
+   there even when the portrait moves the chin. A smooth local limit keeps
+   an outlier inside the mouth from weakening the fit elsewhere. Both eyes
+   use a common scale.
    Hair and eyes follow the fitted head. Body measurements still come
    from the character.
 4. [Colour sampling](../apps/web/src/figure/body/prediction/colour.ts) uses
@@ -919,8 +949,9 @@ states share the fit.
    pore contrast, sheen, creases, freckles, a cheek mark and facial hair.
    The brow fit follows the curve that places the hairs. Freckles retain
    up to 16 positions, sizes and strengths on the cheeks and nose bridge.
-   With two views, the larger face supplies each available sample. The
-   smaller one fills gaps.
+   The clearest available samples of the eyelid crease and relative
+   warmth at both cheeks, nose, chin and forehead feed the local shading.
+   The largest crop supplies each available sample. Smaller ones fill gaps.
    Manual locks, fantasy skin tints and baldness take priority. All three
    matching options are independent. Unavailable samples leave the card
    values in place.
@@ -1537,8 +1568,11 @@ or motion.
   slope strength. The pore maps soften over eyelids and give way to lip
   furrows, with visible forehead micro-texture. `face-age.avif` (2048 × 2048)
   adds smooth broken folds around the eyes, brow, cheeks and mouth. Age,
-  expression and the individual's crease strength control their depth. Forehead
-  shading follows the same seeded bends as the mesh. A
+  expression and the individual's crease strength control their depth. The
+  solver measures the resting eyelids, brow, cheeks and mouth from the
+  assembled head. The left and right folds follow those measurements in
+  the mesh and surface shading. Forehead shading follows the same seeded
+  bends as the mesh. Pigment spots grow in place as deep creases develop. A
   [512 × 512 layer](../apps/web/src/figure/render/complexion.ts) per person
   adds crisp two-lobe facial freckles, beauty marks, local pigment, warmth,
   oil and relief from the recipe and optional measurements. These marks follow
@@ -1771,8 +1805,8 @@ All simulation and rendering run in the browser tab. Meshes, hair buffers
 and textures stay there. The encrypted library stores only the compact
 [profile](#from-words-to-numbers).
 
-Opening a figure loads three.js, the simulation engine, the 10.10 MB
-`assets/body.gnm` model and 9.69 MB of AVIF surface textures through
+Opening a figure loads three.js, the simulation engine, the 10.19 MB
+`assets/body.gnm` model, the shared 2.70 MB `head.gnm` basis and 9.69 MB of AVIF surface textures through
 `loader.ts` (decoded with bounded concurrency and freed from CPU memory after
 GPU upload). `app/preload.ts` never prefetches them.
 

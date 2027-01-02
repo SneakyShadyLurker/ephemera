@@ -442,7 +442,7 @@ function Sitting({
   const [focusFace, setFocusFace] = useState<FaceFocus | null>(null);
   /** Set when this cast revision is rejected as missing/obsolete; retries reload the sheet instead of replaying 404s. */
   const [castStale, setCastStale] = useState(false);
-  /** Precomputed head surfaces from scans run in this visit so applying a face skips fetching `head.gnm`. */
+  /** Precomputed head surfaces from scans run in this visit to avoid synthesizing the same surface twice. */
   const [precomputedHeads, setPrecomputedHeads] = useState<ReadonlyMap<string, DensePortrait>>(
     () => new Map(),
   );

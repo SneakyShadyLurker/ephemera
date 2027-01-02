@@ -51,7 +51,7 @@ export function canMatch(person: FigurePerson, face: Face) {
 
 /**
  * Builds the compact persisted portrait-face payload from a chosen crop and colour toggles.
- * When updating the same reconstructed face while a colour control is temporarily hidden
+ * When refining the same original crop while a colour control is temporarily hidden
  * (e.g. both skin sliders locked by anatomy edits), preserves the previously saved sample
  * so resetting anatomy later restores it instead of losing the user's choice.
  */
@@ -62,14 +62,16 @@ export function toPortraitFace(
   prior?: FigurePortraitFace,
 ): FigurePortraitFace {
   const allowed = canMatch(person, match.face);
-  const sameFace =
-    prior !== undefined &&
-    portraitFaceKey(prior.coefficients) === portraitFaceKey(match.face.coefficients);
+  const key = portraitFaceKey(match.face.coefficients);
+  const priorKey = prior && portraitFaceKey(prior.coefficients);
+  // A new angle can refine the coefficients of the same original crop.
+  const source = match.face.primaryKey ?? key;
+  const sameSource = prior !== undefined && (prior.primaryKey ?? priorKey) === source;
   const details = match.face.colours.details
     ? match.details
       ? match.face.colours.details
       : undefined
-    : sameFace
+    : sameSource
       ? prior.details
       : undefined;
   const skin = allowed.skin
@@ -79,7 +81,7 @@ export function toPortraitFace(
           undertone: match.face.colours.skin.undertone,
         }
       : undefined
-    : sameFace
+    : sameSource
       ? prior.skin
       : undefined;
   const hair = allowed.hair
@@ -89,12 +91,13 @@ export function toPortraitFace(
           tip: [...match.face.colours.hair.tip] as [number, number, number],
         }
       : undefined
-    : sameFace
+    : sameSource
       ? prior.hair
       : undefined;
   return {
+    atAge: (sameSource ? prior.atAge : undefined) ?? person.spec.age,
     coefficients: [...match.face.coefficients],
-    ...(match.face.primaryKey ? { primaryKey: match.face.primaryKey } : {}),
+    ...(source !== key ? { primaryKey: source } : {}),
     ...(details ? { details } : {}),
     ...(portraitVersion === undefined ? {} : { portraitVersion }),
     ...(skin === undefined ? {} : { skin }),
@@ -119,6 +122,7 @@ export function applyPortraitFace(
   const hair = allowed.hair && saved.hair ? saved.hair : undefined;
   const spec = { ...person.spec };
   // The dental draw and the registered surface use the same original prior.
+  if (saved.atAge !== undefined && saved.atAge !== spec.age) spec.portraitAge = saved.atAge;
   delete spec.faceGroups;
   delete spec.faceVariation;
   const edits = person.profileSubject?.overrides;
@@ -135,7 +139,14 @@ export function applyPortraitFace(
   const matchIris =
     !!details?.iris && !edits?.eyeColour && !spec.eyes.right && !person.currentColours?.eyes;
   if (details) {
-    spec.face = { ...spec.face, ...details.traits, ...lockedTraits };
+    const { lidCrease, ...traits } = details.traits;
+    if (lidCrease !== undefined) spec.portraitLidCrease = lidCrease;
+    spec.face = { ...spec.face, ...traits, ...lockedTraits };
+    if (details.warmth && spec.skin.tint === null) {
+      const [, , nose, chin, brow] = details.warmth;
+      spec.faceWarmth =
+        lockedTraits.flush === undefined ? details.warmth : [0, 0, nose, chin, brow];
+    }
     if (details.mark) spec.faceMark = details.mark;
     if (details.brow) spec.browColour = details.brow;
     if (locked?.freckles === undefined) {
@@ -182,6 +193,6 @@ export function applyPortraitFace(
       skin: !!skin,
       hair: !!hair,
     },
-    specKey: `${person.specKey}:${faceId}:${skinKey}:${hairKey}:${JSON.stringify([faceLocks, details, locked?.freckles, spec.beard])}`,
+    specKey: `${person.specKey}:${faceId}:${skinKey}:${hairKey}:${JSON.stringify([spec.portraitAge, faceLocks, lockedTraits, details, locked?.freckles, spec.beard])}`,
   };
 }

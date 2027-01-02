@@ -1,5 +1,6 @@
 import type { DensePortrait } from "../dense.ts";
 import type { ModelFile } from "../packing.ts";
+import { contourField } from "./contour.ts";
 import { type Box, overlap, type Photo, rgb, zoom } from "./detect.ts";
 import type { Predict } from "./models.ts";
 import { camera, fitViews, type Observations, readHead } from "./solve.ts";
@@ -90,7 +91,8 @@ export async function measure(
   model: ModelFile,
   predict: Predict,
   headFile?: ModelFile,
-  primary?: Observations,
+  primary?: readonly Observations[],
+  multiple = false,
 ) {
   const marks = model.part("marks", "Uint16Array");
   const mirror = model.part("mirror", "Uint16Array");
@@ -156,7 +158,11 @@ export async function measure(
       failure ??= "unclear";
       continue;
     }
-    if (view.z[2] < 0.65 || Math.abs(view.y[2]) > 0.58 || Math.abs(view.x[2]) > 0.7) {
+    if (
+      view.z[2] < (primary ? 0.5 : 0.65) ||
+      Math.abs(view.y[2]) > 0.58 ||
+      Math.abs(view.x[2]) > (primary ? 0.86 : 0.7)
+    ) {
       failure ??= "turned";
       continue;
     }
@@ -170,10 +176,17 @@ export async function measure(
       const extended = new Float32Array(points.length + outline.length);
       extended.set(points);
       extended.set(outline, points.length);
-      const observations = { points: outline.every(Number.isFinite) ? extended : points, focal };
+      const withOutline = outline.every(Number.isFinite);
+      const observations = {
+        points: withOutline ? extended : points,
+        focal,
+        ...(multiple && withOutline && face.size >= 160
+          ? { field: contourField(photo, face) }
+          : {}),
+      };
       let fit: ReturnType<typeof fitViews>;
       try {
-        fit = fitViews(head, primary ? [primary, observations] : [observations]);
+        fit = fitViews(head, primary ? [...primary, observations] : [observations]);
       } catch (error) {
         // A degenerate solve for a bystander must not discard the group.
         if (!(error instanceof RangeError)) throw error;

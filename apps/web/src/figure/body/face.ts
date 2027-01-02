@@ -10,7 +10,9 @@ import {
   MEASURED_FACE_TRAITS,
   type MeasuredFaceTrait,
 } from "@ephemera/core";
+import { ageSurface, ageWeights } from "./age.ts";
 import { planeRelief, sculpt } from "./carve.ts";
+import type { HeadBasis } from "./dense.ts";
 import { solve } from "./fit.ts";
 import {
   addDirections,
@@ -20,7 +22,7 @@ import {
   EXTRA_FACE_STEP,
   inRegion,
 } from "./model.ts";
-import type { Person } from "./person.ts";
+import { compose, type Person } from "./person.ts";
 import { protectSurface } from "./surface.ts";
 
 /*
@@ -189,10 +191,12 @@ function referenceMeasures(
 
 type Identity = Pick<
   Person,
+  | "age"
   | "seed"
   | "face"
   | "groups"
   | "faceGroups"
+  | "faceModel"
   | "male"
   | "faceReference"
   | "faceCoverage"
@@ -219,21 +223,21 @@ const groupShares = (groups: number[], male: number) =>
   [1 - male, male].flatMap((sex) => groups.map((amount) => amount * sex));
 
 /** GNM Shape's 64 latent coordinates plus two body and four group shares.
- * First 100 outputs are Body coefficients. The same draw produces the eye
- * and dental shape. No runtime model download or per-frame evaluation. */
-export function sampleIdentity(model: BodyModel, person: Identity, portrait = false) {
+ * One latent draw drives the face, globe and dental geometry. The legacy
+ * branch retains the original layer and normalisation exactly. */
+export function sampleIdentity(model: BodyModel, person: Identity) {
   const { seed, male } = person;
-  const groups = portrait ? person.groups : (person.faceGroups ?? person.groups);
+  const groups = person.faceGroups ?? person.groups;
   const next = random(seed ^ 0x301195ab);
   const { layers, params } = model.facial;
   const group = FIGURE_GROUPS.map((key) => groups[key]);
   const shares = groupShares(group, male);
-  let x = Float64Array.from({ length: 70 }, (_, i) => (i < 64 ? normal(next) : 0));
+  const x = Float64Array.from({ length: 70 }, (_, i) => (i < 64 ? normal(next) : 0));
   // Pairwise rotations preserve the draw's length and its standard normal
   // distribution. This distinguishes even similar references without
   // assigning a fixed extra feature to everyone in a sample. Mix the angles
   // before turning. A new measurement never changes the chosen axes.
-  if (!portrait && person.faceVariation) {
+  if (person.faceVariation) {
     const { masks, weight } = person.faceVariation;
     for (let i = 0; i < 32; i++) {
       const turn = masks.reduce((sum, mask) => sum + ((mask >>> i) & 1 ? 1 : -1), 0);
@@ -246,33 +250,99 @@ export function sampleIdentity(model: BodyModel, person: Identity, portrait = fa
       x[2 * i + 1] = s * a + c * b;
     }
   }
-  x.set([1 - male, male, ...group], 64);
-  let w = 0,
-    b = 0;
-  for (const n of [64, 128, 256, 512, 183]) {
-    const y = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      let total = 0;
-      for (let j = 0; j < x.length; j++) total += layers[w++]! * x[j]!;
-      const value = total * params[b + i]! + params[b + n + i]!;
-      y[i] = n === 183 ? value : Math.max(0, value);
+  const { native } = model.facial;
+  const full = person.faceModel === 2;
+  const face = new Float64Array(full ? native.steps.length : 100);
+  const related = new Float64Array(83);
+  // A mixture of conditions is not a mixture of decoder outputs. Reuse
+  // one draw, centre each active condition, then blend in physical space.
+  for (const [condition, weight] of (full ? shares : [1]).entries()) {
+    if (!weight) continue;
+    if (full) {
+      x.fill(0, 64);
+      x[64 + Math.floor(condition / group.length)] = 1;
+      x[66 + (condition % group.length)] = 1;
+    } else x.set([1 - male, male, ...group], 64);
+    let w = 0,
+      b = 0;
+    let input = x;
+    for (const n of [64, 128, 256, 512]) {
+      const y = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        let total = 0;
+        for (let j = 0; j < input.length; j++) total += layers[w++]! * input[j]!;
+        y[i] = Math.max(0, total * params[b + i]! + params[b + n + i]!);
+      }
+      input = y;
+      b += 2 * n;
     }
-    x = y;
-    b += 2 * n;
+    const last = (matrix: Int8Array, start: number) => {
+      let sum = 0;
+      for (let j = 0; j < input.length; j++) sum += matrix[start + j]! * input[j]!;
+      return sum;
+    };
+    if (full)
+      for (let d = 0; d < face.length; d++)
+        face[d]! +=
+          weight *
+          (last(native.layers, d * 512) * native.steps[d]! -
+            native.centres[condition * face.length + d]!);
+    for (let i = full ? 100 : 0; i < 183; i++) {
+      const point = last(layers, w + i * 512) * params[b + i]! + params[b + 183 + i]!;
+      const centre = b + 366 + i;
+      const mean = full
+        ? params[centre + 183 * condition]!
+        : shares.reduce((a, v, j) => a + v * params[centre + j * 183]!, 0);
+      const value = (point - mean) / params[centre + 8 * 183]!;
+      if (i < 100) face[i] = value;
+      else related[i - 100]! += weight * value;
+    }
   }
-  for (let i = 0; i < x.length; i++) {
-    let mean = 0;
-    for (let j = 0; j < shares.length; j++) mean += shares[j]! * params[b + j * x.length + i]!;
-    const spread = params[b + 8 * x.length + i]!;
-    const value = (x[i]! - mean) / spread;
-    // Keep correlations, temper decoder outliers, and leave the card
-    // sufficient room to move even a strongly sampled feature.
-    x[i] = 2.45 * Math.tanh((value * (i < 100 ? 0.95 : 0.7)) / 2.45);
+  for (let i = 0; i < face.length; i++)
+    face[i] = 2.45 * Math.tanh((face[i]! * (full ? 1.18 : 0.95)) / 2.45);
+  for (let i = 0; i < related.length; i++)
+    related[i] = 2.45 * Math.tanh((related[i]! * 0.7) / 2.45);
+  return { shares, body: face, eyes: related.subarray(0, 3), teeth: related.subarray(3) };
+}
+
+/** Remove the same rotation, scale and translation as the model bake. */
+function frameAt(
+  template: Float32Array,
+  v: number,
+  frame: Float32Array | Float64Array,
+  start: number,
+) {
+  return (
+    template[3 * v]! * frame[start]! +
+    template[3 * v + 1]! * frame[start + 1]! +
+    template[3 * v + 2]! * frame[start + 2]! +
+    frame[start + 3]!
+  );
+}
+
+function nativeSurface(model: BodyModel, head: HeadBasis, z: Float64Array, out: Float32Array) {
+  const { vertices, native } = model.facial;
+  const frame = new Float64Array(12);
+  const delta = new Float32Array(3 * vertices.length);
+  for (let d = 0; d < z.length; d++) {
+    const gain = z[d]! * head.step;
+    if (!gain) continue;
+    for (let i = 0; i < 12; i++) frame[i]! += native.frame[12 * d + i]! * z[d]!;
+    const start = d * delta.length;
+    for (let i = 0; i < delta.length; i++) delta[i]! += head.directions[start + i]! * gain;
   }
-  return { shares, body: x.subarray(0, 100), eyes: x.subarray(100, 103), teeth: x.subarray(103) };
+  for (let i = 0; i < vertices.length; i++) {
+    const v = vertices[i]!;
+    for (let k = 0; k < 3; k++)
+      out[3 * v + k] =
+        ((delta[3 * i + k]! - frameAt(model.template, v, frame, 4 * k)) * head.seam[i]!) / 255;
+  }
 }
 
 export class Faces {
+  private native?: Faces;
+  private readonly ageTerms: ReturnType<typeof measures>;
+  private readonly head?: HeadBasis;
   private readonly rows: Readonly<Record<MeasuredFaceTrait, Float64Array>>;
   private readonly surveyRows: Readonly<Record<MeasuredFaceTrait, Float64Array>>;
   private readonly gains: Partial<Record<MeasuredFaceTrait, number>> = {};
@@ -286,7 +356,8 @@ export class Faces {
 
   private readonly model: BodyModel;
 
-  constructor(model: BodyModel) {
+  constructor(model: BodyModel, head?: HeadBasis) {
+    if (head) this.head = head;
     this.model = model;
     const {
       faces,
@@ -295,15 +366,29 @@ export class Faces {
       facial: { vertices, residual, local },
     } = model;
     const terms = measures(model);
+    this.ageTerms = terms;
     // Calibrate each measurement in physical units across *both* packed
     // precisions, then normalise its row to one standard deviation.
     const calibrate = (measure: Term[], anchors?: Set<number>) => {
-      const row = new Float64Array(faces + EXTRA_FACE_MODES);
+      const row = new Float64Array(head?.identity ?? faces + EXTRA_FACE_MODES);
       for (const [at, share] of measure) {
         const v = Math.floor(at / 3),
           i = local[v]!;
         if (i < 0) throw new RangeError("Facial anchor is outside the head");
         anchors?.add(v);
+        if (head) {
+          for (let d = 0; d < head.identity; d++) {
+            const offset = head.directions[3 * (d * vertices.length + i) + (at % 3)]! * head.step;
+            const frame = frameAt(
+              model.template,
+              v,
+              model.facial.native.frame,
+              12 * d + 4 * (at % 3),
+            );
+            row[d]! += (share * (offset - frame) * head.seam[i]!) / 255;
+          }
+          continue;
+        }
         for (let d = 0; d < faces; d++) row[d]! += share * face.step * face.values[3 * d * n + at]!;
         for (let d = 0; d < EXTRA_FACE_MODES; d++)
           row[faces + d]! +=
@@ -317,6 +402,9 @@ export class Faces {
     ) as Record<MeasuredFaceTrait, Float64Array>;
 
     const distances = referenceMeasures(model, terms);
+    if (head)
+      for (const terms of Object.values(distances))
+        for (const [at] of terms) this.anchors.add(Math.floor(at / 3));
     const count = FIGURE_GROUPS.length;
     this.references = FACE_AXES.map((axis) => {
       const { row, size } = calibrate(distances[axis]);
@@ -352,6 +440,34 @@ export class Faces {
       this.gains[key] = Math.min(2, SURVEY_GAIN * scale);
     }
     this.surveyRows = rows;
+  }
+
+  private age(person: Person, out: Float32Array, from?: number) {
+    const pins = new Set<number>();
+    // Shifts are relative to the aged shape. Locking a shift at zero
+    // must not pin a previously mobile part of that surface.
+    const fixed: FaceValues = from === undefined ? person.face : {};
+    for (const trait of MEASURED_FACE_TRAITS)
+      if (fixed[trait] !== undefined)
+        for (const [at] of this.ageTerms[trait]) pins.add(Math.floor(at / 3));
+    ageSurface(
+      this.model,
+      out,
+      person.age,
+      person.seed,
+      compose(person).fatPercent,
+      ageWeights(this.model, pins),
+      fixed,
+      from,
+    );
+  }
+
+  portraitEdits(person: Person) {
+    const edits = person.faceLocks && this.edits(person.faceLocks);
+    if (person.portraitAge === undefined || person.portraitAge === person.age) return edits;
+    const out = edits ?? new Float32Array(3 * this.model.n);
+    this.age(person, out, person.portraitAge);
+    return out;
   }
 
   /** A slider moves the already limited head. Keep stated measurements in
@@ -425,14 +541,19 @@ export class Faces {
     for (let d = 0; d < z.length; d++) z[d] = clamp(z[d]!, -2.8, 2.8);
     if (surveyed) {
       // Correlated controls can add up even when each one is in range.
-      // Limit the combined distance in the 100 modes and along each of
+      // Limit the combined distance across modes and along each of
       // the nine physical measurements, keeping the shape coherent.
-      let stretch = Math.max(1, Math.hypot(...z) / 12);
+      // Keep the same RMS limit per mode as the original 100-mode head.
+      let stretch = Math.max(1, Math.hypot(...z) / (1.2 * Math.sqrt(z.length)));
       for (const { row, scale } of this.references) {
         stretch = Math.max(stretch, Math.abs(dot(row, z)) / Math.min(4.5, 2.5 * scale));
       }
       if (stretch > 1) for (let d = 0; d < z.length; d++) z[d]! /= stretch;
       if (offsets) this.move(z, offsets, face);
+    }
+    if (this.head) {
+      nativeSurface(this.model, this.head, z, out);
+      return out;
     }
     addDirections(out, directions, z.subarray(0, faces));
     const fine = new Float32Array(3 * vertices.length);
@@ -447,11 +568,32 @@ export class Faces {
     return out;
   }
 
+  private nativeFaces(): Faces {
+    if (!this.model.headBasis) throw new RangeError("Missing native head basis");
+    this.native ??= new Faces(this.model, this.model.headBasis);
+    return this.native;
+  }
+
   /** Materialise a single stable draw in neutral space, before posing. */
-  shape(person: Identity, portrait = false): Float32Array {
-    const { body, shares, eyes } = sampleIdentity(this.model, person, portrait);
+  shape(person: Person, portrait = false): Float32Array {
+    if (portrait) {
+      // Only the anatomical mean continues into the throat and scalp.
+      // A second sampled identity would leak through every tapered vertex.
+      const base = new Float32Array(3 * this.model.n);
+      addDirections(
+        base,
+        this.model.groups,
+        groupShares(
+          FIGURE_GROUPS.map((key) => person.groups[key]),
+          person.male,
+        ),
+      );
+      return base;
+    }
+    if (person.faceModel === 2 && !this.head) return this.nativeFaces().shape(person);
+    const { body, shares, eyes } = sampleIdentity(this.model, person);
     const { faceReference, face } = person;
-    if (!portrait && faceReference) {
+    if (faceReference) {
       // Move the centre of the distribution, never pull a person's draw
       // back towards a mean. Card constraints and manual shifts come last.
       const changes = this.references.flatMap(({ axis, row, groups, scale }) => {
@@ -473,12 +615,9 @@ export class Faces {
       });
       adjust(body, changes, TOLERANCE);
     }
-    const shifts = portrait ? undefined : person.faceLocks;
-    const { details, strength } = shapeControls(
-      portrait ? { face, seed: person.seed } : person,
-      shifts,
-    );
-    const out = this.fit(face, body, strength, shifts, !portrait && !!person.faceVariation);
+    const shifts = person.faceLocks;
+    const { details, strength } = shapeControls(person, shifts);
+    const out = this.fit(face, body, strength, shifts, !!person.faceVariation);
     addDirections(out, this.model.groups, shares);
     const {
       skinCount,
@@ -489,6 +628,7 @@ export class Faces {
     for (let k = 0; k < eyes.length; k++)
       for (let j = 0; j < count; j++) out[3 * skinCount + j]! += eyes[k]! * ocular[k * count + j]!;
     sculpt(this.model, details, out);
+    if (this.head) this.age(person, out);
     protectSurface(this.model, out);
     return out;
   }
@@ -507,7 +647,8 @@ export class Faces {
     return changes;
   }
 
-  detail(person: Pick<Person, "face" | "seed">, skin: Float32Array) {
-    return planeRelief(this.model, person, skin, this.anchors);
+  detail(person: Pick<Person, "face" | "seed" | "faceModel">, skin: Float32Array) {
+    const basis = person.faceModel === 2 && !this.head ? this.nativeFaces() : this;
+    return planeRelief(this.model, person, skin, basis.anchors);
   }
 }

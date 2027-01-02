@@ -291,12 +291,7 @@ export class Engine {
       }
     }
     if (portrait !== undefined) {
-      const delta = fitPortrait(
-        model,
-        skin,
-        portrait,
-        person.faceLocks && this.faces.edits(person.faceLocks),
-      );
+      const delta = fitPortrait(model, skin, portrait, this.faces.portraitEdits(person));
       // Apply the same change to the wall and skin before building any rest data.
       for (let i = 0; i < model.facial.vertices.length; i++) {
         const v = model.facial.vertices[i]!;

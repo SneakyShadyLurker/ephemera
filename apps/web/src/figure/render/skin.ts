@@ -19,7 +19,7 @@ import { brow as browCurve } from "../body/brows.ts";
 import { HAIRLINE, HAIRLINE_STEP, partAt, WHORL } from "../body/scalp.ts";
 import { montgomeryField } from "./areola.ts";
 import { FACE_PAINT_ORIGIN, FACE_PAINT_SCALE } from "./complexion.ts";
-import { type Eyes, tearFilm } from "./eyes.ts";
+import { tearFilm } from "./eyes.ts";
 import { foreheadY } from "./facial.ts";
 import { garment } from "./garment.ts";
 import { perinealChart, VERGE_Z } from "./glutes.ts";
@@ -74,7 +74,6 @@ const {
 
 /** How one person's skin looks. */
 export interface Look extends Relief {
-  eyes: Eyes;
   makeup: Cosmetics;
   atlas: FaceAtlas;
   /** Relative lean mass from the fitted body, in [0, 1]. */
@@ -1750,12 +1749,13 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             smoothstep(0.023, 0.006, abs(r.y.sub(1.603))),
           );
           const expression = brow.mul(look.expression.y).add(canthus.mul(look.expression.x));
-          const creasing = smoothstep(0.04, 0.98, look.age)
-            .mul(0.92)
-            .add(0.065)
+          const creasing = look.maturity.y
+            .mul(0.78)
+            .add(look.maturity.z.mul(0.64))
+            .add(0.045)
             .add(expression.mul(0.43))
             .add(look.finish.z.mul(0.2))
-            .clamp(0, 1.7)
+            .clamp(0, smoothstep(1.565, 1.586, r.y).mul(0.5).add(1.2))
             .mul(mottle.patch.mul(0.38).add(0.93).clamp(0.55, 1.2))
             .toVar();
           // Near the forehead one chart unit spans 192 mm vertically.
@@ -1768,7 +1768,24 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
             );
           });
           const drift = vec2(mottle.slow, mottle.patch).mul(0.0034).mul(brow.oneMinus());
-          const lines = texture(scans.faceAge, at.xy.add(drift).add(vec2(0, warpY)))
+          // The age atlas uses a 0.36 cheek slope. Map the personalised
+          // lateral shift into UV using the local rest-space differential.
+          const foldSlope = r.x.greaterThan(0).select(look.cheeks.z, look.cheeks.x);
+          const shiftX = r.y
+            .sub(1.56)
+            .mul(foldSlope.sub(0.36))
+            .mul(r.x.sign())
+            .mul(smoothstep(0.012, 0.022, abs(r.x)))
+            .mul(smoothstep(0.041, 0.029, abs(r.x)))
+            .mul(smoothstep(1.522, 1.539, r.y))
+            .mul(smoothstep(1.57, 1.56, r.y));
+          const det = across.x.mul(down.y).sub(across.y.mul(down.x));
+          const foldWarp = right
+            .mul(down.y)
+            .sub(below.mul(across.y))
+            .mul(shiftX.mul(det.sign()).div(abs(det).max(1e-10)))
+            .clamp(-0.02, 0.02);
+          const lines = texture(scans.faceAge, at.xy.add(drift).add(vec2(0, warpY)).add(foldWarp))
             .grad(right, below)
             .xyz.sub(0.5)
             .mul(creasing)
@@ -1797,7 +1814,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
               look.finish.x
                 .mul(0.12)
                 .add(layer.w.mul(255 / 240))
-                .add(1)
+                .add(look.maturity.x.mul(-0.19).add(look.maturity.z.mul(0.16)).add(1))
                 .clamp(0.5, 1.66),
             )
             .toVar();
@@ -2862,7 +2879,12 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       const h = r.y.mul(1000).sub(1602);
       const span = smoothstep(16, 10, abs(x));
       const arc = float(1).sub(x.mul(x).div(225)).max(0);
-      const crease = h.sub(2.5).sub(arc.mul(7.9)).sub(x.mul(0.095)).toVar();
+      const lid = r.x.greaterThan(0).select(look.eyelids.z, look.eyelids.x);
+      const crease = h
+        .sub(2.5)
+        .sub(arc.mul(lid.add(7.9)))
+        .sub(x.mul(0.095))
+        .toVar();
       const down = pose.x.mul(0.85).sub(pose.y.mul(230)).clamp(-0.4, 1);
       const fold = tsl.exp(crease.mul(crease).mul(-0.72)).mul(span).mul(down);
       const crow = h.sub(x.mul(0.082));

@@ -22,7 +22,7 @@ export { NoGraphics } from "./render/studio.ts";
 
 /** The body model and static subdivision topology stay with the tab once built, so reopening is immediate. */
 let kept: Sitting | null = null;
-/** The unpacked GNM Head v4 identity basis stays with the tab once loaded for a persisted face. */
+/** The unpacked GNM Head v4 identity basis stays with the tab for generated and reconstructed faces. */
 let keptHead: HeadBasis | null = null;
 
 /** Tab-memory LRU of built figures (keyed by canonical spec string), cleared on pagehide. */
@@ -64,26 +64,34 @@ async function loadShared(signal: AbortSignal, arrived: () => void): Promise<Sit
   if (!response.ok || response.body === null) throw new Error("The body model did not load");
   // The browser unzips it on its way here. The mesh comes first, and is refined while the rest arrives.
   const { file, rest } = await receive(response.body, "skinQuads");
-  rest.then(arrived, () => undefined);
+  // Start the surface downloads as soon as both buffers have arrived.
+  // Unpacking the head can continue alongside them.
+  const head = loadHead(signal, () => void rest.then(arrived, () => undefined));
+  const loaded = Promise.all([rest, head]);
+  loaded.catch(() => undefined);
   const template = file.part("template", "Float32Array");
   const quads = file.part("skinQuads", "Uint32Array");
   const mesh = await paced(
     buildMeshTopology(quads, file.head.counts.skinCount ?? 0, template),
     signal,
   );
-  await rest;
-  const model = await paced(readModel(file), signal);
+  const [, basis] = await loaded;
+  const model = await paced(readModel(file, basis), signal);
   const topology: WeaveTopology = { ...mesh, ...paintings(model) };
   kept = { engine: new Engine(model), topology };
   return kept;
 }
 
-async function loadHead(signal: AbortSignal): Promise<HeadBasis> {
-  if (keptHead !== null) return keptHead;
+async function loadHead(signal: AbortSignal, arrived?: () => void): Promise<HeadBasis> {
+  if (keptHead !== null) {
+    arrived?.();
+    return keptHead;
+  }
   const response = await apiFetch(headUrl, { signal });
   if (!response.ok) throw new Error("The head basis did not load");
   const buffer = await response.arrayBuffer();
   signal.throwIfAborted();
+  arrived?.();
   const basis = await paced(readHeadBasis(readFile(buffer)), signal);
   keptHead = basis;
   return basis;

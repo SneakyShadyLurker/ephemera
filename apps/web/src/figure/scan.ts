@@ -7,7 +7,13 @@ import partsUrl from "./assets/parts.gnm?url";
 import modelUrl from "./assets/prediction.gnm?url";
 import workerUrl from "./body/prediction/portrait-worker.ts?worker&url";
 import { acceptsReference } from "./body/prediction/reference.ts";
-import type { Input, Reference, Reply, Stage } from "./body/prediction/types.ts";
+import {
+  type Input,
+  MAX_VIEWS,
+  type Reference,
+  type Reply,
+  type Stage,
+} from "./body/prediction/types.ts";
 
 type Result = Exclude<Reply, { stage: Stage }>;
 // This TypeScript DOM library does not yet include Trusted Types. The
@@ -55,8 +61,14 @@ export async function scanPortrait(
   let failure: "network" | "model" = "network";
   let worker: Worker | undefined;
   try {
-    if (reference && !(await acceptsReference(reference.image).catch(() => false)))
-      return { failure: "image" };
+    if (reference) {
+      const earlier = reference.earlier ?? [];
+      if (earlier.length > MAX_VIEWS - 2) return { failure: "image" };
+      for (const { image } of [reference, ...earlier]) {
+        life.throwIfAborted();
+        if (!(await acceptsReference(image).catch(() => false))) return { failure: "image" };
+      }
+    }
     life.throwIfAborted();
     const response = await apiFetch(portraitUrl("characters", id, version, "full"), {
       signal: life,

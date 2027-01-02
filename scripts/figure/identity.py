@@ -25,6 +25,10 @@ def decoder(path, projection):
         biases = [data[f"bias_{k}"].astype(float) for k in range(5)]
     # The last 83 source outputs already describe the eyeballs and the
     # upper/lower arches. Keep them coupled to the same latent as the face.
+    # Keep the original face outputs alongside the calibrated projection.
+    # Both use the same hidden activation, so the extra surface belongs to
+    # this identity rather than an independent draw of detail.
+    native, native_steps = quantize(matrices[-1][:170])
     transform = np.zeros((183, 253))
     transform[:100, :170] = projection
     transform[100:, 170:] = np.eye(83)
@@ -37,6 +41,10 @@ def decoder(path, projection):
     x = np.c_[np.tile(latent, (8, 1)), np.repeat(conditions, len(latent), axis=0)]
     weights, parameters = [], []
     for i, (matrix, bias) in enumerate(zip(matrices, biases)):
+        if i == 4:
+            # Centre before adding the bias (constant within every group).
+            heads = (x @ native.view("i1").T) * native_steps
+            centres = heads.reshape(8, len(latent), -1).mean(1)
         q, scale = quantize(matrix)
         weights.append(q.ravel())
         parameters.extend((scale, bias))
@@ -47,7 +55,9 @@ def decoder(path, projection):
     spread = (x - np.repeat(means, len(latent), axis=0)).std(0)
     if np.min(spread) <= 0 or not np.isfinite(spread).all():
         raise ValueError("Degenerate identity projection")
-    return dict(identityLayers=np.concatenate(weights),
+    return dict(nativeLayers=native, nativeCentres=centres.astype("<f4"),
+                nativeSteps=native_steps,
+                identityLayers=np.concatenate(weights),
                 identityParams=np.concatenate([*parameters, means.ravel(), spread]).astype("<f4"))
 
 
@@ -73,9 +83,15 @@ def identity_data(body, head, points, offset, indices, face, path, region):
     h = residual(hb[:170, mapping[known]])
     projection = np.linalg.solve(b @ b.T + np.eye(100)*1e-6, b @ h.T)
     result = decoder(path, projection)
+    # Reuse the full precision portrait basis. Store just the similarity
+    # removed from each direction as a small affine field (xyz, constant).
+    # Fitting and synthesis subtract exactly the same motion of the skull.
+    origin = np.column_stack((xyz[known], np.ones(known.sum())))
+    removed = hb[:170, mapping[known]] - h.reshape(170, -1, 3)
+    result["nativeFrame"] = (np.linalg.pinv(origin) @ removed).transpose(0, 2, 1).astype("<f4")
     # Head v3 and v4 use the same full neutral identity and expression bases.
     # Zero beyond the common surface. These channels go to the portrait
-    # bundle only, so ordinary characters never load the large head basis.
+    # bundle so both paths can share one copy of the large head basis.
     ids = np.where(known, mapping, 0)
     result["headIdentity"] = (hb[:170, ids] * known[None, :, None]).astype("<f4")
     result["headExpressions"] = (head["expression_basis"][np.r_[:12, 100:112, 200:224]][:, ids]

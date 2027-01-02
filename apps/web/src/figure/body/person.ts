@@ -23,6 +23,8 @@ export type Person = Pick<
   | "breast"
   | "groups"
   | "faceGroups"
+  | "faceModel"
+  | "portraitAge"
   | "faceReference"
   | "faceCoverage"
   | "faceVariation"

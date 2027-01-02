@@ -287,6 +287,71 @@ export function detailsOf(
   if (lips.length >= 4) traits.lipColour = trait((median(lips) - 0.26) * 3.2);
   if (cheek.length === 2) traits.flush = trait(median(cheek) * 6);
   if (eye.length === 2) traits.underEye = trait((median(eye) - 0.1) * 2.1);
+  // Local chromatic contrasts survive broad changes in illumination.
+  // Require several samples of unobscured skin in each distinct region.
+  const warmth = (x: number, y: number) => {
+    const samples: number[] = [];
+    for (const [dx, dy] of [
+      [0, 0],
+      [4, 2],
+      [-4, -2],
+      [1, -3],
+      [-1, 3],
+    ] as const) {
+      if (!(probability(...project(x + dx, y + dy), 3) > 0.78)) continue;
+      const p = relative(x + dx, y + dy);
+      if (p && Math.abs(p.shade) < 0.48) samples.push(p.red);
+    }
+    return samples.length >= 3 ? median(samples) : undefined;
+  };
+  // Flush accounts for both cheeks. Store only their difference here.
+  const left = warmth(40, 1571);
+  const right = warmth(-40, 1571);
+  const local = (red: number) => round(clamp(red * 5, -1, 1));
+  let contrast = 0;
+  if (left !== undefined && right !== undefined) {
+    traits.flush = trait((left + right) * 3);
+    contrast = local((left - right) * 0.5);
+  }
+  const chromaField: [number, number, number, number, number] = [
+    contrast,
+    -contrast,
+    local(warmth(0, 1570) ?? 0),
+    local(warmth(0, 1505) ?? 0),
+    local(warmth(0, 1641) ?? 0),
+  ];
+  if (chromaField.some((v) => Math.abs(v) > 0.05)) details.warmth = chromaField;
+  // Look for a narrow valley above the lid, never the lash line or brow.
+  // Require agreement across both eyes. A flat or tiny crop gives no cue.
+  if (scale >= 1.8 && Math.abs(yaw) < 0.38) {
+    const heights: number[] = [];
+    for (const sign of [-1, 1]) {
+      const offsets: number[] = [];
+      for (const u of [25, 28, 31, 34, 37]) {
+        const centre = 1604.5 + 7.9 * (1 - ((u - 31) / 15) ** 2) + 0.095 * (u - 31);
+        let best = 0,
+          contrast = 0.1;
+        const samples = Array.from({ length: 11 }, (_, i) =>
+          patch(sign * u, centre + (i - 5) * 0.7, 0.42),
+        );
+        for (let i = 2; i <= 8; i++) {
+          const a = samples[i - 2],
+            b = samples[i],
+            c = samples[i + 2];
+          if (!a || !b || !c) continue;
+          const v = Math.log((Math.min(light(a), light(c)) + 0.006) / (light(b) + 0.006));
+          if (v > contrast) {
+            best = (i - 5) * 0.7;
+            contrast = v;
+          }
+        }
+        if (contrast > 0.1) offsets.push(best);
+      }
+      if (offsets.length >= 3) heights.push(median(offsets));
+    }
+    if (heights.length === 2 && Math.abs(heights[0]! - heights[1]!) <= 1.4)
+      traits.lidCrease = trait((heights[0]! + heights[1]!) * 0.5);
+  }
   // Sample brow cross-sections, measuring thickness independently of
   // darkness. Ignore long, unbroken bands of shadow or fringe.
   const columns: { x: number; y: number; width: number; contrast: number }[] = [];

@@ -1,5 +1,6 @@
 import type { FaceTrait, FigureSpec } from "@ephemera/core";
 import * as THREE from "three/webgpu";
+import { facialAge } from "../body/age.ts";
 import { random } from "../body/face.ts";
 import { clamp, smooth } from "../body/model.ts";
 
@@ -86,12 +87,37 @@ export function facePaint(spec: FigureSpec, f: Record<FaceTrait, number>) {
         -0.19 * amount,
       );
     }
+  const { youth, fine, deep } = facialAge(spec.age, spec.seed);
+  // Continuous pigment and vascular fields. Keep their pattern fixed as
+  // someone ages, including in the absence of a photographic sample.
+  const tissue = random(spec.seed ^ 0xb4e32);
+  const heat =
+    spec.faceWarmth ??
+    Array.from({ length: 5 }, (_, i) => {
+      const variation = 0.48 * (tissue() - 0.5);
+      return i < 2 && spec.face.flush !== undefined ? 0 : variation;
+    });
+  const speck = random(spec.seed ^ 0x613a3df);
+  for (let i = 0; i < 88; i++) {
+    const side = speck() < 0.5 ? -1 : 1;
+    const x = side * (21 + speck() * 36),
+      y = speck() < 0.76 ? 1555 + speck() * 39 : 1621 + speck() * 32;
+    const r = 0.7 + speck() ** 2 * 2.7;
+    const pigment = smooth(speck() * 0.72, 1.3, deep) * (0.12 + 0.29 * speck());
+    paint(x, y, r, 0.84 * r, pigment, 0, -0.05 * pigment, 0.08 * pigment, 1.45);
+  }
   // Diffuse warmth and orbital shadow, with independent fine variation.
   for (const sign of [-1, 1]) {
+    paint(sign * 39, 1570, 30, 23, 0, heat[sign > 0 ? 0 : 1]! * 0.19 + youth * 0.04, -0.04 * fine);
+    paint(sign * 32, 1590, 20, 7, 0.047 * fine, 0.025 * fine, -0.03 * fine);
+    paint(sign * 57, 1612, 17, 26, 0.038 * deep, 0, -0.04 * fine);
     paint(sign * 33, 1592, 26, 10, 0.076 * f.underEye, 0.012 * f.underEye);
     paint(sign * 41, 1565, 34, 36, 0, 0.115 * f.flush);
     paint(sign * 35, 1571, 31, 25, 0, 0, 0.034 * f.sheen, 0.072 * f.skinGrain);
   }
+  paint(0, 1570, 18, 19, 0, heat[2]! * 0.2 + 0.039, 0.06);
+  paint(0, 1505, 21, 18, 0, heat[3]! * 0.18);
+  paint(0, 1641, 52, 24, 0, heat[4]! * 0.15);
   paint(0, 1587, 22, 47, 0, 0, 0.075 * f.sheen, 0.075 * f.skinGrain);
   paint(0, 1642, 60, 28, 0, 0, 0.06 * f.sheen, 0.046 * f.skinGrain);
   const blemish = random(spec.seed ^ 0x7967);

@@ -58,6 +58,7 @@ import { earSite, facePaint } from "./complexion.ts";
 import { type DynamicTopology, GpuDynamics, identityNippleXform } from "./dynamics.ts";
 import { Eyes } from "./eyes.ts";
 import { browMesh, eyeMesh, type Feature, mouthMesh, tearMesh, trackFeature } from "./face.ts";
+import { fitFacialForm } from "./facial.ts";
 import { bareFootMesh } from "./feet.ts";
 import type { HairDynamics } from "./hair.ts";
 import { Cosmetics } from "./makeup.ts";
@@ -698,6 +699,10 @@ export class Figure {
       makeup: this.makeup,
       eyes: this.eyes,
       expression: this.drive.expression,
+      eyelids: uniform(new THREE.Vector4()),
+      cheeks: uniform(new THREE.Vector4()),
+      mouth: uniform(new THREE.Vector4()),
+      maturity: uniform(new THREE.Vector4()),
       finish: uniform(
         new THREE.Vector4(
           clamp(traits.skinGrain + sd.grain * 0.45, -2.5, 2.5),
@@ -983,7 +988,7 @@ export class Figure {
   }
 
   /** The fitted scalp's draw pipelines and live compute passes can now be compiled together. */
-  embody({ shape, nippleAnchors, hair, beard, skull, pubic }: Build) {
+  embody({ shape, nippleAnchors, hair, beard, skull, pubic }: Build, portrait: boolean) {
     const { spec, look, clothed, state } = this;
     const { renderer, model, weave, dynamics, pixel, counting } = this.shared;
     const root = look.hair;
@@ -1169,6 +1174,7 @@ export class Figure {
           this.clay,
         )
       : createMalePelvis(model, shape.skin, spec, state, PLACEHOLDER_MATERIAL);
+    fitFacialForm(look, model, shape.skin, spec, portrait);
     this.surface.wear(renderer, shape);
     const livePasses: THREE.ComputeNode[] = [];
     const fit = fitEyes(model, shape.skin, this.shared.lashes, shape.rig.joints);
