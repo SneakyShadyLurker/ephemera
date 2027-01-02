@@ -5,10 +5,9 @@ import type { GroomedHair } from "../body/groom.ts";
 import { FACIAL_ACTIONS } from "../body/model.ts";
 import type { Strands } from "../body/plant.ts";
 import { blank } from "./blank.ts";
-import { finishClay } from "./clay.ts";
 import { type FacialDrive, facialOffset } from "./facial.ts";
 import { HairDynamics } from "./hair.ts";
-import { HairLighting, StudioLighting } from "./light.ts";
+import { HairLighting } from "./light.ts";
 import { type N, tsl, type Uniform } from "./nodes.ts";
 import { openness, type Shelter, shelter, sheltered } from "./shelter.ts";
 import { type Depths, LATE, Sieve } from "./sieve.ts";
@@ -17,7 +16,6 @@ import {
   Counted,
   countedMaterial,
   litAt,
-  marks,
   numberAt,
   type Seen,
   shadingMesh,
@@ -54,10 +52,7 @@ const {
   vec4,
 } = tsl;
 
-export interface Dye {
-  root: Uniform<THREE.Vector3>;
-  tip: Uniform<THREE.Vector3>;
-}
+export type Dye = Uniform<THREE.Vector3>;
 
 /** Every which strand casts a shadow, and how much thicker, so the few block the light of all. */
 export const CASTING = 7;
@@ -218,27 +213,32 @@ function finishOf(own: N, scalp?: HairDynamics) {
   };
 }
 
+/** Shared by deferred, forward and fine edge rendering. */
+function strandColour(
+  dye: Dye,
+  scalp: HairDynamics | undefined,
+  strand: N,
+  along: N,
+  tone: N,
+  wet: N,
+) {
+  return (scalp ? scalp.pigmentAt(strand, along) : dye)
+    .mul(tone)
+    .mul(mix(0.86, 1.08, smoothstep(0, 0.75, along)))
+    .mul(mix(1, 0.55, wet))
+    .clamp(0.001, 0.98);
+}
+
 function hairMaterial(
   { tangent, own, along, open }: HairSite,
+  strand: N,
   dye: Dye,
   scalp?: HairDynamics,
   veilFast?: { colour: N; logColour: N },
 ): THREE.NodeMaterial {
   const lit = new THREE.MeshPhysicalNodeMaterial({ side: THREE.DoubleSide });
   const { tone, wet, roughness } = finishOf(own, scalp);
-  const colour =
-    veilFast?.colour ??
-    (() => {
-      return (
-        mix(dye.root, dye.tip, smoothstep(0.26, 0.93, along))
-          .mul(tone)
-          // Sun and age bleach the lengths a little.
-          .mul(mix(0.86, 1.08, smoothstep(0, 0.75, along)))
-          .mul(mix(1, 0.55, wet))
-          .clamp(0.001, 0.98)
-          .toVar()
-      );
-    })();
+  const colour = veilFast?.colour ?? strandColour(dye, scalp, strand, along, tone, wet).toVar();
   const set = lit as unknown as Record<string, N>;
   set.colorNode = vec4(colour, 1);
   lit.userData.shadowMode = veilFast ? "hairVeil" : "hair";
@@ -586,7 +586,8 @@ function buildHairMeshes(
       point: varying(site.point, "vLocal"),
       open: varying(openAt(int(strand), int(corner.y)), "vOpen"),
     };
-    const lit = hairMaterial(interpolated, dye, scalp);
+    const strandId = varying(strand, "vId").setInterpolation("flat", "first");
+    const lit = hairMaterial(interpolated, strandId, dye, scalp);
     if (scalp && blend) {
       lit.transparent = true;
       lit.forceSinglePass = true;
@@ -595,11 +596,7 @@ function buildHairMeshes(
       lit.opacityNode = coverage(side, ratio).mul(Math.min(stride, 4)).min(0.54) as never;
     } else if (scalp) {
       lit.maskNode = solid(side, ratio, interpolated, scalp) as never;
-      lit.mrtNode = scalp.motion(
-        varying(strand, "vId").setInterpolation("flat", "first"),
-        interpolated.along,
-        interpolated.point,
-      );
+      lit.mrtNode = scalp.motion(strandId, interpolated.along, interpolated.point);
     }
     lit.positionNode = place as never;
     const mesh = make(geometry(Math.floor(count / stride)), lit);
@@ -700,6 +697,7 @@ function buildHairMeshes(
       point,
       open: mix(openAt(s, i), openAt(s, i.add(1)), t),
     },
+    s,
     dye,
     scalp,
   );
@@ -713,11 +711,7 @@ function buildHairMeshes(
     const { own: vOwn, along: vAlong, point: vPoint } = veilRibbon.site;
     const { tone: vTone, wet: vWet } = finishOf(vOwn, scalp);
     // Hoist smooth per-vertex hair colour out of overdrawn veil fragments.
-    const vColour = mix(dye.root, dye.tip, smoothstep(0.26, 0.93, vAlong))
-      .mul(vTone)
-      .mul(mix(0.86, 1.08, smoothstep(0, 0.75, vAlong)))
-      .mul(mix(1, 0.55, vWet))
-      .clamp(0.001, 0.98);
+    const vColour = strandColour(dye, scalp, veilStrand, vAlong, vTone, vWet);
     const interpolated = {
       tangent: varying(veilRibbon.site.tangent, "vTangent"),
       own: varying(vOwn, "vStrand"),
@@ -725,7 +719,7 @@ function buildHairMeshes(
       point: varying(vPoint, "vLocal"),
       open: varying(openAt(int(veilStrand), veilIdx), "vOpen"),
     };
-    const veilMat = hairMaterial(interpolated, dye, scalp, {
+    const veilMat = hairMaterial(interpolated, veilStrand, dye, scalp, {
       colour: varying(vColour, "vVeilCol").toVar(),
       logColour: varying(log2(vColour), "vVeilLogCol").toVar(),
     });
@@ -813,7 +807,6 @@ export function scalpMeshes(
   dye: Dye,
   pixel: Uniform<number>,
   counting: Counting | null,
-  clay: boolean,
 ) {
   const { count, points } = plan;
   const at = acquireHairOutput(renderer, count * points);
@@ -841,25 +834,5 @@ export function scalpMeshes(
     undefined,
     dynamics,
   );
-  for (const { at, axis, radius, clip } of plan.bands) {
-    const velvet = new THREE.MeshPhysicalNodeMaterial(
-      clip
-        ? { color: 0xaa834a, metalness: 0.78, roughness: 0.32 }
-        : { color: 0x30252b, roughness: 0.87 },
-    );
-    if (clay) finishClay(velvet);
-    else velvet.setupLightingModel = () => new StudioLighting(null, false) as never;
-    marks(velvet);
-    const band = new THREE.Mesh(
-      new THREE.TorusGeometry(radius, clip ? 0.0016 : 0.0038, 10, 32),
-      velvet,
-    );
-    band.position.set(...at);
-    band.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(...axis));
-    if (clip) band.scale.y = 0.38;
-    else band.scale.z = 1.38;
-    band.receiveShadow = true;
-    meshes.shown.add(band);
-  }
   return { meshes, dynamics };
 }

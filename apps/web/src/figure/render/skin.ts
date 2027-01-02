@@ -24,6 +24,7 @@ import { foreheadY } from "./facial.ts";
 import { garment } from "./garment.ts";
 import { perinealChart, VERGE_Z } from "./glutes.ts";
 import { StudioLighting } from "./light.ts";
+import type { Cosmetics } from "./makeup.ts";
 import { motionOutput, type N, tangentBasis, tsl, type Uniform } from "./nodes.ts";
 import { OFF_NAIL } from "./paint.ts";
 import { facet, reflection } from "./sunlight.ts";
@@ -74,6 +75,7 @@ const {
 /** How one person's skin looks. */
 export interface Look extends Relief {
   eyes: Eyes;
+  makeup: Cosmetics;
   atlas: FaceAtlas;
   /** Relative lean mass from the fitted body, in [0, 1]. */
   muscle: Uniform<number>;
@@ -1465,6 +1467,7 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       wornSeam.assign(worn.seam);
     });
     const lips = smoothstep(0.28, 0.72, paint.x).toVar();
+    const film = tearFilm(look.eyes, r);
 
     // What cloth and skin leave behind, each worked out only where it shows.
     const colour = vec3(0).toVar();
@@ -1924,9 +1927,13 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
         )
         .toVar();
       const freckly = marks.x
-        .mul(freckleZone)
         .mul(cluster)
-        .mul(mix(look.freckles, look.faceFreckles.mul(0.71), frontFace))
+        .mul(
+          freckleZone
+            .mul(mix(look.freckles, look.faceFreckles.mul(0.71), frontFace))
+            .add(bridge.mul(look.makeup.freckles))
+            .clamp(),
+        )
         .mul(exposed);
       const sunSpots = marks.y
         .mul(sun)
@@ -2766,6 +2773,20 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
           .mul(dry.mul(0.46).oneMinus())
           .mul(toneCoatAtten),
       );
+      If(look.makeup.active.greaterThan(0).and(frontFace.greaterThan(0)), () => {
+        look.makeup.apply({
+          r,
+          mask: frontFace.mul(covered.oneMinus()).mul(lining.oneMinus()),
+          colour,
+          lips,
+          upper: lashTightline,
+          lower: lidWetMargin,
+          water: film.x,
+          rough: skinRough,
+          coat: skinCoat,
+          film: filmRough,
+        });
+      });
     });
 
     // Photorealistic knit athletic shorts/top and 2x2 ribbed cotton crew socks (shown when clothed = 1).
@@ -2853,7 +2874,6 @@ export function skinMaterial(look: Look, scans: Scans, site: Site): THREE.MeshPh
       colour.mulAssign(fold.mul(0.038).add(tsl.cos(grooves).sub(1).mul(gather).mul(0.05)).add(1));
     });
     glint.assign(vec3(0));
-    const film = tearFilm(look.eyes, r);
     If(film.x.greaterThan(0), () => {
       // Pose the water normal in exactly the chart used by the underlying pores.
       skinBump.assign(mix(skinBump, site.poseSlope(vec3(film.y, film.z, 0)), film.x));

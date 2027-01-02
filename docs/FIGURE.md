@@ -197,6 +197,12 @@ abdominal adjustment that prevents growth.
   of irises when the change explicitly covers both eyes. Manual cut, condition
   and colour choices take priority independently. The editor always starts
   with the saved person.
+- The viewer reads makeup, accessories and bearing from the card when
+  presenting each person. A confirmed change to a product, piece or
+  personality can update that look. A manual makeup choice holds the whole
+  palette. Jewellery and other pieces have independent locks per position,
+  including a choice to leave one ear bare. Resetting that position releases
+  its lock. Neither a change nor its reset remeasures the face.
 - A change in the notebook or shown reply updates the affected person's
   build key. Applying a change again starts from the saved measurements.
   The viewer makes no model call for it and writes no change to the profile.
@@ -924,6 +930,25 @@ but cannot recover obscured features or separate all lighting from pigment.
 Use clear, evenly lit pictures with both eyes visible. Enlarging a small
 crop cannot restore lost detail.
 
+### Bearing and gestures
+
+**Movement > Bearing** sets the posture and gaze in Idle and Standing.
+The neutral setting keeps the original motion. `body/acting.ts` fits arm
+targets to the person's own joints and trunk, then layers a gesture over
+the current pose before direct contact and the physical solve. The regular
+foot supports remain in use. A second gesture lets the first ease out.
+Direct contact interrupts a gesture, quiets the posture and discards new
+cues until release. A placed arm stays under the player's control. A
+stretch uses the free arm and shares the reach with the collarbone and
+spine. Reduced motion skips this layer.
+
+The **Gesture** menu plays a cue for the selected person. In chat, the
+visible stage checks a newly finished character reply once for the same
+cues. It recognises English greetings and actions. With several people
+it requires a name that identifies one person. The viewer keeps only the
+gesture and its timing in memory. Reopening the stage or selecting another
+swipe does not replay the action.
+
 ### Motion and live soft-tissue physics
 
 The WebGPU pipeline (`render/dynamics.ts`, `body/pose.ts`, `body/motion.ts`)
@@ -1248,8 +1273,16 @@ stores linear RGB. A hair colour edit locks both stops separately from
 the cut. The undyed root still supplies the brows and other body hair.
 A reset releases the colour and allows a saved portrait swatch to apply
 again. Only manual strand settings override the card's fibre properties.
-For a colour-only preview the studio updates the scalp and iris uniforms
-on the existing figure and leaves its moving strands in place.
+For a colour-only preview the studio updates the pigments on the existing
+figure and leaves its moving strands in place.
+
+**Dye reach** moves the transition towards the scalp and **Transition
+softness** sets its width. **Natural roots** reveals the undyed colour at
+the base. Ombré uses the same transition across the head. Balayage varies
+the reach by lock. Highlights, lowlights, split dye, fringe and underlayer
+select locks at their roots. Both strand passes read the same colours and
+stops from each guide. Earlier two-colour fits keep their original blend
+from 26% to 93% along the strand.
 
 ### Styling a lock
 
@@ -1257,14 +1290,15 @@ on the existing figure and leaves its moving strands in place.
 direction it should go. **Brush** redirects the free lengths and **Comb**
 also smooths the curl. **Curl** winds a section, **Trim** shortens it,
 **Pin** clips it to the head and **Tie** gathers a little tail. **Release**
-pulls a lock free. **Mist** dampens just that section. The menu beside the
+pulls a lock free. **Mist** dampens just that section. **Dye** paints a
+lock from root to tip over the head's colour pattern. The menu beside the
 tool name sets the radius and strength and can apply a stroke to a named
 section without pointing at the figure.
 
 In **Hair settings**, place a part or shift a tie using the figure or
 the sliders. **Move tie** lets you tap a new position or drag from the
 current one. Low ties stop at the nape. **Wash** wets the hair, removes
-oil and keeps only trim, tie, pin and release strokes. **Dry** removes
+oil and keeps trim, tie, pin, release and dye strokes. **Dry** removes
 moisture. **Clear styling** resets all hand styling while keeping the
 hair condition. Undo and redo stay within the open session.
 
@@ -1273,6 +1307,10 @@ roots in template millimetres, so a lock follows its wearer through head
 fits and changes of pose. The studio fits a replacement scalp against the
 same skin when only the dressing or condition changed. It swaps in the new
 guides after compilation, leaving the pose and facial animation intact.
+
+The groomer smooths abrupt bends after shaping a lock, holding both ends
+in place. It checks the resulting length and turn angles and backs off
+when the lock would fold or shorten too far.
 
 ### How hair grows
 
@@ -1370,6 +1408,26 @@ differently, which breaks the bands up into glints.
 - **Fine strands** are drawn a whole pixel wide or not at all, by a lot that
   belongs to the strand. As many are drawn as together cover what all would.
   A smaller blended pass softens the edges.
+
+## Makeup and accessories
+
+**Makeup** has six editable presets plus **None**. The saved edit contains
+the individual settings. Foundation, blush, contour, highlighter, freckles,
+marks and paint use the moving skin's material coordinates. Liner and
+shadow follow the fitted lids. Mascara changes the lashes themselves.
+Lip colour follows the mouth, with finish and gloss controlling roughness
+and reflection. Moisture thins pigment under the tear film. These controls
+leave the portrait fit, original complexion and skin marks intact.
+
+**Accessories** fits glasses, earrings, nose and brow jewellery, necklaces,
+wrist pieces and rings to landmarks on the reconstructed body. The studio
+moves each mount with its joint. Drops and pendants swing under gravity
+with a fixed link and contact against nearby fitted skin samples. The
+approximation uses the local resting surface and does not resolve individual
+strands against the jewellery. Hairpins, barrettes, ribbons and scrunchies
+rest on the groom. A three-by-three patch estimates the local slope.
+The headband follows the crown and presses down the guides under its arc.
+Changing its fit updates the scalp without rebuilding the person.
 
 ## The picture
 
@@ -1687,6 +1745,26 @@ a sideways stride even in profile. The solo Face
 view frames the fitted chin, crown and ears once, then follows the live
 head without zooming as the person moves.
 
+## Figure Lab
+
+With the web development server running, open `/figure-lab.html` in a
+WebGPU browser. The lab uses clothed synthetic adults and the studio's
+normal renderer and physics with a controlled clock. Capture A, change one
+setting, then capture B. **Use settings** restores the choices for either
+take. Play or scrub both together, click a point to mark a frame or click
+a guide to track that lock. The lab samples 15 times per second at display
+rates of 30, 60 or 120 fps. Takes stay in the page's memory.
+
+Inspect peaks on the actual frames. Guide motion is measured relative to
+the head and tissue motion relative to the driven skin. Nearby surface
+samples estimate contact, depth and slip. The footprint check measures
+the pelvis against the grounded feet. Changes in image brightness include
+intentional movement. None of these alone establishes a visible defect.
+For an identity comparison keep the same build and check measurements
+and the maximum difference between resting contours. Timings include a
+GPU fence and exclude readback frames. Memory counts the resources tracked
+by the renderer.
+
 ## Where it runs
 
 All simulation and rendering run in the browser tab. Meshes, hair buffers
@@ -1789,8 +1867,8 @@ pair of synthetic characters in Chromium.
   the face model defines four base groups; other ancestries blend those four.
 - The face can show a scar and a beauty mark, and body skin supports scattered
   healed micro-scars, moles, blemishes, stretch marks, vascularity, body hair
-  and tan lines. The viewer omits placed custom body scars, tattoos, piercings,
-  glasses, horns, tails and custom outfits. In bare mode, sculpted five-toe
+  and tan lines. The viewer omits placed custom body scars, tattoos,
+  horns, tails and custom outfits. In bare mode, sculpted five-toe
   forefeet replace the scan mesh's smooth toe caps.
 - The extraction model can read cards in any language. The local fallback
   recognises numeric measurements but uses English vocabulary for descriptions.

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { rgbSchema } from "./pigment.ts";
 import type { FigureHair, HairTie } from "./spec.ts";
 import { CURL_WORDS, firstOf, HAIR_LENGTHS, SIDES_ONLY, TIE_WORDS } from "./words.ts";
 
@@ -13,6 +14,7 @@ export const HAIR_TOOLS = [
   "tie",
   "release",
   "mist",
+  "dye",
 ] as const;
 /** Shared limits for the editor and saved styling. */
 export const DRESSING_LIMITS = {
@@ -27,8 +29,7 @@ export const DRESSING_LIMITS = {
 const mm = (limit: number) => z.number().int().min(-limit).max(limit);
 const fraction = z.number().min(0).max(1);
 const pull = mm(DRESSING_LIMITS.pull);
-const strokeSchema = z.strictObject({
-  tool: z.enum(HAIR_TOOLS),
+const stroke = z.strictObject({
   /** Millimetres from the middle of the template skull. */
   root: z.tuple([mm(130), mm(130), mm(130)]),
   radius: z.number().int().min(DRESSING_LIMITS.radius.min).max(DRESSING_LIMITS.radius.max),
@@ -36,6 +37,10 @@ const strokeSchema = z.strictObject({
   /** A displacement in the head's own frame, in millimetres. */
   pull: z.tuple([pull, pull, pull]),
 });
+const strokeSchema = z.discriminatedUnion("tool", [
+  stroke.extend({ tool: z.enum(HAIR_TOOLS).exclude(["dye"]) }),
+  stroke.extend({ tool: z.literal("dye"), colour: rgbSchema }),
+]);
 export const dressingSchema = z.strictObject({
   diameter: z
     .number()
@@ -59,7 +64,7 @@ export function compactDressing(dressing: HairDressing): HairDressing {
   return rest;
 }
 
-type Shape = Omit<FigureHair, "root" | "tip" | "style" | "condition" | "dressing">;
+type Shape = Omit<FigureHair, "root" | "tip" | "dye" | "style" | "condition" | "dressing">;
 function cut(words: RegExp, length: number, options: Partial<Shape> = {}) {
   // Only cuts that specify a texture or part change it on the underlying hair.
   const shape = {
@@ -77,6 +82,27 @@ function cut(words: RegExp, length: number, options: Partial<Shape> = {}) {
 
 /** Ordered from specific to general. Named cuts supply defaults, explicit measurements win. */
 const cuts = {
+  "Braided bob": cut(/\b(?:braided|plaited|box[- ]braid) bob\b/i, 0.256, {
+    locks: true,
+    parting: "middle",
+    mess: 0.11,
+  }),
+  "Braided bun": cut(/\b(?:braided|plaited) bun\b/i, 0.62, {
+    tie: "bun",
+    parting: "back",
+    mess: 0.18,
+  }),
+  "Double buns": cut(/\b(?:double|twin|space|two) buns\b/i, 0.5, {
+    tie: "bun",
+    parting: "middle",
+    volume: 0.68,
+    mess: 0.27,
+  }),
+  "Side braid": cut(/\bside[- ](?:swept )?(?:braid|plait)\b/i, 0.64, {
+    tie: "braid",
+    parting: "side",
+    mess: 0.24,
+  }),
   "Box braids": cut(/\bbox[- ]braids?\b/i, 0.55, { locks: true, mess: 0.15 }),
   Cornrows: cut(/\bcorn[- ]?rows?\b/i, 0.38, { locks: true, parting: "back", mess: 0.1 }),
   "Dutch braid": cut(/\bdutch (?:braids?|plaits?)\b/i, 0.55, { tie: "braid", parting: "back" }),
@@ -110,6 +136,18 @@ const cuts = {
     parting: "side",
   }),
   "Half-up": cut(/\bhalf[- ]up\b/i, 0.46, { tie: "ponytail" }),
+  "Warrior ponytail": cut(/\bwarrior pony(?:[- ]?tail)?\b/i, 0.67, {
+    tie: "ponytail",
+    sides: 0.01,
+    volume: 0.73,
+    parting: "back",
+    mess: 0.22,
+  }),
+  "Side ponytail": cut(/\bside pony(?:[- ]?tail)?\b/i, 0.54, {
+    tie: "ponytail",
+    parting: "side",
+    mess: 0.29,
+  }),
   "High ponytail": cut(/\bhigh pony[- ]?tail\b/i, 0.54, { tie: "ponytail", parting: "back" }),
   "Low ponytail": cut(/\blow pony[- ]?tail\b/i, 0.49, { tie: "ponytail" }),
   "Sleek ponytail": cut(/\bsleek pony[- ]?tail\b/i, 0.45, {
@@ -131,6 +169,34 @@ const cuts = {
   "Top knot": cut(/\b(?:top[- ]?knot|high bun)\b/i, 0.42, { tie: "bun", parting: "back" }),
   Locs: cut(/\b(?:dreadlocks?|dreads|locs|dreadlocked)\b/i, 0.43, { locks: true }),
   "Buzz cut": cut(/\b(?:buzz(?:ed|[- ]?cut)?|crew[- ]?cut)\b/i, 0.009, { sides: 0.004 }),
+  "Caesar crop": cut(/\bcaesar(?:[- ](?:cut|crop))?\b/i, 0.046, {
+    sides: 0.009,
+    fringe: true,
+    mess: 0.19,
+  }),
+  "Ivy League": cut(/\bivy[- ]league\b/i, 0.064, { sides: 0.014, parting: "side", mess: 0.12 }),
+  "Split pixie": cut(/\b(?:split|centre[- ]parted|center[- ]parted) pixie\b/i, 0.093, {
+    sides: 0.015,
+    parting: "middle",
+    fringe: true,
+    mess: 0.37,
+  }),
+  "Side pixie": cut(/\bside(?:[- ]swept)? pixie\b/i, 0.107, {
+    sides: 0.011,
+    parting: "side",
+    mess: 0.28,
+  }),
+  "Taper fade": cut(/\btaper(?:ed)?[- ]fade\b/i, 0.061, {
+    sides: 0.002,
+    parting: "side",
+    mess: 0.24,
+  }),
+  "High top": cut(/\b(?:high|hi)[- ]top(?: fade)?\b/i, 0.087, {
+    sides: 0.004,
+    curl: 0.84,
+    volume: 0.83,
+    mess: 0.13,
+  }),
   "Textured crop": cut(/\btextured crop\b/i, 0.06, { sides: 0.014, mess: 0.7 }),
   "Messy crop": cut(/\b(?:messy|tousled) crop\b/i, 0.075, { sides: 0.026, mess: 1 }),
   "Soft crop": cut(/\bsoft crop\b/i, 0.032, {
@@ -175,11 +241,43 @@ const cuts = {
     volume: 0.66,
     mess: 0.46,
   }),
+  "Angled bob": cut(/\b(?:angled|inverted|a[- ]line) bob\b/i, 0.292, {
+    parting: "side",
+    mess: 0.14,
+  }),
+  "Blunt bob": cut(/\bblunt(?:[- ]cut)? bob\b/i, 0.25, {
+    parting: "middle",
+    curl: 0.015,
+    mess: 0.04,
+  }),
+  "Curved bob": cut(/\b(?:curved|rounded|curled[- ]under) bob\b/i, 0.27, {
+    volume: 0.68,
+    curl: 0.14,
+    mess: 0.13,
+  }),
   "Layered bob": cut(/\b(?:layered|stacked|graduated) bob\b/i, 0.25, {
     volume: 0.67,
     parting: "side",
   }),
   Bob: cut(/\bbob\b/i, 0.25, { mess: 0.2 }),
+  "Wispy mullet": cut(/\b(?:wispy|feathered) mullet\b/i, 0.372, {
+    sides: 0.042,
+    fringe: true,
+    volume: 0.68,
+    mess: 0.86,
+  }),
+  "Sleek mullet": cut(/\b(?:sleek|straight|slick) mullet\b/i, 0.4, {
+    sides: 0.014,
+    curl: 0.02,
+    parting: "back",
+    mess: 0.09,
+  }),
+  "Hime cut": cut(/\bhime(?:[- ]cut)?\b/i, 0.585, {
+    fringe: true,
+    curl: 0.015,
+    parting: "middle",
+    mess: 0.08,
+  }),
   "Wolf cut": cut(/\bwolf[- ]?cut\b/i, 0.385, {
     fringe: true,
     volume: 0.74,
@@ -222,8 +320,9 @@ const textures = Object.values(cuts).filter(({ shape }) => shape.curl !== undefi
 const short = 0.085;
 const lengths = [
   ...HAIR_LENGTHS,
-  [cuts.Pixie.words, cuts.Pixie.shape.length],
-  [cuts.Bob.words, cuts.Bob.shape.length],
+  ...HAIR_STYLES.filter((style) => /(?:pixie|bob)$/i.test(style)).map(
+    (style) => [cuts[style].words, cuts[style].shape.length] as const,
+  ),
   [cuts["Buzz cut"].words, cuts["Buzz cut"].shape.length],
   [/\blong\b/i, 0.55],
   [/\bshort\b/i, short],
@@ -287,9 +386,11 @@ export function hairDetails(text: string, crown = text.replace(new RegExp(SIDES_
   };
 }
 
-export type HairShape = Omit<FigureHair, "root" | "tip">;
+export type HairShape = Omit<FigureHair, "root" | "tip" | "dye">;
+export const individualBraids = (style: HairStyle | undefined) =>
+  style === "Box braids" || style === "Braided bob";
 export const isMultiBraid = (style: HairStyle | undefined) =>
-  style === "Box braids" || style === "Cornrows";
+  individualBraids(style) || style === "Cornrows";
 
 /** Below this length the renderer grows a crop instead of hanging locks. */
 export const FALL_LENGTH = 0.14;

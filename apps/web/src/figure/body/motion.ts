@@ -22,6 +22,9 @@ const SHIFT_SECONDS = 30;
 
 export { IDLE_SECONDS };
 export const BEND_SECONDS = 4.8;
+const STRIDES_PER_SECOND = 0.96;
+const strideLength = (legLength: number) => 1.3 * legLength;
+export const walkSpeed = (legLength: number) => strideLength(legLength) * STRIDES_PER_SECOND;
 export type IdleStyle =
   "relaxed" | { readonly hip: Vec; readonly rightHip: Vec | undefined; readonly fullness: number };
 
@@ -142,7 +145,7 @@ function breathCycle(t: number, rateHz = 0.235, phase = 0): number {
 }
 
 /** GNM actions in smile, brow, jaw order. Driven by the same clock as the body. */
-function expressionAt(
+export function expressionAt(
   motion: FigureMotion,
   time: number,
   phase: number,
@@ -443,8 +446,7 @@ export function sampleMotion(
 
   if (motion === "walk") {
     // Left and right strides are half a cycle apart (1.92 steps per second).
-    const freq = 0.96;
-    const pL = (((time * freq) % 1) + 1) % 1;
+    const pL = (((time * STRIDES_PER_SECOND) % 1) + 1) % 1;
     const pR = (pL + 0.5) % 1;
     const w = pL * TAU;
     const breath = breathCycle(live, 0.34, seedPhase);
@@ -463,7 +465,7 @@ export function sampleMotion(
         // without pulling the pelvis down just before heel strike.
         lift: 0.06 * legLength * clear ** 1.3,
         step: {
-          forward: 1.3 * legLength * (0.235 - u + swing),
+          forward: strideLength(legLength) * (0.235 - u + swing),
           pitch: push - 0.2 * heel,
           toe: -push * (1 - easeQuintic(0.575, 0.71, u)),
         },

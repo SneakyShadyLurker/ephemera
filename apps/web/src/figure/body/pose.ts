@@ -711,6 +711,57 @@ export class Poser {
     };
   }
 
+  /** Fit an authored wrist target relative to the shoulder. The resulting
+   * joint angles can be blended into a moving pose before any player input. */
+  armPose(
+    J: ArrayLike<number>,
+    base: readonly Quat[],
+    side: "left" | "right",
+    reach: Vec,
+    pole: Vec,
+    fingers: Vec,
+    facing: Vec,
+    raise = 0,
+  ) {
+    const at = (part: string) => this.at(J, `${side}_${part}`);
+    const rest = (part: string) => base[this.jointMap.get(`${side}_${part}`)!]!;
+    const upper = sub(at("elbow"), at("arm")),
+      lower = sub(at("hand"), at("elbow"));
+    const span = offset(
+      ZERO_V,
+      reach,
+      Math.min(1, (long(...upper) + long(...lower) - 0.004) / long(...reach)),
+    );
+    const bend = hinge(span, pole, long(...upper), long(...lower));
+    // Fit the humerus in the raised clavicle frame. Subtracting an angle
+    // after solving would rotate the elbow out of its intended plane.
+    const shoulder = quatMul(quatAxisAngle([0, 0, 1], raise), rest("shoulder"));
+    const arm = aim(quatMul(shoulder, rest("arm")), upper, bend);
+    const fore = aim(quatMul(arm, rest("elbow")), lower, sub(span, bend));
+    const index = at("hand_index_1"),
+      pinky = at("hand_pinky_1");
+    const across = sub(index, pinky),
+      palm = sub(offset(pinky, across, 0.5), at("hand"));
+    const normal = side === "left" ? cross(palm, across) : cross(across, palm);
+    const aligned = aim(
+      aim(IDENTITY_Q, palm, fingers),
+      normal,
+      cross(cross(fingers, facing), fingers),
+    );
+    const delta = (parent: Quat, target: Quat, part: string) =>
+      rotationVector(quatMul(quatMul(quatConj(parent), target), quatConj(rest(part))));
+    // Pronation belongs along the forearm. Turning about its own axis
+    // leaves the wrist position and the solved elbow bend intact.
+    const roll = dot(delta(fore, aligned, "hand"), lower) / long(...lower);
+    const turned = quatMul(fore, quatAxisAngle(lower, clamp(0.82 * roll, -1.16, 1.16)));
+    return {
+      raise,
+      arm: delta(shoulder, arm, "arm"),
+      elbow: delta(arm, turned, "elbow"),
+      hand: delta(turned, aligned, "hand"),
+    };
+  }
+
   /** Base standing-at-ease local joint quaternions for a body's proportions. */
   standingQuats(P: Float32Array, J: ArrayLike<number>): Quat[] {
     const quats: Quat[] = Array.from({ length: this.model.jointNames.length }, () => IDENTITY_Q);

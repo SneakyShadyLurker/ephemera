@@ -417,6 +417,12 @@ they keep the quiet solo movement. You can still turn the figures or change the 
 **Path tracing** starts on and adds indirect light
 while the figure moves. Switch it off to reduce GPU load.
 
+In **Idle** and **Standing**, use **Gesture** to try a wave, laugh,
+blush, startle, folded arms, stretch or curious lean. In a group, choose
+who moves. When a reply finishes in chat, the person in view can act out
+a greeting or a described action. The gesture fades back into the current
+motion. Reduced motion turns these gestures off.
+
 Open **Adjust anatomy** and choose a body area. Hover over a label or
 tap it for help. Start with a shape, then adjust the curves, fullness,
 position and firmness. You can also change the measurements, proportions,
@@ -442,8 +448,19 @@ preview as you choose them. On a smaller screen, choose **Preview** and
 **Back to edits** to compare without losing your place.
 
 - In **Hair**, search by style, length or tie. Choose a colour for the
-  whole head or set **Roots** and **Tips** separately. Dye leaves facial
-  hair alone. **Strand properties** adjusts diameter, oil and static.
+  whole head or set **Roots** and **Tips** separately. Use the second
+  colour for ombré, balayage, highlights, lowlights, a split, the fringe
+  or the underlayer. Adjust the reach, softness and visible natural roots.
+  Dye leaves facial hair alone. **Strand properties** adjusts diameter,
+  oil and static.
+- In **Makeup**, start with a preset or adjust individual products, from
+  foundation and eyeliner to lip gloss and face paint. **None** keeps
+  makeup off. **Reset** follows the card again.
+- In **Accessories**, choose a position, then a piece. Adjust its colour,
+  size and placement. You can copy a piece to the other side or reset a
+  single position. Glasses, jewellery and hair ornaments follow the figure.
+- Under **Movement**, **Bearing** sets a neutral, confident, shy or tired
+  manner. **From card** follows the person's described personality.
 - In **Eyes**, edit both irises together or choose the person's own left
   or right. Set the centre and outer rim separately. Selecting **Both**
   copies the selected eye's colour to the other eye. Adjust lashes, iris
@@ -453,7 +470,8 @@ preview as you choose them. On a smaller screen, choose **Preview** and
   portrait, and keeps other edits.
 
 Choose **Hair > Style hair on figure** for a close-up. Tap or drag a lock
-or choose a section by name from the tool menu. Use **Hair settings** to
+or choose a section by name from the tool menu. **Dye** colours the chosen
+locks independently of the rest of the hair. Use **Hair settings** to
 adjust the part, tie and fibre properties. **Done** adds your
 [styling](FIGURE.md#styling-a-lock) to the draft. **Apply** saves it.
 **Cancel** leaves the draft as it was when you opened the close-up.

@@ -6,6 +6,8 @@ import {
   FIGURE_PORTRAIT_COEFFICIENTS,
   type FigureProfileResponse,
   figureAppearanceHash,
+  MAKEUP,
+  replyGesture,
   resolveFigureSubject,
 } from "@ephemera/core";
 import { describe, expect, it } from "vitest";
@@ -84,14 +86,57 @@ describe("the people with a figure", () => {
 
   it("keep their own edits when a neighbour has no figure", () => {
     const hidden = entryOf(1, { age: "16" });
-    const shown = entryOf(2, { age: "31", name: "Ilse" });
+    const shown = entryOf(2, {
+      age: "31",
+      name: "Ilse",
+      face: "reading glasses and gold hoops",
+      eyes: "green eyes with a gold ring",
+      personality: "shy",
+    });
     const saved = savedOf(
       [hidden, shown],
-      [{ overrides: { height: 150 } }, { overrides: { height: 181 } }],
+      [
+        { overrides: { height: 150 } },
+        {
+          overrides: {
+            height: 181,
+            makeup: MAKEUP.Natural,
+            accessories: { "Right ear": null },
+          },
+        },
+      ],
     );
-    expect(figurePeople(castOf(hidden, shown), saved, tags)).toMatchObject([
-      { id: shown.id, spec: { height: 181 } },
+    const people = figurePeople(castOf(hidden, shown), saved, tags);
+    expect(people).toMatchObject([
+      {
+        id: shown.id,
+        spec: {
+          height: 181,
+          bearing: "Shy",
+          makeup: MAKEUP.Natural,
+          accessories: { Glasses: { kind: "Readers" }, "Left ear": { kind: "Hoop" } },
+        },
+      },
     ]);
+    expect(people[0]?.spec.accessories?.["Right ear"]).toBeUndefined();
+    expect(people[0]?.spec.accessories?.["Left ring"]).toBeUndefined();
+  });
+
+  it("cues the speaking cast member for a completed action", () => {
+    const cast = [
+      { id: "1", name: "Mara" },
+      { id: "2", name: "Ilse" },
+    ];
+    expect(replyGesture("*Ilse laughs softly.*", cast)).toEqual({ id: "2", cue: "Laugh" });
+    expect(replyGesture('"Are you alright?" *Ilse leans closer.*', cast)).toEqual({
+      id: "2",
+      cue: "Lean in",
+    });
+    expect(replyGesture('"Good to see you." *She waves.*', cast.slice(0, 1))).toEqual({
+      id: "1",
+      cue: "Greet",
+    });
+    expect(replyGesture("*I wave.*", cast)).toBeUndefined();
   });
 });
 
@@ -146,7 +191,11 @@ it("shows what the story changed once it is seen, and leaves the card's figure a
   expect(specWith(chat(true, "slender"))).toEqual(specWith());
   expect(currentFigures(people, { ...sheet, revision: 8 }, memory, chat(true)).size).toBe(0);
   const visible = chat(true);
-  const look = { hair: "wet copper pixie", eyes: "left blue, right green" };
+  const look = {
+    hair: "wet copper pixie",
+    eyes: "left blue, right green",
+    face: "evening makeup and sunglasses",
+  };
   const [actor] = visible.register.entries;
   if (!actor) throw new Error("Missing actor");
   const developments = { ...actor.developments, ...look };
@@ -159,17 +208,22 @@ it("shows what the story changed once it is seen, and leaves the card's figure a
           {
             ...actor,
             developments,
-            ...(show && { discovered: { hair: seen(look.hair), eyes: seen(look.eyes) } }),
+            ...(show && {
+              discovered: { hair: seen(look.hair), eyes: seen(look.eyes), face: seen(look.face) },
+            }),
           },
         ],
       },
     }).get(entry.id);
   expect(view(false)?.spec.hair).toEqual(base.spec.hair);
+  expect(view(false)?.spec.makeup).toBeUndefined();
   expect(view(true)).toMatchObject({
     spec: {
       liveCast: true,
       hair: { style: "Pixie", condition: "Wet" },
       eyes: { right: expect.anything() },
+      makeup: MAKEUP.Evening,
+      accessories: { Glasses: { kind: "Sunglasses" } },
     },
     currentColours: { hair: true, eyes: true },
   });

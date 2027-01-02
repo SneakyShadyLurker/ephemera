@@ -4,9 +4,11 @@ import { castKey } from "../cast/key.ts";
 import { CAST_LIMITS } from "../cast/limits.ts";
 import type { CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
+import { accessoriesSchema } from "./accessories.ts";
 import { boundWeightForHeight } from "./anthropometry.ts";
 import { FACE_AXES } from "./face-references.ts";
 import { type FaceValues, isFaceShift, MEASURED_FACE_TRAITS } from "./features.ts";
+import { BEARINGS } from "./gestures.ts";
 import {
   compactDressing,
   cutFor,
@@ -34,7 +36,18 @@ import {
   vulvaShapeAsymmetry,
   vulvaShapePreset,
 } from "./intimate.ts";
-import { describeEyes, eyePair, hairPigment, hexToLinearRgb, srgbDist, toSrgb } from "./pigment.ts";
+import { makeupSchema } from "./makeup.ts";
+import {
+  describeEyes,
+  dyeSchema,
+  eyePair,
+  hairPigment,
+  hexToLinearRgb,
+  readHairColour,
+  rgbSchema,
+  srgbDist,
+  toSrgb,
+} from "./pigment.ts";
 import {
   figureExtractInstructions,
   figureExtractInstructionsBeforeAgeCheck,
@@ -95,7 +108,6 @@ const clamp = (value: number, low: number, high: number): number =>
   Math.min(high, Math.max(low, value));
 
 const finite = (min: number, max: number) => z.number().finite().min(min).max(max);
-const rgbSchema = z.tuple([finite(0, 1), finite(0, 1), finite(0, 1)]);
 const hexSchema = z
   .string()
   .trim()
@@ -334,6 +346,7 @@ export const hairSchema = z.strictObject({
   style: z.enum(HAIR_STYLES).exactOptional(),
   condition: z.enum(HAIR_CONDITIONS).exactOptional(),
   dressing: dressingSchema.exactOptional(),
+  dye: dyeSchema.exactOptional(),
   length: finite(0, 1.2),
   sides: finite(0, 1.2),
   curl: finite(0, 1),
@@ -530,8 +543,11 @@ export const figureUserOverridesSchema = z.strictObject({
   /** A null value in a patch unlocks just this feature. */
   face: z.partialRecord(z.enum(FACE_TRAITS), finite(-2.5, 2.5).nullable()).exactOptional(),
   // Palette locks are independent of cuts, grooming and portrait measurements.
-  hairColour: hairSchema.pick({ root: true, tip: true }).nullable().exactOptional(),
+  hairColour: hairSchema.pick({ root: true, tip: true, dye: true }).nullable().exactOptional(),
   eyeColour: eyesSchema.nullable().exactOptional(),
+  bearing: z.enum(BEARINGS).nullable().exactOptional(),
+  accessories: accessoriesSchema.nullable().exactOptional(),
+  makeup: makeupSchema.nullable().exactOptional(),
   hairstyle: z.enum(HAIR_STYLES).nullable().exactOptional(),
   hair: z
     .strictObject({
@@ -758,6 +774,10 @@ export function profileToFigureSpec(subject: FigureSubjectProfile, cardHair = ""
       : measuredHair(shape, subject.extracted?.hair, cardHair)
     : {};
   const condition = hair.condition ?? shape?.condition;
+  const dye =
+    !hair.dye && !subject.overrides?.hairColour && cardHair
+      ? readHairColour(cardHair).dye
+      : undefined;
   // Profiles before version 5 recorded the inverted shape without its
   // depth. In current profiles zero is an explicit, valid slider value.
   const { intimate } = subject.spec;
@@ -785,6 +805,7 @@ export function profileToFigureSpec(subject: FigureSubjectProfile, cardHair = ""
     hair: hairAtLength({
       ...hair,
       ...resolved,
+      ...(dye ? { dye } : {}),
       ...(condition ? { condition } : {}),
       ...subject.overrides?.hair,
       ...(hair.dressing ? { dressing: hair.dressing } : {}),
@@ -1274,6 +1295,9 @@ export function mergeUserOverrides(
   if (!out.face || Object.keys(out.face).length === 0) delete out.face;
   if (out.hairColour === null) delete out.hairColour;
   if (out.eyeColour === null) delete out.eyeColour;
+  if (out.bearing === null) delete out.bearing;
+  if (out.accessories === null) delete out.accessories;
+  if (out.makeup === null) delete out.makeup;
   if (out.hairstyle === null) delete out.hairstyle;
   if (out.hairCondition === null) delete out.hairCondition;
   return figureUserOverridesSchema.parse(out);
@@ -1548,6 +1572,7 @@ function applyUserOverrides(
       ? { dressing: { ...spec.hair.dressing, ...overrides.hair.dressing } }
       : {}),
   });
+  if (overrides.hairColour && !overrides.hairColour.dye) delete hair.dye;
   if (
     overrides.hairColour ||
     overrides.hairstyle != null ||

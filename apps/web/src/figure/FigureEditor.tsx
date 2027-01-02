@@ -1,4 +1,7 @@
 import {
+  type Accessories,
+  BEARINGS,
+  type Bearing,
   BREAST_SHAPES,
   type BreastShape,
   BUTT_SHAPES,
@@ -23,6 +26,8 @@ import {
   type HairDressing,
   type HairStyle,
   isFaceShift,
+  type Makeup,
+  makeupName,
   minimumHairLength,
   NIPPLE_SHAPES,
   type NippleShape,
@@ -48,23 +53,23 @@ import {
   useState,
 } from "react";
 import { useFormFactor } from "@/app/form-factor.ts";
-import { motionMs } from "@/app/motion-tokens.ts";
 import { scrollBehavior } from "@/app/reduced-motion.ts";
-import { CheckIcon, InfoIcon } from "@/components/icons";
+import { CheckIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { DisclosureChevron, SUMMARY_LINE, Unfold } from "@/components/ui/disclosure";
 import { NumberField } from "@/components/ui/number-field";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { Slider } from "@/components/ui/slider";
 import { cn } from "@/lib/cn";
 import { HELP } from "../sheet/fields.ts";
+import { AccessoryControls, accessorySummary } from "./AccessoryControls.tsx";
+import { Caption, Choice } from "./AppearanceFields.tsx";
 import { FACE_HELP, SCULPT_HELP } from "./anatomy-help.ts";
 import { compose, waistGrowth } from "./body/person.ts";
 import { CutPicker } from "./CutPicker.tsx";
 import { FibreSettings, type HairSession } from "./HairTools.tsx";
 import { EyeColours, HairColours } from "./LookColours.tsx";
 import { cutName, EyeSwatch, HairSwatch, strandLength } from "./LookSwatches.tsx";
+import { MakeupControls } from "./MakeupControls.tsx";
 import { applyPortraitFace } from "./match.ts";
 import type { FigurePerson } from "./people.ts";
 import { commitFigureProfile, FIGURE_PROFILE_KEY, patchFigureSubject } from "./queries.ts";
@@ -112,6 +117,9 @@ interface Draft
   beard: FigureBeard;
   parting: FigureSpec["hair"]["parting"];
   dressing: HairDressing;
+  bearing: Bearing | null;
+  accessories: Accessories | null;
+  makeup: Makeup | null;
   hairColour: NonNullable<FigureUserOverrides["hairColour"]> | null;
   eyeColour: NonNullable<FigureUserOverrides["eyeColour"]> | null;
   fringe: boolean;
@@ -272,6 +280,9 @@ export function draftFromSpec(
     parting,
     dressing: overrides?.hair?.dressing ?? untouched,
     hairColour: overrides?.hairColour ?? null,
+    bearing: overrides?.bearing ?? null,
+    accessories: overrides?.accessories ?? null,
+    makeup: overrides?.makeup ?? null,
     eyeColour: overrides?.eyeColour ?? null,
     fringe,
     canTrimSides: spec.hair.style !== "Cornrows",
@@ -322,7 +333,11 @@ export function draftFromSpec(
 function sameEdit(key: PropertyKey, a: unknown, b: unknown) {
   return (
     a === b ||
-    ((key === "dressing" || key === "hairColour" || key === "eyeColour") &&
+    ((key === "dressing" ||
+      key === "hairColour" ||
+      key === "eyeColour" ||
+      key === "makeup" ||
+      key === "accessories") &&
       hashKey([a]) === hashKey([b]))
   );
 }
@@ -334,8 +349,9 @@ export function diffToOverrides(base: Draft, next: Draft): FigureUserOverrides |
       patch.face ??= {};
       patch.face[key] = next[key];
     }
-  if (!sameEdit("hairColour", next.hairColour, base.hairColour)) patch.hairColour = next.hairColour;
-  if (!sameEdit("eyeColour", next.eyeColour, base.eyeColour)) patch.eyeColour = next.eyeColour;
+  for (const key of ["bearing", "accessories", "makeup", "hairColour", "eyeColour"] as const) {
+    if (!sameEdit(key, next[key], base[key])) Object.assign(patch, { [key]: next[key] });
+  }
   if (next.hairstyle !== base.hairstyle && next.hairstyle !== "Custom")
     patch.hairstyle = next.hairstyle === "From card" ? null : next.hairstyle;
   if (next.hairCondition !== base.hairCondition)
@@ -575,80 +591,6 @@ function Group({
 }
 
 /** The label and its value form one help target for mouse, touch and keyboard. */
-function Caption({
-  label,
-  tip,
-  value,
-  changed,
-}: {
-  label: string;
-  tip: string;
-  value?: string;
-  changed?: boolean;
-}) {
-  return (
-    <Popover>
-      <PopoverTrigger
-        openOnHover
-        delay={motionMs("--delay-tip")}
-        closeDelay={motionMs("--delay-tip-close")}
-        aria-label={`About ${label}`}
-        className={cn(
-          "flex min-h-6 min-w-0 flex-1 items-center gap-1 rounded-sm text-left text-note text-reed hover:text-ink data-popup-open:text-ink touch:min-h-11",
-          changed && "font-medium text-dusk",
-        )}
-      >
-        <span>{label}</span>
-        <InfoIcon size={14} className="shrink-0" />
-        {value && <span className="ml-auto shrink-0 font-medium tabular-nums">{value}</span>}
-      </PopoverTrigger>
-      <PopoverContent title={label} side="top" className="p-3 text-pretty text-ink text-note">
-        {tip}
-      </PopoverContent>
-    </Popover>
-  );
-}
-
-function Choice<T extends string>({
-  changed = false,
-  label,
-  tip,
-  value,
-  options,
-  labels,
-  change,
-}: {
-  label: string;
-  tip: string;
-  value: T;
-  options: readonly T[];
-  labels?: Record<T, string>;
-  changed?: boolean;
-  change: (value: T) => void;
-}) {
-  return (
-    <div className="grid min-w-0 gap-1">
-      <Caption label={label} tip={tip} changed={changed} />
-      <Select<T>
-        value={value}
-        {...(labels ? { items: labels } : {})}
-        onValueChange={(v) => {
-          if (v !== null) change(v);
-        }}
-      >
-        <SelectTrigger aria-label={label} placeholder={label} title={tip} />
-        <SelectContent label={label}>
-          {options.map((key) => (
-            <SelectItem key={key} value={key}>
-              {labels?.[key] ?? key}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-    </div>
-  );
-}
-
 const signed = (n: number) => `${n > 0 ? "+" : ""}${n.toFixed(1)}`;
 const percent = (n: number) => `${Math.round(n * 100)}%`;
 type Edit = <K extends keyof Draft>(key: K, value: Draft[K]) => void;
@@ -861,8 +803,19 @@ export function FigureEditor({
       locks?.hairstyle ||
       locks?.hairCondition ||
       locks?.hairColour ||
-      locks?.eyeColour
-      ? refit(person, { hairstyle: null, hairCondition: null, hairColour: null, eyeColour: null })
+      locks?.eyeColour ||
+      locks?.bearing ||
+      locks?.accessories ||
+      locks?.makeup
+      ? refit(person, {
+          makeup: null,
+          accessories: null,
+          bearing: null,
+          hairstyle: null,
+          hairCondition: null,
+          hairColour: null,
+          eyeColour: null,
+        })
       : person;
   }, [person, refit]);
   const [editState, setEditState] = useState<{
@@ -1050,7 +1003,10 @@ export function FigureEditor({
     if (
       alongside &&
       onPreview &&
-      (key === "hairColour" ||
+      (key === "bearing" ||
+        key === "accessories" ||
+        key === "makeup" ||
+        key === "hairColour" ||
         key === "eyeColour" ||
         key === "hairCondition" ||
         key === "hairstyle")
@@ -1442,10 +1398,37 @@ export function FigureEditor({
             />
           </Group>
         </Group>
+        <Group label="Movement" summary={draft.bearing ?? source.spec.bearing ?? "Neutral"}>
+          <Choice
+            label="Bearing"
+            tip="How this person holds themselves, moves and looks around during Idle or Standing. From card follows their personality."
+            options={["From card", ...BEARINGS]}
+            value={draft.bearing ?? "From card"}
+            changed={draft.bearing !== null}
+            change={(v) => edit("bearing", v === "From card" ? null : v)}
+          />
+        </Group>
+        <Group
+          label="Accessories"
+          summary={accessorySummary(source.spec.accessories, draft.accessories)}
+        >
+          <AccessoryControls
+            base={source.spec.accessories}
+            value={draft.accessories}
+            change={(value) => edit("accessories", value)}
+          />
+        </Group>
+        <Group label="Makeup" summary={makeupName(draft.makeup ?? source.spec.makeup)}>
+          <MakeupControls
+            base={source.spec.makeup}
+            value={draft.makeup}
+            change={(value) => edit("makeup", value)}
+          />
+        </Group>
         <Group
           label="Hair"
           summary={cut === "From card" ? cutName(defaultHair) : cut}
-          sample={draft.length > 0 && <HairSwatch hair={hair} />}
+          sample={draft.length > 0 && <HairSwatch hair={hair} natural={source.spec.hair.root} />}
           request={shortcut?.feature === "Hair" ? shortcut.nonce : undefined}
         >
           <div className="grid min-w-0 gap-1">

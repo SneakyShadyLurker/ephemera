@@ -66,10 +66,11 @@ it("builds a figure once for each description, and keeps a chat's figure out of 
     guests,
   });
   const building = vi.mocked(buildFigure);
-  building.mockImplementation(function* (_engine, { height }): Work<Build> {
+  building.mockImplementation(function* (_engine, subject): Work<Build> {
     yield;
+    const { height } = subject;
     if (height === 150) throw new Error("Body solve failed");
-    return { shape: { height } } as Build;
+    return { spec: subject, shape: { height } } as Build;
   });
   const { signal } = new AbortController();
   const portrait = {

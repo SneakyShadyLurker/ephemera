@@ -1,0 +1,187 @@
+body:has(.lab) {
+  overflow: auto;
+  height: auto;
+  background: var(--canvas-base);
+}
+.lab {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr) 18rem;
+  gap: clamp(16px, 2.4vw, 36px);
+  max-width: 110rem;
+  margin: auto;
+  padding: clamp(16px, 2.4vw, 36px);
+  font:
+    0.875rem / 1.5 "Geist Variable",
+    sans-serif;
+  color: var(--ink);
+  details {
+    margin: 0.6rem 0;
+  }
+  summary {
+    cursor: pointer;
+    color: var(--dusk);
+    font-weight: 550;
+  }
+  .stage {
+    position: fixed;
+    right: 110%;
+    top: 0;
+    pointer-events: none;
+  }
+  .stage canvas {
+    width: 480px;
+    height: 640px;
+  }
+  h1,
+  h2 {
+    font:
+      1.55rem / 1.25 Marcellus,
+      serif;
+  }
+  h1 {
+    font-size: 2rem;
+  }
+  p {
+    color: var(--reed);
+    margin: 0.55rem 0 1rem;
+    font-size: 0.82rem;
+  }
+  fieldset > label {
+    display: grid;
+    gap: 0.25rem;
+    margin: 0.75rem 0;
+    color: var(--reed);
+  }
+  :where(button, fieldset):disabled {
+    opacity: 0.55;
+  }
+  button:not(details *),
+  select {
+    background: var(--surface-base);
+    border: 1px solid var(--rush-base);
+    border-radius: 8px;
+    color: var(--ink);
+    padding: 0.5rem 0.65rem;
+    cursor: pointer;
+    min-width: 0;
+  }
+  button:not(details *):hover,
+  select:hover {
+    background: var(--surface-hover-base);
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin: 1.3rem 0;
+  }
+  fieldset .actions button {
+    flex: 1;
+    background: var(--dusk);
+    color: var(--on-dusk);
+  }
+  fieldset .actions button:hover {
+    background: var(--dusk-hover);
+  }
+  .peaks {
+    flex-wrap: wrap;
+    font-size: 0.78rem;
+  }
+  .comparison {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+  figcaption {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-height: 3.3rem;
+  }
+  figcaption strong {
+    font:
+      1.6rem Marcellus,
+      serif;
+    color: var(--dusk);
+  }
+  .empty,
+  .still {
+    border-radius: 10px;
+    width: 100%;
+    aspect-ratio: 3 / 4;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    background: var(--surface-base);
+  }
+  .empty {
+    font:
+      5rem Marcellus,
+      serif;
+    color: var(--rush-base);
+  }
+  .still {
+    cursor: crosshair;
+  }
+  .still canvas {
+    width: 100%;
+    height: auto;
+  }
+  .actions input {
+    flex: 1;
+    min-width: 0;
+    accent-color: var(--dusk);
+  }
+  output,
+  td {
+    font:
+      0.79rem "Geist Mono Variable",
+      monospace;
+    text-align: right;
+  }
+  table {
+    width: 100%;
+    margin-top: 0.9rem;
+    font-size: 0.78rem;
+  }
+  th {
+    text-align: left;
+    font-weight: 450;
+  }
+  th,
+  td {
+    padding: 0.14rem 0;
+  }
+  tbody {
+    border-top: 1px solid var(--control-edge);
+  }
+  tr:hover {
+    background: var(--surface-base);
+  }
+  @media (max-width: 70rem) {
+    grid-template-columns: 13rem minmax(0, 1fr);
+    aside {
+      grid-column: 2;
+    }
+  }
+  @media (max-width: 46rem) {
+    grid-template-columns: 1fr;
+    aside {
+      grid-column: auto;
+    }
+    fieldset {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.5rem;
+    }
+    fieldset > label {
+      margin: 0;
+      min-width: 0;
+    }
+    fieldset .actions {
+      grid-column: 1 / -1;
+    }
+  }
+}

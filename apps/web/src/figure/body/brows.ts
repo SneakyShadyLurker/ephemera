@@ -124,6 +124,19 @@ export const brow = {
   outer: (s: number) => Math.max(0, s - 0.68) / 0.32,
 };
 
+/** Template centreline in metres, shared by hairs and piercings. */
+export function browPoint(
+  [inner, height, arch, tail]: Lashes["arch"],
+  balance: number,
+  side: number,
+  s: number,
+) {
+  return [
+    side * (inner + (brow.end * 0.001 - inner) * s),
+    height + balance * side + arch * brow.crest(s) - brow.drop * 0.001 * brow.outer(s) + tail * s,
+  ] as const;
+}
+
 export function lashes(
   model: BodyModel,
   person: Pick<FigureSpec, "seed" | "face" | "faceVariation">,
@@ -144,6 +157,7 @@ export function lashes(
     1608 + Math.abs(balance) + brow.drop - height - arch * brow.crest(1),
     brow.tail * traits.browTail,
   );
+  const curve: Lashes["arch"] = [inner * 0.001, height * 0.001, arch * 0.001, tail * 0.001];
   const { template: T, skinQuads: Q } = model;
   const root: number[] = [];
   const weight: number[] = [];
@@ -229,12 +243,8 @@ export function lashes(
       const s = next() ** 0.9;
       const t = spread() * 0.92;
       const half = 0.0048 * (1 - s) ** 0.55 * (0.58 + 0.42 * Math.min(1, s * 7)) + 0.0009;
-      const y =
-        height + balance * side + arch * brow.crest(s) - brow.drop * brow.outer(s) + tail * s;
-      const hit = behind(
-        side * (inner + (brow.end - inner) * s) * 0.001,
-        y * 0.001 + t * half * thickness,
-      );
+      const [x, y] = browPoint(curve, balance * 0.001, side, s);
+      const hit = behind(x, y + t * half * thickness);
       if (hit === null) continue;
       // Softly feather inner brow heads with slightly shorter upright hairs.
       const innerFeather = 0.68 + 0.32 * Math.min(1, s * 5.5);
@@ -319,7 +329,7 @@ export function lashes(
     }
   return {
     lids,
-    arch: [inner * 0.001, height * 0.001, arch * 0.001, tail * 0.001],
+    arch: curve,
     fullness: [thickness, density, balance * 0.001],
     folds,
     count: kind.length,

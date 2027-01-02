@@ -301,13 +301,14 @@ windows in **Settings > Model setup > Context**
 
 ## Optional 3D figures
 
-**Figure** renders locally in WebGPU from adult card details, showing groups
-at true relative heights in an animated **Idle** loop you can turn and touch.
+**Figure** renders locally in WebGPU from adult card details. Groups stand
+at their relative heights in an animated **Idle** loop. Turn and touch a
+figure, choose a gesture, or let a character wave as they say hello in chat.
 
 Extracting measurements from a card may use your configured model
-(**Settings > 3D**). You can customize hair, eyes, and anatomy, or run
-**Reconstruct face** locally in WebAssembly from a portrait and optional
-second photo with no model tokens.
+(**Settings > 3D**). Customize hair, eyes, makeup, accessories, anatomy,
+and posture. **Reconstruct face** runs locally in WebAssembly from a
+portrait and optional second photo with no model tokens.
 
 Release figures open bare. The dark training clothes below appear only
 in development builds ([Figure](docs/PRODUCT.md#figure),

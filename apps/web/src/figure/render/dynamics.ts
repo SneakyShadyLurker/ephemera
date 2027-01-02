@@ -748,7 +748,8 @@ export class GpuDynamics {
   private readonly patchesAttr: THREE.StorageBufferAttribute;
   private readonly skinBindingsAttr: THREE.StorageBufferAttribute;
   private readonly snapshotAttr: THREE.StorageBufferAttribute;
-  private readonly kinSkinAttr: THREE.StorageBufferAttribute;
+  /** Posed control points followed by the rotated clothing offsets. */
+  readonly kinSkinAttr: THREE.StorageBufferAttribute;
   private readonly dispAAttr: THREE.StorageBufferAttribute;
   private readonly dispBAttr: THREE.StorageBufferAttribute;
   private readonly nippleStencilAttr: THREE.StorageBufferAttribute;

@@ -248,6 +248,19 @@ export class Response {
   get done() {
     return this.free > RECOVERY && !this.placement && !this.returning;
   }
+  get touching() {
+    return this.free === 0;
+  }
+  /** Yield the habitual stance on the same ramp as the gaze turns to the hand. */
+  get freedom() {
+    return 1 - smooth(0, 0.96, this.attention);
+  }
+  holdsArm(side: Placement["side"]) {
+    return (
+      (this.placement?.side === side && this.placement.part !== "knee") ||
+      this.returning?.side === side
+    );
+  }
   get skinLoad() {
     return this.skinTime > 0 ? this.load : undefined;
   }
@@ -258,7 +271,7 @@ export class Response {
     return this.bound;
   }
   get combing() {
-    return this.lock && this.free === 0 ? this.lock : null;
+    return this.lock && this.touching ? this.lock : null;
   }
 
   track(pose: EvaluatedPose, position: Vector3) {

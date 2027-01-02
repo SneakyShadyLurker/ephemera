@@ -12,9 +12,8 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "re
 import { CheckIcon, ChevronDownIcon, CloseIcon, SettingsIcon, UndoIcon } from "@/components/icons";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
-import { Slider } from "@/components/ui/slider";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { Choice, ColourStop, Setting } from "./AppearanceFields.tsx";
 import { canPart, fibreOf } from "./body/fibre.ts";
 import { clamp } from "./body/model.ts";
 import { PIN_LENGTH } from "./body/recipes.ts";
@@ -80,6 +79,11 @@ const tools: Record<Tool, [string, string, string]> = {
     "Pull a lock free of its tie or clip.",
     "M4 4c0 8 6 6 6 16M10 4c-1 8 5 8 4 16M16 4c-1 4 1 6 5 8m-5 0h5V7",
   ],
+  dye: [
+    "Dye",
+    "Choose a colour, then tap a lock to dye the whole section.",
+    "M4 20c4-5 2-7 6-7l2 2c0 4-3 5-8 5Zm6-7L19 3a1.6 1.6 0 0 1 2 2l-9 10",
+  ],
   mist: [
     "Mist",
     "Tap a section to dampen and group its strands.",
@@ -97,49 +101,6 @@ const sections: Record<string, HairStroke["root"]> = {
 
 /** Give immediate feedback to a slider without rebuilding the groom
  * until the drag ends. Keyboard steps commit individually. */
-function Setting({
-  label,
-  value,
-  min,
-  max,
-  unit,
-  change,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  unit: string;
-  change: (n: number) => void;
-}) {
-  const [preview, show] = useState<number>();
-  const number = preview ?? value;
-  return (
-    <div>
-      <div className="flex items-center justify-between gap-2 text-note">
-        <span>{label}</span>
-        <span className="text-reed tabular-nums">
-          {number}
-          {unit}
-        </span>
-      </div>
-      <Slider
-        thumbLabel={label}
-        min={min}
-        max={max}
-        step={1}
-        value={number}
-        centered={min === -max}
-        onValueChange={(n) => show(n)}
-        onValueCommitted={(n) => {
-          show(undefined);
-          if (n !== value) change(n);
-        }}
-      />
-    </div>
-  );
-}
-
 /** Show the effective material, but submit only the user's own changes. */
 export function FibreSettings({
   hair,
@@ -204,6 +165,7 @@ export function HairTools({
   const [tool, select] = useState<Tool>("brush");
   const [settings, setSettings] = useState(false);
   const [placement, place] = useState<"part" | "tie">();
+  const [colour, paint] = useState<[number, number, number]>([...hair.tip]);
   const [radius, setRadius] = useState(22);
   const [strength, setStrength] = useState(60);
   const [area, setArea] = useState("Crown");
@@ -263,10 +225,9 @@ export function HairTools({
     const direction: HairStroke["pull"] = tap
       ? [Math.sign(root[0]) * 15, root[1] > 45 ? -10 : -25, -40]
       : pull;
-    change({
-      ...dressing,
-      strokes: [...strokes, { tool, radius, strength: strength / 100, root, pull: direction }],
-    });
+    const section = { radius, strength: strength / 100, root, pull: direction };
+    const next: HairStroke = tool === "dye" ? { ...section, tool, colour } : { ...section, tool };
+    change({ ...dressing, strokes: [...strokes, next] });
   }
   const draw = useEffectEvent(stroke);
   useLayoutEffect(() => {
@@ -323,21 +284,12 @@ export function HairTools({
                 change={setStrength}
               />
               <div className="grid gap-2 border-rush border-t pt-3">
-                <Select<string>
+                <Choice
+                  label="Hair section"
+                  options={Object.keys(sections)}
                   value={area}
-                  onValueChange={(value) => {
-                    if (value) setArea(value);
-                  }}
-                >
-                  <SelectTrigger aria-label="Hair section" placeholder="Choose a section" />
-                  <SelectContent label="Hair section">
-                    {Object.keys(sections).map((name) => (
-                      <SelectItem key={name} value={name}>
-                        {name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                  change={setArea}
+                />
                 <Button
                   variant="outline"
                   disabled={!ready || full}
@@ -429,7 +381,7 @@ export function HairTools({
                       ...dressing,
                       oil: 0,
                       strokes: strokes.filter(({ tool }) =>
-                        ["cut", "pin", "tie", "release"].includes(tool),
+                        ["cut", "pin", "tie", "release", "dye"].includes(tool),
                       ),
                     },
                     "Wet",
@@ -501,9 +453,14 @@ export function HairTools({
           </Button>
         </div>
       </div>
+      {tool === "dye" && !placement && (
+        <div className="mx-auto w-44">
+          <ColourStop label="Lock colour" value={colour} change={paint} />
+        </div>
+      )}
       <ToggleGroup
         aria-label="Hair tools"
-        className="grid w-full grid-cols-4 border-0 bg-surface @min-[30rem]/controls:grid-cols-8"
+        className="grid w-full grid-cols-3 border-0 bg-surface @min-[31rem]/controls:grid-cols-9"
         value={placement ? [] : [tool]}
         onValueChange={([next]) => {
           const key = HAIR_TOOLS.find((value) => value === next);

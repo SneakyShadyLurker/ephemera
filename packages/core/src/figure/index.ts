@@ -1,3 +1,14 @@
+export {
+  ACCESSORY_LIMITS,
+  type Accessories,
+  type Accessory,
+  type AccessorySlot,
+  accessory,
+  accessorySlots,
+  ornaments,
+  paired,
+  wearing,
+} from "./accessories.ts";
 export { typicalFrame, typicalGirths } from "./anthropometry.ts";
 export {
   type FigureAnalyzeRequest,
@@ -15,6 +26,7 @@ export {
   castFigureChanges,
   changesFromCard,
   developFigure,
+  FIGURE_CHANGE_FIELDS,
   type FigureDevelopment,
   mergeFigureChanges,
   notebookFigureChanges,
@@ -29,6 +41,7 @@ export {
   MEASURED_FACE_TRAITS,
   type MeasuredFaceTrait,
 } from "./features.ts";
+export { BEARINGS, type Bearing, type FigureGesture, GESTURES, replyGesture } from "./gestures.ts";
 export {
   compactDressing,
   cutFor,
@@ -42,18 +55,33 @@ export {
   type HairStroke,
   type HairStyle,
   hairAtLength,
+  individualBraids,
+  isMultiBraid,
   minimumHairLength,
 } from "./hair.ts";
 export { DEFAULT_BUTT } from "./intimate.ts";
 export {
+  MAKEUP,
+  type Makeup,
+  type MakeupPreset,
+  makeupName,
+  makeupSchema,
+  makeups,
+} from "./makeup.ts";
+export {
   copyIris,
+  DYE_PATTERNS,
   describeEyes,
+  dyeFor,
+  dyeStops,
   EYE_SWATCHES,
   HAIR_SWATCHES,
+  type HairDye,
   hairPigment,
   hexToLinearRgb,
   linearRgbToHex,
 } from "./pigment.ts";
+export { presentFigure } from "./presentation.ts";
 export {
   clampFigureExtractAnswer,
   duplicateExtractedNames,

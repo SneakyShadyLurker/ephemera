@@ -8,6 +8,7 @@ import {
   cardFigureChanges,
   changesFromCard,
   developFigure,
+  FIGURE_CHANGE_FIELDS,
   type FigureDevelopment,
   type FigureProfileResponse,
   type FigureSpec,
@@ -15,6 +16,7 @@ import {
   figureSource,
   figureSubjectSeed,
   mergeFigureChanges,
+  presentFigure,
   profileToFigureSpec,
   readFigure,
   rebindProfileToSheet,
@@ -77,7 +79,10 @@ export function figurePeople(
     const body = profileSubject
       ? profileToFigureSpec(profileSubject, profileMatches ? entry.anchor.hair : "")
       : readFigure(entry, figureSubjectSeed(characterId, entry.anchor.name), undefined, appearance);
-    const spec = { ...body, statedAdult: true };
+    const spec = {
+      ...presentFigure(body, entry.anchor, appearance, profileSubject?.overrides),
+      statedAdult: true,
+    };
     return {
       id: entry.id,
       name: entry.anchor.name,
@@ -131,7 +136,7 @@ function liveChanges(
 ) {
   const sightings: Partial<typeof card> = {};
   const replacements: Partial<typeof card> = {};
-  for (const key of ["build", "weight", "breasts", "hair", "eyes"] as const) {
+  for (const key of FIGURE_CHANGE_FIELDS) {
     // The correction replaces this discovery. An empty string clears it.
     const edit = corrections[entry.id]?.anchor[key];
     const text = edit ?? entry.discovered?.[key]?.value;

@@ -40,6 +40,10 @@ export function moveTie(hair: FigureHair, root: Vec, drag?: Vec) {
 }
 
 function placement({ style, tie }: FigureHair, side: number): Tie {
+  if (style === "Double buns") return { towards: [0.064 * side, 0.079, -0.026], rise: 0.21 };
+  if (style === "Braided bun") return { towards: [0, 0.026, -0.088], rise: 0.12 };
+  if (style === "Side ponytail") return { towards: [0.085, -0.009, -0.032], rise: 0.14 };
+  if (style === "Warrior ponytail") return { towards: [0, 0.097, -0.056], rise: 0.94 };
   if (style === "Pinned waves") return { towards: [0.062 * side, 0.015, -0.076], rise: 0.03 };
   if (style === "Waterfall ponytail") return { towards: [0, 0.061, -0.081], rise: 0.74 };
   if (style === "Romantic bun") return { towards: [0.021, -0.034, -0.082], rise: 0.1 };
@@ -65,6 +69,16 @@ export const PLAIT: readonly Vec[] = [
   [0, 1.625, -0.062],
   [0, 1.575, -0.052],
   [0, 1.54, -0.04],
+];
+/** Sweep from the crown behind one ear and over the shoulder. */
+export const SIDE_PLAIT: readonly Vec[] = [
+  [0, 1.701, 0.095],
+  [0.021, 1.709, 0.038],
+  [0.041, 1.693, -0.014],
+  [0.062, 1.658, -0.035],
+  [0.072, 1.604, -0.022],
+  [0.08, 1.565, -0.004],
+  [0.081, 1.536, 0.038],
 ];
 /** One of two braids, on the left. */
 export const PLAITS: readonly Vec[] = [

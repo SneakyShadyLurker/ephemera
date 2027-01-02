@@ -1,4 +1,5 @@
 import {
+  type FigureGesture,
   type FigureSpec,
   type FigureState,
   FRECKLE_ZONES,
@@ -9,6 +10,7 @@ import {
   TAN_LINES,
 } from "@ephemera/core";
 import * as THREE from "three/webgpu";
+import { Acting, fitGestures } from "../body/acting.ts";
 import { growBeard } from "../body/beard.ts";
 import type { Lashes } from "../body/brows.ts";
 import { Collider, type Grid } from "../body/collider.ts";
@@ -29,6 +31,7 @@ import {
   sampleMotion,
   windAt,
 } from "../body/motion.ts";
+import { Crown, underBand } from "../body/ornaments.ts";
 import { type SkinSurfaceData, type Strands, skinSurfaceData } from "../body/plant.ts";
 import { type EvaluatedPose, type PoseFrame, Poser } from "../body/pose.ts";
 import {
@@ -46,6 +49,7 @@ import type { Work } from "../body/work.ts";
 import { invertRigidMat4 } from "../sim/dynamic.ts";
 import type { Engine, Shape } from "../sim/engine.ts";
 import { nipplePhysicsParams } from "../sim/nipple.ts";
+import { Wearables } from "./accessories.ts";
 import { createMalePelvis, type PelvisRig } from "./anatomy.ts";
 import { CLAY, clayMaterial, finishClay } from "./clay.ts";
 
@@ -56,6 +60,7 @@ import { Eyes } from "./eyes.ts";
 import { browMesh, eyeMesh, type Feature, mouthMesh, tearMesh, trackFeature } from "./face.ts";
 import { bareFootMesh } from "./feet.ts";
 import type { HairDynamics } from "./hair.ts";
+import { Cosmetics } from "./makeup.ts";
 import {
   anchorOnSurfaceWork,
   areolaMetric,
@@ -287,7 +292,6 @@ const ATTACHED_KINDS: readonly AttachedKind[] = ["nipple", "foot", "pelvis"];
 const PLACEHOLDER_MATERIAL = new THREE.MeshBasicMaterial();
 
 /** One colour all along, but as two values: with one for both, three would write another shader. */
-const plain = (colour: THREE.Vector3): Dye => ({ root: uniform(colour), tip: uniform(colour) });
 
 /** Damped 3D harmonic oscillator for pendulous pelvic inertia. */
 interface Spring3 {
@@ -396,6 +400,9 @@ export class Figure {
   private readonly chest = new THREE.Box3();
   private load?: ReturnType<typeof forwardLoad>;
   private currentSpec: FigureSpec;
+  private jewels: Wearables | undefined;
+  private standingPose?: EvaluatedPose;
+  private styled: GroomedHair | null = null;
   get spec() {
     return this.currentSpec;
   }
@@ -408,10 +415,7 @@ export class Figure {
     sides: uniform(new THREE.Vector2()),
   };
   private readonly irises = { left: irisPigment(), right: irisPigment() };
-  private readonly dye: Dye = {
-    root: uniform(new THREE.Vector3()),
-    tip: uniform(new THREE.Vector3()),
-  };
+  private readonly dye: Dye = uniform(new THREE.Vector3());
   private readonly irisScale = uniform(new THREE.Vector2(1, 1));
   private readonly pupil: number;
   private readonly skinSeen: SkinSeen;
@@ -434,6 +438,7 @@ export class Figure {
   private lastSurfBandMask = 0;
   private lastSurfTier: MeshTier = 0;
   readonly eyes = new Eyes();
+  private readonly makeup = new Cosmetics();
   private hairDynamics: HairDynamics | null = null;
   private scalp?: HairMeshes;
   private readonly leftToeDelta: Uniform<THREE.Matrix4> = uniform(new THREE.Matrix4());
@@ -507,6 +512,8 @@ export class Figure {
   private readonly standMats = new Map<number, THREE.Matrix4>();
   private readonly standInvMats = new Map<number, THREE.Matrix4>();
   private readonly seedPhase: number;
+  private acting?: Acting;
+  reducedMotion = false;
   private idle: IdleStyle = "relaxed";
   private part: EnsemblePart | undefined;
   private readonly jointIdx: Readonly<{
@@ -602,6 +609,10 @@ export class Figure {
     );
   }
 
+  gesture(cue: FigureGesture) {
+    if (!this.response?.touching) this.acting?.play(cue);
+  }
+
   touch(hit: Hit, hand: Gesture, reduced: boolean): void {
     if (!this.gpuDynamics) return;
     this.response ??= new Response(this.shared.model, this.spec.weight, reduced);
@@ -684,6 +695,7 @@ export class Figure {
     const pubProf = pubicProfile(spec.pubic, spec.intimate.anatomy);
     const look: Look = {
       atlas: shared.atlas,
+      makeup: this.makeup,
       eyes: this.eyes,
       expression: this.drive.expression,
       finish: uniform(
@@ -751,7 +763,7 @@ export class Figure {
       tint: uniform(vector(spec.skin.tint ?? [1, 1, 1])),
       tinted: uniform(spec.skin.tint === null ? 0 : 1),
       hair: root,
-      scalpColour: this.dye.root,
+      scalpColour: this.dye,
       scalp: uniform(0),
       hairline: uniform(new THREE.Vector4()),
       stubble: uniform(spec.beard === "stubble" ? 1 : spec.beard === "none" ? 0.05 : 0.45),
@@ -811,6 +823,7 @@ export class Figure {
       model,
       look.expression,
       this.drive.sides,
+      this.makeup.mascara,
     );
     const mouth = mouthMesh(model, look.expression, spec);
     const rims = tearMesh(
@@ -888,6 +901,20 @@ export class Figure {
     return this.surface.passes();
   }
 
+  /** Read only on a stopped lab clock, between submission and the next pose. */
+  readonly probe = import.meta.env.DEV
+    ? () => ({
+        model: this.shared.model,
+        skin: this.surface.skinControl,
+        kinematic: this.gpuDynamics!.kinSkinAttr,
+        guides: this.hairDynamics?.guides,
+        head: this.headMount.shown.matrix,
+        hips: new THREE.Vector3().fromArray(this.lastPose!.worldJoints, 3 * this.jointIdx.hips),
+        lids: [this.eyes.left.pose.value.x, this.eyes.right.pose.value.x],
+        expression: this.drive.expression.value.toArray(),
+      })
+    : undefined;
+
   /** What was calculated of the body; asking before that is a mistake. */
   get shape(): Shape {
     if (this.body === null) throw new Error("This figure has no body yet");
@@ -941,14 +968,9 @@ export class Figure {
         own: new Float32Array(4 * CASTING),
       };
       if (beard) sample.facialMotion = new Float32Array(FACIAL_STRIDE * CASTING);
-      const hair = hairMeshes(
-        this.shared.renderer,
-        sample,
-        plain(this.look.hair.value),
-        pixel,
-        counting,
-        { drive: this.drive },
-      );
+      const hair = hairMeshes(this.shared.renderer, sample, this.look.hair, pixel, counting, {
+        drive: this.drive,
+      });
       this.understudyStrands.push(hair);
       this.group.add(hair.shown);
       for (const one of hair.counted) this.counted.add(one);
@@ -1007,6 +1029,14 @@ export class Figure {
       0.164,
       0.19,
     );
+    if (hair) {
+      let crown = top;
+      for (let i = 1; i < hair.locks.length; i += 4) crown = Math.max(crown, hair.locks[i]!);
+      this.faceFrame.halfHeight = Math.max(
+        this.faceFrame.halfHeight,
+        Math.min(0.255, crown - target + 0.022),
+      );
+    }
     this.faceFrame.halfWidth = clamp(side + 0.055, 0.14, 0.16);
     this.load = forwardLoad(model, rig, spec.weight);
     // Keep the wider row fixed across travelling clips. At the bottom of the squat the
@@ -1025,6 +1055,7 @@ export class Figure {
       this.armReach = Math.max(this.armReach, Math.abs(worldJoints[i]!));
     }
     this.idle = idleStyle(spec, model, rig, this.load);
+    this.acting = new Acting(fitGestures(model, this.poser, shape));
     this.bodyBoxes = bodyBoundsBoxes(shape.skin);
     this.liveBoxes = this.bodyBoxes;
     if (counting !== null && weave.canBandCull && weave.bands !== null) {
@@ -1118,7 +1149,13 @@ export class Figure {
     );
     look.muscle.value = shape.composition.muscle;
     look.scalp.value =
-      hair === null ? 0 : spec.hair.style === "Fade" ? 0.065 : spec.hair.sides < 0.008 ? 0.32 : 1;
+      hair === null
+        ? 0
+        : spec.hair.style === "Fade" || spec.hair.style === "Taper fade"
+          ? 0.065
+          : spec.hair.sides < 0.008
+            ? 0.32
+            : 1;
     this.feel(state);
     // High-poly variable male or female external pelvic anatomy bound to `hips` (+ pendulum inertia for male).
     this.pelvis = look.vulvaBed
@@ -1147,6 +1184,7 @@ export class Figure {
       undefined,
       shape.rig.ground,
     );
+    this.standingPose = standEval;
     this.standMats.clear();
     this.standInvMats.clear();
     for (let idx = 0; idx < model.jointNames.length; idx++) {
@@ -1329,7 +1367,7 @@ export class Figure {
           )
         : pubic;
       if (mons !== null) {
-        const strands = hairMeshes(renderer, mons, plain(pubicTint), pixel, counting, {
+        const strands = hairMeshes(renderer, mons, uniform(pubicTint), pixel, counting, {
           subpixelMinKeep,
         });
         addHair(strands, this.hipsMount);
@@ -1350,7 +1388,7 @@ export class Figure {
           spec.hair.curl,
         );
         if (majora !== null) {
-          const majoraStrands = hairMeshes(renderer, majora, plain(pubicTint), pixel, counting, {
+          const majoraStrands = hairMeshes(renderer, majora, uniform(pubicTint), pixel, counting, {
             subpixelMinKeep,
           });
           addHair(majoraStrands, this.pelvisMount);
@@ -1369,10 +1407,10 @@ export class Figure {
       this.wearScalp(fitted);
       livePasses.push(...fitted.passes);
       scalp = fitted.meshes;
-    }
+    } else this.fitAccessories();
     if (beard !== null)
       addHair(
-        hairMeshes(renderer, beard, plain(root.value), pixel, counting, {
+        hairMeshes(renderer, beard, root, pixel, counting, {
           drive: this.drive,
           skull,
         }),
@@ -1381,37 +1419,65 @@ export class Figure {
     return { passes: livePasses, scalp };
   }
 
-  /** A swatch changes uniforms only. Keep the same eyes, pose and moving strands. */
-  recolour(spec: FigureSpec) {
+  private fitAccessories() {
+    this.jewels?.release();
+    this.jewels = undefined;
+    const pieces = this.spec.accessories;
+    if (!this.standingPose || (!pieces && !this.styled?.bands.length)) return;
+    const { model, lashes } = this.shared;
+    this.jewels = new Wearables(
+      model,
+      this.clothed ? this.shape.clothedSkin : this.shape.skin,
+      this.standingPose,
+      lashes,
+      this.styled,
+      pieces ?? {},
+      this.clay,
+    );
+    this.group.add(this.jewels.root);
+    if (this.lastPose) this.jewels.move(this.lastPose, 0, true);
+  }
+
+  /** A swatch changes only pigment. Keep the same eyes, pose and moving strands. */
+  recolour(spec: FigureSpec, styled?: GroomedHair) {
+    const fit =
+      styled || JSON.stringify(this.currentSpec.accessories) !== JSON.stringify(spec.accessories);
     this.currentSpec = spec;
+    if (styled) this.styled = styled;
+    if (fit) this.fitAccessories();
     for (const side of ["left", "right"] as const) {
       const iris = side === "right" && spec.eyes.right ? spec.eyes.right : spec.eyes;
       this.irises[side].inner.value.set(...iris.inner);
       this.irises[side].outer.value.set(...iris.outer);
     }
-    this.dye.root.value.set(...(this.clay ? CLAY : spec.hair.root));
-    this.dye.tip.value.set(...(this.clay ? CLAY : spec.hair.tip));
+    this.makeup.set(spec.makeup);
+    const natural = spec.naturalHair ?? spec.hair.root;
+    this.hairDynamics?.recolour(spec.hair, natural, this.clay ? CLAY : undefined);
+    this.dye.value.set(...(this.clay ? CLAY : spec.hair.dye?.regrowth ? natural : spec.hair.root));
   }
 
   /** Build a replacement independently. Until compilation succeeds the
    * current scalp remains attached, with its own solver and output. */
   fitScalp(spec: FigureSpec, hair: GroomedHair) {
     const { renderer, pixel, counting } = this.shared;
+    const band = spec.accessories?.Headband;
+    const styled = band
+      ? underBand(hair, new Crown(this.shared.model, this.shape.skin, hair).centre, band)
+      : hair;
     const { meshes, dynamics } = scalpMeshes(
       renderer,
-      hair,
+      styled,
       spec.hair,
       this.surface,
       this.dye,
       pixel,
       counting,
-      this.clay,
     );
     const passes = [...dynamics.passes, ...(meshes.sieve?.passes ?? []), ...meshes.shelter.passes];
-    return { spec, scalp: hair.scalp, meshes, dynamics, passes };
+    return { spec, styled, meshes, dynamics, passes };
   }
 
-  wearScalp({ spec, scalp, meshes, dynamics }: ReturnType<Figure["fitScalp"]>) {
+  wearScalp({ spec, styled, meshes, dynamics }: ReturnType<Figure["fitScalp"]>) {
     const prior = this.scalp;
     if (prior) {
       this.strands.splice(this.strands.indexOf(prior), 1);
@@ -1430,10 +1496,10 @@ export class Figure {
         };
       }
     }
-    this.currentSpec = spec;
-    this.look.hairline.value.set(...scalp);
+    this.look.hairline.value.set(...styled.scalp);
     this.scalp = meshes;
     this.hairDynamics = dynamics;
+    this.recolour(spec, styled);
     this.add(meshes, this.headMount);
     this.cast(meshes.caster, this.headMount);
     this.strands.push(meshes);
@@ -1631,9 +1697,10 @@ export class Figure {
     // after release without skipping a single frame of the authored motion.
     if (this.response) this.delay += clampedDt * this.response.slowing;
     else if (this.part && this.delay) this.delay -= clampedDt * Math.min(0.16, this.delay);
-    const sampled = sampleMotion(
+    const localTime = time - this.delay;
+    const authored = sampleMotion(
       motion,
-      time - this.delay,
+      localTime,
       this.seedPhase,
       body.rig.legLength,
       style,
@@ -1642,6 +1709,17 @@ export class Figure {
       heading,
       time,
     );
+    const sampled =
+      this.acting?.layer(
+        authored,
+        motion,
+        localTime,
+        elapsed,
+        this.seedPhase,
+        this.spec.bearing,
+        this.reducedMotion || playback === "relaxedIdle",
+        this.response,
+      ) ?? authored;
     const frame =
       this.response && this.lastPose
         ? this.response.apply(sampled, this.lastPose, heading, clampedDt)
@@ -1694,6 +1772,7 @@ export class Figure {
       this.response?.skinLoad,
       batch,
     );
+    this.jewels?.move(pose, elapsed, discontinuous);
     const dHips = this.deltaBone(pose, this.jointIdx.hips, this.scratchMatHips);
     const tissue = this.pelvis.tissue;
     const contact = this.response?.mountForce;
@@ -2090,6 +2169,7 @@ export class Figure {
     if (!clothedChanged && !stateChanged) return;
     if (clothedChanged) {
       this.clothed = clothed;
+      if (this.spec.accessories?.Neck) this.fitAccessories();
       this.look.clothed.value = clothed ? 1 : 0;
       for (const mesh of this.bareOnly) mesh.visible = !clothed;
       for (const hair of this.bareHair) hair.setEnabled(!clothed);

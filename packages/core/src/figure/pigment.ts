@@ -1,5 +1,42 @@
+import { z } from "zod";
 import type { FigureEyes, FigureHair, Iris, Rgb } from "./spec.ts";
 import { EYE_WORDS, firstOf, HAIR_COLOURS, type Words } from "./words.ts";
+
+const fraction = z.number().min(0).max(1);
+export const rgbSchema = z.tuple([fraction, fraction, fraction]);
+export const DYE_PATTERNS = [
+  "Ombré",
+  "Balayage",
+  "Highlights",
+  "Lowlights",
+  "Split",
+  "Fringe",
+  "Underlayer",
+] as const;
+export const dyeSchema = z.strictObject({
+  pattern: z.enum(DYE_PATTERNS),
+  reach: fraction,
+  softness: fraction,
+  regrowth: fraction,
+});
+export type HairDye = z.infer<typeof dyeSchema>;
+
+/** A two-stop colour on existing cards retains its original 26% to 93% blend. */
+export function dyeFor(pattern: HairDye["pattern"] = "Ombré"): HairDye {
+  const full = pattern !== "Ombré" && pattern !== "Balayage";
+  return {
+    pattern,
+    reach: full ? 1 : pattern === "Balayage" ? 0.56 : 0.405,
+    softness: full ? 0.04 : 0.67,
+    regrowth: 0,
+  };
+}
+
+export function dyeStops({ reach, softness }: HairDye = dyeFor(), shift = 0) {
+  const centre = Math.max(0, Math.min(1, 1 - reach + shift));
+  const span = Math.max(0.001, Math.min(softness * 0.5, centre, 1 - centre));
+  return [centre === 0 ? -2 * span : centre - span, centre === 0 ? 0 : centre + span] as const;
+}
 
 /** Converts an sRGB hex string ("#rrggbb") to linear RGB [0..1]. */
 export function hexToLinearRgb(hex: string): [number, number, number] | undefined {
@@ -10,6 +47,13 @@ export function hexToLinearRgb(hex: string): [number, number, number] | undefine
     return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
   };
   return [ch(0), ch(2), ch(4)];
+}
+
+/** Palette literals are required to be complete, unlike a colour being typed. */
+export function paletteColour(hex: string) {
+  const rgb = hexToLinearRgb(hex);
+  if (!rgb) throw new Error("Invalid palette colour");
+  return rgb;
 }
 
 export const toSrgb = (c: number): number =>
@@ -131,9 +175,10 @@ function describeHairColour(linear: Rgb): string {
   return lum < 0.22 ? "dark brown" : "brown";
 }
 
-export function hairPigment(hair: Pick<FigureHair, "root" | "tip">) {
+export function hairPigment(hair: Pick<FigureHair, "root" | "tip" | "dye">) {
   const root = describeHairColour(hair.root);
   const tip = describeHairColour(hair.tip);
+  if (hair.dye && root !== tip) return `${root} · ${tip} ${hair.dye.pattern.toLowerCase()}`;
   return root === tip ? root : `${root} with ${tip} tips`;
 }
 
@@ -151,32 +196,65 @@ function marked<T>(text: string, marker: RegExp, words: Words<T>) {
       const rest = before
         .slice(0, prefix.index)
         .replace(/\b(?:deep|dark|light|pale|bright)[- ]+$/i, "");
-      return { value, rest: `${rest} ${after}` };
+      return { value, rest: `${rest} ${after}`, label: match[0] };
     }
     const suffix = after.match(
       new RegExp(`^[:= ]*(?:(?:of|in|is|are|dyed) )?(?:${pattern.source})`, "i"),
     );
-    if (suffix) return { value, rest: `${before} ${after.slice(suffix[0].length)}` };
+    if (suffix)
+      return { value, rest: `${before} ${after.slice(suffix[0].length)}`, label: match[0] };
   }
 }
 
+const regions: Record<string, HairDye["pattern"]> = {
+  highlights: "Highlights",
+  streaks: "Highlights",
+  lowlights: "Lowlights",
+  balayage: "Balayage",
+  underlayer: "Underlayer",
+  fringe: "Fringe",
+  bangs: "Fringe",
+};
+export const HAIR_ACCENT = new RegExp(`\\b(?:tips|ends|${Object.keys(regions).join("|")})\\b`, "i");
+
+/** A blue eye shadow or a red hair clip names both a body part and a
+ * colour. Keep the whole item out of the anatomy reader, including in
+ * short cast fields without a separate eye or hair description. */
+const wornColour = new RegExp(
+  String.raw`(?:(?:${[...HAIR_COLOURS, ...EYE_WORDS].map(([re]) => re.source).join("|")})[- ])?(?:(?:winged|smoky|silk|framed|reading)[- ])?\b(?:eye[- ]?(?:liner|shadow)|mascara|lipstick|(?:eye|sun)?glasses|frames|spectacles|hair[- ]?(?:pins?|clips?|ribbons?|bows?)|barrettes?|scrunchies?|headbands?|ribbons?|earrings?|hoops?)\b`,
+  "gi",
+);
+export const withoutWornColours = (text: string) => text.replace(wornColour, " ");
+
 export function readHairColour(text: string) {
-  text = text.replace(/\b([a-z]+)-tipped\b/gi, "$1 tips");
+  text = withoutWornColours(text).replace(/\b([a-z]+)-tipped\b/gi, "$1 tips");
+  const split = text.split(/\s+(?:and|with)\s+|\s*\/\s*/i, 2);
+  if (/\bsplit[- ](?:dyed?|colour|color)/i.test(text) && split[1])
+    return {
+      root: firstOf(split[0] ?? "", HAIR_COLOURS),
+      tip: firstOf(split[1], HAIR_COLOURS),
+      dye: dyeFor("Split"),
+    };
   const fade = text.split(
     /\b(?:fad(?:es|ing)|grad(?:es|ing)|shad(?:es|ing)|ombr[eé]) (?:in)?to |[- ]to[- ](?=[\w -]+ ombr[eé])/i,
     2,
   );
   if (fade[1])
     return { root: firstOf(fade[0] ?? "", HAIR_COLOURS), tip: firstOf(fade[1], HAIR_COLOURS) };
-  const ends = marked(text, /\b(?:tips|ends|highlights|streaks)\b/i, HAIR_COLOURS);
+  const ends = marked(text, HAIR_ACCENT, HAIR_COLOURS);
+  const pattern = ends && regions[ends.label.toLowerCase()];
   const main = ends?.rest ?? text;
+  const root = marked(main, /\broots?\b/i, HAIR_COLOURS)?.value ?? firstOf(main, HAIR_COLOURS);
+  if (pattern === "Fringe" && ends && !root) return { root: ends.value, tip: undefined };
   return {
-    root: marked(main, /\broots?\b/i, HAIR_COLOURS)?.value ?? firstOf(main, HAIR_COLOURS),
+    root,
     tip: ends?.value,
+    ...(pattern ? { dye: dyeFor(pattern) } : {}),
   };
 }
 
 function readIris(text: string) {
+  text = withoutWornColours(text);
   const rim = marked(text, /\b(?:outer (?:rings?|rims?)|rims?|rings?|outer)\b/i, EYE_WORDS);
   const centre = firstOf(rim?.rest ?? text, EYE_WORDS);
   return centre && rim ? { inner: centre.inner, outer: rim.value.outer } : (centre ?? rim?.value);

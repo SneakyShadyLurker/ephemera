@@ -1,4 +1,10 @@
-import { FALL_LENGTH, type FigureHair, hairAtLength } from "@ephemera/core";
+import {
+  FALL_LENGTH,
+  type FigureHair,
+  hairAtLength,
+  individualBraids,
+  isMultiBraid,
+} from "@ephemera/core";
 import { Collider } from "./collider.ts";
 import { drop, type Styling, stylingOf } from "./cuts.ts";
 import { random } from "./face.ts";
@@ -7,7 +13,7 @@ import { type BodyModel, clamp, long, mix, smooth } from "./model.ts";
 import { plant, type Root, type SkinSurfaceSource } from "./plant.ts";
 import { type Dressing, dressingAt, looseSection, PIN_LENGTH, recipeFor } from "./recipes.ts";
 import { bearing, CROWN, Head, margin, partAt, SKULL, WHORL } from "./scalp.ts";
-import { LANE, PLAIT, PLAITS, ROWS, tieOf } from "./ties.ts";
+import { LANE, PLAIT, PLAITS, ROWS, SIDE_PLAIT, tieOf } from "./ties.ts";
 import { across, add, along, cross, dot, spline, sub, unit, type Vec } from "./vec.ts";
 import type { Work } from "./work.ts";
 
@@ -53,6 +59,7 @@ export interface GroomedHair {
 type Scalp = readonly [part: number, recession: number, thinning: number, twins: number];
 
 export const GUIDE_POINTS = 24;
+export const lockClearance = (spread: number) => 0.0008 + 0.6 * spread;
 /** The most a node's fraction says of its mobility, so that it never rounds up. */
 export const MOBILE = 0.99;
 /** Numbers per strand in `bindings`. */
@@ -65,7 +72,7 @@ const reached = (t: number) => t ** 1.25;
 export const isGathered = (hair: FigureHair) => hair.tie !== "loose" && !recipeFor(hair).section;
 
 /** The nearest few of some places on the scalp, by a grid over the template. */
-class Near {
+export class Near {
   /** What the last search found, nearest first, and how many. */
   readonly found = new Int32Array(3);
   readonly away = new Float64Array(3);
@@ -335,7 +342,9 @@ class Groomer {
 
   /** Two tails or braids divide the hair all the way to the nape. */
   private get twins(): boolean {
-    return this.hair.tie === "twintails" || this.hair.tie === "braids";
+    return (
+      this.hair.tie === "twintails" || this.hair.tie === "braids" || this.recipe.gather === "twins"
+    );
   }
 
   private middle(z: number): number {
@@ -353,8 +362,14 @@ class Groomer {
   private comb([x, y, z]: Vec, { side, lean, turn: curl, kind }: Habit, s: number): Vec {
     const { flow, sweep, aside, curtain } = this.styling;
     if (kind === SIDEBURN) return add([0.05 * side, -1, 0.1], lean, 0.5);
+    // The short panels start by the temples, combed forward to meet the
+    // fringe instead of following the long part behind the ears.
+    if (kind === TENDRIL && this.hair.style === "Hime cut")
+      return add([0, -0.5, smooth(1.595, 1.65, y)], lean);
     if (kind === FRINGE) {
-      const way: Vec = curtain ? [0.95 * side, 0, 0.42] : [5 * x + 0.16, 0, 1];
+      const way: Vec = curtain
+        ? [0.95 * side, 0, 0.42]
+        : [this.hair.style === "Hime cut" ? 9 * x : 5 * x + 0.16, 0, 1];
       return add(unit(way), lean);
     }
     const [wx, , wz] = WHORL;
@@ -393,8 +408,13 @@ class Groomer {
     );
   }
 
+  private get mullet() {
+    return this.hair.style === "Wispy mullet" || this.hair.style === "Sleek mullet";
+  }
+
   /** How long hair is cut at a height, beside the length on top. */
-  private local([, y]: Vec): number {
+  private local([, y, z]: Vec): number {
+    if (this.mullet && z < 0.009) return 1;
     const { sides, length } = this.hair;
     return mix(Math.min(1, sides / length), 1, smooth(1.6, 1.675, y));
   }
@@ -412,11 +432,17 @@ class Groomer {
       styling.frame * face * (0.25 + 0.4 * next());
     const jag = styling.jag * (this.wander(t, 90, 3) + next() - 0.7);
     let hem = this.top - Math.max(0.03, fall * shorter) + jag;
+    if (hair.style === "Angled bob") hem += fall * 0.39 * smooth(0.091, -0.035, t[2]);
+    if (this.mullet) hem += fall * 0.46 * smooth(-0.02, 0.076, t[2]);
     if (kind === FRINGE) {
       // To the brows, or parted and out to the cheekbones.
       const away = styling.curtain ? smooth(0.004, 0.045, Math.abs(t[0] - this.middle(t[2]))) : 0;
       hem = Math.max(this.top - fall, head.toBody([0, mix(1.627, 1.575, away) + 0.5 * jag, 0])[1]);
-    } else if (kind === TENDRIL) hem = head.toBody([0, 1.545 - 0.05 * next(), 0])[1];
+    } else if (kind === TENDRIL) {
+      // The blunt side panels of a Hime cut end together at the jaw.
+      const jaw = hair.style === "Hime cut" ? 1.522 + jag : 1.545 - 0.05 * next();
+      hem = Math.max(this.top - fall, head.toBody([0, jaw, 0])[1]);
+    }
     return {
       kind,
       // Long hair is heavy enough to lie down past the whorl.
@@ -443,6 +469,8 @@ class Groomer {
     if (available !== undefined) habit.hem = p[1] - available;
     const { hold, bend, tuck, lift } = styling;
     const { depth, hem, front } = habit;
+    const panel =
+      kind === TENDRIL && this.hair.style === "Hime cut" ? smooth(0.053, 0.079, t[2]) : undefined;
     const total = Math.max(0.03, p[1] - hem);
     const ds = clamp(total / 70, 0.0018, 0.006);
     // Only what reaches below the shoulder has to make way for it.
@@ -492,6 +520,12 @@ class Groomer {
         const over = face * smooth(1.645, 1.625, here[1]);
         v = add(v, [1.1 * habit.side, 0, -0.7], over * smooth(0.082, 0.055, Math.abs(here[0])));
       }
+      if (panel !== undefined) {
+        // Keep the full width of the panel from the ear to the cheek.
+        const weight = smooth(1.675, 1.595, here[1]);
+        v[0] += 30 * (habit.side * mix(0.082, 0.069, panel) - here[0]) * weight;
+        v[2] += 32 * (mix(0.061, 0.108, panel) - here[2]) * weight;
+      }
       const left = at[1] - hem;
       if (tuck !== 0 && left < 0.1 && kind === PLAIN) {
         const inward = unit([-here[0], 0, 0.012 - here[2]]);
@@ -534,7 +568,12 @@ class Groomer {
       (1 - (0.05 + 0.22 * hair.mess) * next());
     // Barbers taper towards the hairline.
     const edge = margin(t, this.scalp[1]);
-    const total = Math.max(0.001, mine * mix(1, 0.5 + 0.5 * smooth(0, 0.035, edge), 1 - up));
+    const flat = hair.style === "High top" && styling.flow === "up";
+    const ceiling = flat ? Math.max(0.001, this.top + 0.79 * hair.length - p[1]) : Infinity;
+    const total = Math.min(
+      ceiling,
+      Math.max(0.001, mine * mix(1, 0.5 + 0.5 * smooth(0, 0.035, edge), 1 - up)),
+    );
     const steps = Math.max(6, Math.ceil(total / 0.0025));
     const ds = total / steps;
     const scatter =
@@ -564,7 +603,8 @@ class Groomer {
       const g: Vec = near < 0.055 ? [skin.away[0]!, skin.away[1]!, skin.away[2]!] : n;
       const here = head.toTemplate(at);
       let v = way(mix(from, to, smooth(0, 0.8, u)), here, g, s);
-      v[1] -= smooth(0.03, 0.12, s) * 0.7;
+      if (flat) v = along(v, [n[0] * 0.065, 1, n[2] * 0.06], up);
+      else v[1] -= smooth(0.03, 0.12, s) * 0.7;
       if (styling.flow === "back" && kind === PLAIN)
         v[1] += 2.4 * overEar(here) * smooth(1.628, 1.612, here[1]);
       const floor = 0.0005 + 0.1 * Math.min(s, 0.04) * (0.4 + habit.depth);
@@ -652,7 +692,7 @@ class Groomer {
     this.skin.read(...at);
     const out = unit([this.skin.away[0]!, this.skin.away[1]!, this.skin.away[2]!]);
     const axis = unit(add(out, [0, 1, 0], rise));
-    const twins = hair.tie === "twintails";
+    const twins = this.twins;
     const pinned = this.recipe.section === "temples";
     const line = new Track(
       this.hang(
@@ -815,7 +855,7 @@ class Groomer {
     const { style, volume, mess } = hair;
     if (this.recipe.gather === "fold") return this.fold(root, budget);
     const { at, axis, line } = this.tail(side);
-    const twins = hair.tie === "twintails";
+    const twins = this.twins;
     const depth = next();
     // Hair keeps the side of the bundle that it comes from.
     const across1 = unit(cross(axis, Math.abs(axis[1]) > 0.9 ? [0, 0, 1] : [0, 1, 0]));
@@ -933,7 +973,7 @@ class Groomer {
     const { mess, volume, style } = hair;
     const size = (0.84 + 0.4 * volume) * (0.86 + 0.42 * clamp(hair.length - 0.3, 0, 0.5));
     const { gather } = this.recipe;
-    const rope = (gather === "loose" ? 0.015 : 0.0118) * size;
+    const rope = (gather === "loose" ? 0.015 : gather === "twins" ? 0.009 : 0.0118) * size;
     const turns = style === "Chignon" ? 1.6 : gather === "rosettes" ? 2.42 : 1.9;
     const loose = mess > 0.7 ? next() ** 2.5 : 0;
     const angle = TAU * next();
@@ -949,20 +989,26 @@ class Groomer {
       const out = (0.006 + 0.0225 * u ** 0.8) * size + wobble;
       const up = mix(0.033, 0.0105, u ** 1.5) * size + 0.6 * wobble;
       const radial = add(add([0, 0, 0], x, Math.cos(wound)), y, Math.sin(wound));
+      // Three crossing bundles share a coiled centreline and take turns
+      // passing over one another. Keep the lanes coherent across roots.
+      const woven = gather === "braided";
+      const strand = 3.05 * wound + (TAU / 3) * Math.floor((3 * angle) / TAU);
       const twist = angle + 1.05 * wound;
       const radius = rope * place * (1 + 1.5 * loose * smooth(0.25, 1, u));
+      const crosswise = woven
+        ? 0.009 * Math.cos(strand) + 0.44 * radius * Math.cos(angle)
+        : radius * Math.cos(twist);
+      const height = woven
+        ? 0.005 * Math.sin(2 * strand) + 0.44 * radius * Math.sin(angle)
+        : radius * Math.sin(twist);
       return add(
         add(
           centre,
           radial,
-          (out + radius * Math.cos(twist)) *
-            (gather === "rosettes" ? 0.92 - 0.18 * Math.abs(lobe) : 1),
+          (out + crosswise) * (gather === "rosettes" ? 0.92 - 0.18 * Math.abs(lobe) : 1),
         ),
         axis,
-        Math.max(
-          0.002,
-          up + radius * Math.sin(twist) - (gather === "rosettes" ? 0.014 * Math.abs(lobe) : 0),
-        ),
+        Math.max(0.002, up + height - (gather === "rosettes" ? 0.014 * Math.abs(lobe) : 0)),
       );
     });
   }
@@ -976,7 +1022,13 @@ class Groomer {
     const key = lane * 2 + (side > 0 ? 1 : 0);
     let line = this.plaits.get(key);
     if (!line) {
-      const marks = rows ? ROWS[lane]! : tie === "braids" ? PLAITS : PLAIT;
+      const marks = rows
+        ? ROWS[lane]!
+        : style === "Side braid"
+          ? SIDE_PLAIT
+          : tie === "braids"
+            ? PLAITS
+            : PLAIT;
       const off = rows ? 0.0055 : style === "Dutch braid" ? 0.013 : 0.009;
       const over = marks.map(([x, y, z]) => {
         const p = this.head.toBody([side * Math.abs(x), y, z]);
@@ -997,12 +1049,15 @@ class Groomer {
     const onSkull = (i: number) => (skull * i) / PIN;
     const { t } = root;
     const arc = Math.atan2(t[2] - SKULL[2], t[1] - SKULL[1]);
-    // A French braid takes up hair all the way down, others start at the nape.
+    // A side braid must gather behind the ear before coming forwards.
+    // The shortcut to the final mark would drape the opposite temple over the eyes.
     const join = rows
       ? Math.round(clamp(0.9 + (PIN * (1.05 - Math.min(arc, 1))) / 3.1, 1, PIN))
-      : woven
-        ? Math.round(PIN * clamp(0.5 - arc / 2.95, 0.25, 1))
-        : PIN;
+      : style === "Side braid"
+        ? PIN - 3
+        : woven
+          ? Math.round(PIN * clamp(0.5 - arc / 2.95, 0.25, 1))
+          : PIN;
     const goal = track.at(onSkull(join));
     const spread = Math.sqrt(next());
     const path = this.sweep(
@@ -1041,7 +1096,7 @@ class Groomer {
     const water = this.wet ? 1 : dressing.mist;
     const { locks: matted } = hair;
     const rows = hair.style === "Cornrows";
-    const boxed = hair.style === "Box braids";
+    const boxed = individualBraids(hair.style);
     const phase = matted
       ? TAU * next()
       : Math.PI * (2.2 * this.wander(place, 45, 5) + 0.35 * next());
@@ -1112,7 +1167,7 @@ class Groomer {
         v = grown * size * (hair.curl > 0.42 || dressing.curl > 0.3 ? 1 : 0.42) * Math.cos(turn);
       } else if (pin === LAST) spread *= mix(1, 0.72, smooth(PIN - 1, PIN + 1, f));
       const lock = add(add(q, frame, u), other, v);
-      if (i > 0 && length > 0.02) this.clear(lock, 0.0008 + 0.6 * spread);
+      if (i > 0 && length > 0.02) this.clear(lock, lockClearance(spread));
       locks.set([...lock, spread], start + 4 * i);
     }
     // How far its hair reaches from its centre.
@@ -1134,9 +1189,11 @@ class Groomer {
       return TIED + 2 * Math.min(ROWS.length - 1, Math.floor(wide / LANE)) + (x < 0 ? 1 : 0);
     if (hair.fringe && z > 0.07 && wide < 0.058 + 0.004 * this.wander(t, 200, 8) && edge < 0.026)
       return FRINGE;
+    if (hair.style === "Hime cut" && z > 0.053 && wide > 0.042 && edge < 0.043) return TENDRIL;
     if (hair.tie === "loose") {
       // Sides cut short under long hair are cropped, as they are under a tail.
       const under = hair.length >= FALL_LENGTH && hair.sides < FALL_LENGTH;
+      if (this.mullet) return under && y < 1.663 && z > 0.009 ? CLIPPED : PLAIN;
       return under && y < 1.65 ? CLIPPED : PLAIN;
     }
     if (looseSection(this.recipe, t, this.wander(t, 164, 9))) return PLAIN;
@@ -1158,6 +1215,7 @@ class Groomer {
     const goal = this.surface(direction, tied ? 0.014 : 0.005);
     const path = this.sweep(root, goal, PIN, 0.004);
     path.push(goal);
+    this.fair(path, 0, 0.0025, path.slice());
     const left = budget - new Track(path).length;
     if (left < 0.009) return this.slip(root, budget, path);
     const axis = unit(add(unit(direction), [0, -1, 0], tied ? 0.36 : 1.55));
@@ -1220,6 +1278,56 @@ class Groomer {
     return guide;
   }
 
+  /** Fair just the worked section, holding both ends. The distance-weighted
+   * chord respects the shorter root segments. Ease abrupt changes of curvature
+   * more than a sustained curl, then put each interior point back outside skin. */
+  private fair(path: Vec[], begin: number, gap: number, source: readonly Vec[]) {
+    const length = new Track(source).length;
+    const valid = (points: Vec[]) => {
+      const after = new Track(points).length;
+      if (after < length * 0.965 || after > length * 1.002) return false;
+      for (let i = 1; i < points.length - 1; i++) {
+        const a = sub(points[i]!, points[i - 1]!),
+          b = sub(points[i + 1]!, points[i]!);
+        if (dot(a, b) < -0.5 * long(...a) * long(...b)) return false;
+      }
+      return true;
+    };
+    let section = path.slice(begin);
+    const last = section.length - 1;
+    for (let pass = 0; pass < 3; pass++) {
+      const bend = section.map((p, i): Vec => {
+        if (i === 0 || i === last) return [0, 0, 0];
+        const a = section[i - 1]!,
+          b = section[i + 1]!;
+        const left = long(...sub(p, a)),
+          right = long(...sub(b, p));
+        return sub(along(a, b, left / Math.max(1e-8, left + right)), p);
+      });
+      const next = section.slice();
+      for (let i = 1; i < last; i++) {
+        const change = sub(bend[i]!, along(bend[i - 1]!, bend[i + 1]!, 0.5));
+        const p = add(add(section[i]!, bend[i]!, 0.13), change, 0.19);
+        this.clear(p, gap);
+        next[i] = p;
+      }
+      if (!valid(next)) break;
+      section = next;
+    }
+    // A hard stroke back into its own roots can fold the tip. Reduce
+    // just that stroke until the free length can accommodate it.
+    for (let attempt = 0; attempt < 4 && !valid(section); attempt++) {
+      section = section.map((p, i) => {
+        if (!i) return p;
+        const q = along(source[i]!, p, 0.5);
+        this.clear(q, gap);
+        return q;
+      });
+    }
+    const result = valid(section) ? section : source;
+    for (let i = 1; i <= last; i++) path[begin + i] = result[i]!;
+  }
+
   /** Brush the free length. Preserve the rooted and gathered sections
    * and stop at skin contact even when brushing towards the head. */
   private finish(guide: Guide, root: Root, dressing: Dressing, fine: boolean) {
@@ -1236,8 +1344,12 @@ class Groomer {
     // around its guide in trace() instead. Keep at least seven samples
     // per turn and pay for bending out of the free length.
     const curl = this.hair.locks || guide.braid !== undefined ? dressing.curl : 0;
-    if (air > 0 || curl > 0 || long(...pull) > 0) {
-      const initial = new Track(guide.path.slice(begin)).length;
+    const worked = dressing.pin || dressing.curl || dressing.comb || long(...pull);
+    if (air > 0 || worked) {
+      const gap =
+        guide.braid === undefined ? 0.001 : this.hair.style === "Cornrows" ? 0.007 : 0.013;
+      const source = guide.path.slice(begin);
+      const initial = new Track(source).length;
       const turns = Math.min(initial / 0.084, (LAST - begin) / 7);
       for (let j = begin + 1; j <= LAST; j++) {
         const s = (j - begin) / (LAST - begin);
@@ -1251,16 +1363,14 @@ class Groomer {
           point[0] += radius * Math.sin(s * TAU * turns);
           point[2] += radius * Math.cos(s * TAU * turns);
         }
-        this.clear(
-          point,
-          guide.braid === undefined ? 0.001 : this.hair.style === "Cornrows" ? 0.007 : 0.013,
-        );
+        this.clear(point, gap);
         guide.path[j] = point;
       }
       const moved = new Track(guide.path.slice(begin));
       if (moved.length > initial)
         for (let j = begin + 1; j <= LAST; j++)
           guide.path[j] = moved.at((initial * moved.distances[j - begin]!) / moved.length);
+      if (worked) this.fair(guide.path, begin, gap, source);
     }
   }
 
@@ -1273,7 +1383,7 @@ class Groomer {
       end.root.t,
       members.map(({ at }) => at),
     );
-    if (!bend.curl && !long(...bend.pull)) return;
+    if (!bend.curl && !bend.comb && !long(...bend.pull)) return;
     const free = end.guide.length;
     this.finish(end.guide, end.root, bend, false);
     const tail = new Track(end.guide.path.slice(PIN));
@@ -1307,7 +1417,7 @@ class Groomer {
     const sections = roots.map(({ t }, i) => this.section(t, edges[i]!));
     const matted = hair.locks && hair.style !== "Cornrows";
     const bundles = matted
-      ? squares(roots, hair.style === "Box braids" ? 0.021 : 0.024, sections)
+      ? squares(roots, individualBraids(hair.style) ? 0.021 : 0.024, sections)
       : null;
     // The short undercut follows its own fine guides, outside the braid grid.
     if (bundles && sections.includes(CLIPPED)) {
@@ -1595,7 +1705,7 @@ class Groomer {
         4 * i,
       );
     }
-    const locs = matted && hair.style !== "Box braids";
+    const locs = matted && !individualBraids(hair.style);
     return {
       count,
       points,
@@ -1617,7 +1727,7 @@ class Groomer {
         ? 0.79 * points
         : (TAU * hair.length) / mix(0.2, 0.075, smooth(0.3, 0.9, hair.curl)),
       twist: locs ? 0.51 * points : 0,
-      plait: hair.style === "Box braids" ? (TAU * hair.length) / style.period : 0,
+      plait: individualBraids(hair.style) ? (TAU * hair.length) / style.period : 0,
     };
   }
 }
@@ -1639,13 +1749,12 @@ interface Curl {
  * than folding multi-turn curls into the same few segments as straight hair. */
 function curlOf(hair: FigureHair): Curl {
   const { length, locks, tie, style } = hair;
-  const braid =
-    tie === "braids" || tie === "braid" || style === "Cornrows" || style === "Box braids";
+  const braid = tie === "braids" || tie === "braid" || isMultiBraid(style);
   const fibre = fibreOf(hair);
   const period = braid
     ? style === "Cornrows"
       ? 0.033
-      : style === "Box braids"
+      : individualBraids(style)
         ? 0.049
         : 0.074
     : fibre.period;
