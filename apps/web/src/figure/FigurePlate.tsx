@@ -6,6 +6,7 @@ import {
   type FigureMotion,
   type FigureState,
   type FigureView,
+  GESTURES,
 } from "@ephemera/core";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useCoarsePointer, useFormFactor } from "@/app/form-factor.ts";
@@ -21,6 +22,15 @@ import {
   DrawerTitle,
   DrawerTrigger,
 } from "@/components/ui/drawer";
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "@/components/ui/menu";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/cn";
 import { sentence } from "@/lib/text";
@@ -108,6 +118,8 @@ function StudioPlate({
   const clothed = devTools && requestedClothes;
   const [bodyState, setBodyState] = useState<FigureState>("relaxed");
   const [motion, setMotion] = useState(defaultMotion);
+  const [actor, setActor] = useState<string>();
+  const performer = sitters.find((s) => s.id === actor) ?? sitters[0];
   const form = useFormFactor();
   const compact = useCoarsePointer() && form !== "desktop";
   const [freeDrag, setFreeDrag] = useState(false);
@@ -286,6 +298,41 @@ function StudioPlate({
                   </ToggleGroupItem>
                 ))}
               </ToggleGroup>
+              {performer && !reducedMotion && (motion === "idle" || motion === "standing") && (
+                <Menu>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        variant="outline"
+                        size="text"
+                        className="rounded-lg"
+                        disabled={!standing}
+                      />
+                    }
+                  >
+                    Gesture
+                  </MenuTrigger>
+                  <MenuContent label="Play a gesture" align="start">
+                    {sitters.length > 1 && (
+                      <>
+                        <MenuRadioGroup value={performer.id} onValueChange={setActor}>
+                          {sitters.map((s) => (
+                            <MenuRadioItem key={s.id} value={s.id} closeOnClick={false}>
+                              {s.name}
+                            </MenuRadioItem>
+                          ))}
+                        </MenuRadioGroup>
+                        <MenuSeparator />
+                      </>
+                    )}
+                    {GESTURES.map((cue) => (
+                      <MenuItem key={cue} onClick={() => studio?.gesture(performer.id, cue)}>
+                        {cue}
+                      </MenuItem>
+                    ))}
+                  </MenuContent>
+                </Menu>
+              )}
               <ToggleGroup
                 aria-label="Rendering"
                 multiple

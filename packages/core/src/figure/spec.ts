@@ -1,7 +1,11 @@
 import type { CastAnchorField, CastSheetEntry } from "../cast/register.ts";
+import type { Accessories } from "./accessories.ts";
 import type { FaceAxis, FaceReference } from "./face-references.ts";
 import type { FaceTrait, FaceVariation } from "./features.ts";
+import type { Bearing } from "./gestures.ts";
 import type { HairCondition, HairDressing, HairStyle } from "./hair.ts";
+import type { Makeup } from "./makeup.ts";
+import type { HairDye } from "./pigment.ts";
 
 /*
  * What a figure is built from: numbers a body model takes, read from the words
@@ -107,6 +111,7 @@ export interface FigureHair {
   style?: HairStyle;
   condition?: HairCondition;
   dressing?: HairDressing;
+  dye?: HairDye;
   /** Metres from root to tip along the crown; 0 is bald. */
   length: number;
   /** The same at the sides and the nape, for a cut that is shorter there. */
@@ -501,6 +506,10 @@ export function skinDetails(
 }
 
 export interface FigureSpec {
+  /** Display layers. Only explicit user overrides are stored. */
+  makeup?: Makeup;
+  bearing?: Bearing;
+  accessories?: Accessories;
   /** 0 a woman's body statistics, 1 a man's, 0.5 between them. */
   male: number;
   age: number;

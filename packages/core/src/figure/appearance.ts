@@ -3,6 +3,7 @@ import type { CastAnchor, CastSheetEntry } from "../cast/register.ts";
 import { taggedCardKind } from "../creator/saved-art-source.ts";
 import { HAIR_STYLES, hairDetails } from "./hair.ts";
 import { groupBreastModifiers, isBreastShape, vulvaContinuation } from "./intimate.ts";
+import { HAIR_ACCENT, withoutWornColours } from "./pigment.ts";
 import {
   attachedNipple,
   BUILD_WORDS,
@@ -59,7 +60,7 @@ const beforeTrait = (text: string, at: number) =>
   text
     .slice(Math.max(0, at - 200), at)
     .split(
-      /[;!?\r\n]|\.(?!\d)|\b(?:but|now|currently|instead|today|presently|these days|however)\b|(?:,|\band\b)\s*(?=(?:(?:she|he|they)\s+)?(?:has|have|is|are|wears|weighs|stands|measures)\b)/i,
+      /[;!?\r\n]|\.(?!\d)|\b(?:but|now|currently|instead|today|presently|these days|however)\b|(?:,|\band\b)\s*(?=(?:(?:she|he|they)\s+)?(?:has|have|is|are|wears?|wearing|puts? on|applies|applied|weighs|stands|measures)\b)/i,
     )
     .at(-1) ?? "";
 const PAST_OR_PLANNED =
@@ -78,6 +79,22 @@ export function noncurrent(text: string, at: number): boolean {
       text.slice(at, at + 60),
     )
   );
+}
+
+export const REMOVED =
+  /\b(?:no(?: longer)?|not wearing|without|removed|took off|taken off|takes off|washed off|wiped off)\b/i;
+
+/** A removal clears a previous look. A plan or a past look changes nothing. */
+export function wearingNow(text: string, at: number) {
+  const before = beforeTrait(text, at);
+  if (
+    /\b(?:might|could|would|will|wants?|plans?|planning|considering|hopes?|wishes?|used to|previously|formerly)\b/i.test(
+      before,
+    )
+  )
+    return;
+  if (REMOVED.test(before)) return "remove";
+  if (!noncurrent(text, at)) return "wear";
 }
 
 const NIPPLE_APPEARANCE_NOUN =
@@ -177,6 +194,10 @@ const SHADE = /^(?:pale|light|icy|deep|bright|rich|strawberry|sandy|dirty|dyed|n
 /** Reuse the sculptor's vocabulary. Only recognized modifiers, attached to
  * their noun, may fill in gaps in a cast field. Never copy a line of prose. */
 const CUT_WORDS = new Set(HAIR_STYLES.flatMap((name) => name.toLowerCase().split(" ")));
+const namedTie = new RegExp(
+  String.raw`\b(${HAIR_STYLES.filter((name) => / (ponytail|bun|braid)$/.test(name)).join("|")}|(?:low |loose )?bun|pony-?tail|braid) hair$`,
+  "i",
+);
 
 function describes(field: Field, noun: string, word: string): boolean {
   switch (field) {
@@ -217,7 +238,8 @@ function describes(field: Field, noun: string, word: string): boolean {
     case "hair":
       return (
         CUT_WORDS.has(word) ||
-        /^(?:blunt|slicked|coarse|wiry|wispy|oily|greasy|oiled|static|frizzy|flyaways?|wet|damp|soaked|windswept|windblown|breezy|roots?|tips|ends|highlights|streaks|fringe|bangs|long|short|bobbed|bob|layered|thick|thin|fine|dense|smooth|glossy|shaggy|shiny|soft|loose|messy|pixie)$/.test(
+        HAIR_ACCENT.test(word) ||
+        /^(?:blunt|slicked|coarse|wiry|wispy|oily|greasy|oiled|static|frizzy|flyaways?|wet|damp|soaked|windswept|windblown|breezy|roots?|split-dyed?|long|short|bobbed|bob|layered|thick|thin|fine|dense|smooth|glossy|shaggy|shiny|soft|loose|messy|pixie)$/.test(
           word,
         ) ||
         firstOf(word, HAIR_COLOURS) !== undefined ||
@@ -281,14 +303,15 @@ function compound(field: Field, noun: string, word: string) {
 
 /** Hair can end at another landmark. Keep that landmark in the hair
  * phrase and stop at any intervening subject, e.g. a belt at the waist. */
+const colourIntro = new RegExp(
+  String.raw`\b(?:with|has|fad(?:es|ing) (?:in)?to) (?:an? )?(?=(?:[a-z-]+ ){0,3}${HAIR_ACCENT.source})`,
+  "g",
+);
 function hairModifiers(tail: string): string {
   const clean = tail
     .replace(/^now /, "")
     .replace(/\bwind and rain\b/g, "windswept wet")
-    .replace(
-      /\b(?:with|has|fad(?:es|ing) (?:in)?to) (?:an? )?(?=(?:[a-z-]+ ){0,3}(?:tips|ends|streaks|highlights|bangs|fringe)\b)/g,
-      "",
-    )
+    .replace(colourIntro, "")
     .replace(
       /\bfad(?:es|ing) (?:in)?to ((?:(?:light|dark|pale|strawberry|honey|platinum|ice|ash|golden|dirty) )?[a-z-]+)\b/g,
       (phrase, tone: string) => (firstOf(tone, HAIR_COLOURS) ? `${tone} tips` : phrase),
@@ -477,7 +500,7 @@ export function withoutSeatDescriptions(text: string): string {
  * clause or an unrelated modifier, especially "slim waist, broad hips".
  * Bounded windows keep long imported cards linear in the number of words. */
 export function appearanceCues(source: string): AppearanceCue[] {
-  const text = bodyTerms(withoutDeniedMarks(source))
+  const text = bodyTerms(withoutWornColours(withoutDeniedMarks(source)))
     .toLowerCase()
     .replace(
       /\b(heart|almond|pear|apple|oval|spoon|triangle|rectangle|bell|diamond|cone|bullet|v) shaped\b/g,
@@ -485,8 +508,11 @@ export function appearanceCues(source: string): AppearanceCue[] {
     )
     // A named style can be the only reference to hair in a sentence.
     .replace(
-      /\b(?:has|wears|sports) (?:an? )?(?:[a-z-]+ ){0,4}(?:pony-?tail|pigtails|cornrows|dreadlocks|box braids|buzz cut|mohawk)\b(?! hair)/g,
-      (phrase) => (/\bhair\b/.test(phrase) ? phrase : `${phrase} hair`),
+      /\b(?:has|wears|sports) (?:an? )?(?:[a-z-]+ ){0,4}(?:pony-?tail|pigtails|cornrows|dreadlocks|braids?|buns?|bob|pixie|mullet|crop|cut|mohawk)\b(?! hair|[- ]top\b)/g,
+      (phrase) =>
+        /\bhair\b/.test(phrase) || (/\b(?:crop|cut)$/.test(phrase) && !hairDetails(phrase).style)
+          ? phrase
+          : `${phrase} hair`,
     )
     // "Her left eye is blue and her right is green" names both irises.
     .replace(
@@ -779,10 +805,7 @@ export function appearanceCues(source: string): AppearanceCue[] {
     if (field === "hair") {
       phrase = phrase
         .replace(/(?<!pinned |beach |shoulder )\b(?:loose )?waves\b/g, "wavy")
-        .replace(
-          /\b((?:(?:high|low|dutch|french|sleek|waterfall|romantic|messy|loose) )?(?:pony-?tail|bun|braid)) hair$/,
-          "hair in a $1",
-        );
+        .replace(namedTie, "hair in a $1");
     }
     if (noun === "hips") phrase = phrase.replace(/\bflare\b/, "flared");
     cues.push({ field, noun: label, phrase });
@@ -852,7 +875,8 @@ export function withAppearanceCues(anchor: CastAnchor, cues: readonly Appearance
         !detail.style &&
         !detail.condition &&
         !detail.dressing &&
-        !/\b(?:tips|highlights|streaks|ends|bangs|fringe|\d)\b/.test(phrase)
+        !HAIR_ACCENT.test(phrase) &&
+        !/\b\d\b/.test(phrase)
       )
         continue;
     }

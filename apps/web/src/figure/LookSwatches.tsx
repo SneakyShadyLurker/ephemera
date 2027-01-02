@@ -1,8 +1,15 @@
-import { type FigureEyes, type FigureHair, type Iris, linearRgbToHex } from "@ephemera/core";
+import {
+  dyeStops,
+  type FigureEyes,
+  type FigureHair,
+  type Iris,
+  linearRgbToHex,
+  type Rgb,
+} from "@ephemera/core";
 import { useId } from "react";
 import { cn } from "@/lib/cn";
 
-export type HairPigment = Pick<FigureHair, "root" | "tip">;
+export type HairPigment = Pick<FigureHair, "root" | "tip" | "dye">;
 
 export function cutName(hair: FigureHair) {
   if (hair.length === 0) return "Shaved";
@@ -32,9 +39,28 @@ export const strandLength = (length: number) =>
     ? `${Math.round(length * 1000)} mm`
     : `${Number((length * 100).toFixed(1))} cm`;
 
-/** Draw the two real stops on a curved lock with a narrow band of reflected light. */
-export function HairSwatch({ hair, className }: { hair: HairPigment; className?: string }) {
+/** A miniature lock. Full-length regional dye still shows both pigments. */
+const sections: Partial<Record<NonNullable<HairPigment["dye"]>["pattern"], string>> = {
+  Split: "M20 0H40V40H24Q14 21 20 0",
+  Highlights:
+    "M3 0H8Q2 20 14 40H10Q-1 20 3 0M18 0H23Q17 20 28 40H24Q13 20 18 0M32 0H35Q32 20 40 40H37Q28 20 32 0",
+  Lowlights: "M7 0H13Q9 20 20 40H12Q3 20 7 0M28 0H33Q29 20 38 40H31Q21 20 28 0",
+  Fringe: "M0 0H40V13Q19 27 0 16Z",
+  Underlayer: "M0 27Q25 23 40 15V40H0Z",
+};
+export function HairSwatch({
+  hair,
+  natural,
+  className,
+}: {
+  hair: HairPigment;
+  natural?: Rgb | undefined;
+  className?: string;
+}) {
   const id = useId();
+  const [start, end] = dyeStops(hair.dye);
+  const section = hair.dye && sections[hair.dye.pattern];
+  const root = linearRgbToHex(hair.root);
   return (
     <svg
       aria-hidden="true"
@@ -46,8 +72,8 @@ export function HairSwatch({ hair, className }: { hair: HairPigment; className?:
     >
       <defs>
         <linearGradient id={id} x1="0" x2="0.3" y1="0" y2="1">
-          <stop offset="12%" stopColor={linearRgbToHex(hair.root)} />
-          <stop offset="86%" stopColor={linearRgbToHex(hair.tip)} />
+          <stop offset={Math.max(0, start)} stopColor={root} />
+          <stop offset={Math.min(1, end)} stopColor={linearRgbToHex(hair.tip)} />
         </linearGradient>
         <linearGradient id={`${id}s`} x1="0" y1="0" x2=".28" y2="1">
           <stop offset="10%" stopOpacity=".17" />
@@ -58,7 +84,11 @@ export function HairSwatch({ hair, className }: { hair: HairPigment; className?:
           <stop offset="100%" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <rect width="40" height="40" fill={`url(#${id})`} />
+      {section && <rect width="40" height="40" fill={root} />}
+      <path d={section ?? "M0 0H40V40H0Z"} fill={`url(#${id})`} />
+      {natural && hair.dye?.regrowth ? (
+        <rect width="40" height={40 * hair.dye.regrowth} fill={linearRgbToHex(natural)} />
+      ) : null}
       <path
         d="M-5-3C-4 18 19 15 12 44M3-3C2 15 28 13 19 44M15-3C11 9 37 15 31 44M27-3C20 9 50 12 41 44"
         fill="none"

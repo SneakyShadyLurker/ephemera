@@ -1,7 +1,8 @@
-import type { FigureHair } from "@ephemera/core";
+import type { FigureHair, Rgb } from "@ephemera/core";
 import * as THREE from "three/webgpu";
 import { fibreOf, MECHANICS } from "../body/fibre.ts";
 import { type GroomedHair, GUIDE_POINTS, isGathered, MOBILE } from "../body/groom.ts";
+import { colourLocks } from "../body/recipes.ts";
 import { GRAVITY } from "../sim/tissue.ts";
 import { blank } from "./blank.ts";
 import { motionOutput, type N, tsl } from "./nodes.ts";
@@ -96,6 +97,9 @@ export class HairDynamics {
   private readonly locks: N;
   private readonly each;
   private readonly links: N;
+  private readonly pigment: THREE.StorageBufferAttribute;
+  private readonly stops: N;
+  private readonly regrowth = uniform(new THREE.Vector4());
   private readonly offsetBase;
   readonly wet;
   readonly roughness;
@@ -158,6 +162,10 @@ export class HairDynamics {
     const materialBase = uniform(nodes, "uint");
     const curl = data(locks);
     this.links = data(bindings);
+    this.pigment = hold(
+      new THREE.StorageBufferAttribute(new Float32Array((plan.sites.length / 3) * 8), 4),
+    );
+    this.stops = storage(this.pigment, "vec4").toReadOnly();
     const liveGuides = hold(blank(renderer, nodes));
     this.guides = {
       rest: spines,
@@ -511,6 +519,23 @@ export class HairDynamics {
     this.passes = [...(this.pinned ? [] : [contacts]), solve, scatter, resolve, deform, expand].map(
       asPass,
     );
+  }
+
+  recolour(hair: FigureHair, natural: Rgb, clay?: Rgb) {
+    colourLocks(this.guides.sites, this.pigment.array as Float32Array, hair, clay);
+    this.pigment.needsUpdate = true;
+    this.regrowth.value.set(...natural, clay ? 0 : (hair.dye?.regrowth ?? 0));
+  }
+
+  pigmentAt(strand: N, along: N) {
+    const index = uint(this.links.element(uint(strand).mul(4)).x)
+      .mul(2)
+      .toVar();
+    const root = this.stops.element(index).toVar(),
+      tip = this.stops.element(index.add(1)).toVar();
+    const colour = mix(root.xyz, tip.xyz, smoothstep(root.w, tip.w, along));
+    const grown = smoothstep(along, along.add(0.035), this.regrowth.w);
+    return mix(colour, this.regrowth.xyz, grown);
   }
 
   /** Previous world position from a small history of guide offsets. Motion

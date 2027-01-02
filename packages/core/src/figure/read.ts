@@ -1681,6 +1681,7 @@ function readHair(
     ...hairShape(text, male, { middleEastern: 0.22, asian: 0.03, white: 0.12, black: 0.9 }[main]),
     root,
     tip: pigment.tip ?? root,
+    ...(pigment.dye ? { dye: pigment.dye } : {}),
   };
 }
 

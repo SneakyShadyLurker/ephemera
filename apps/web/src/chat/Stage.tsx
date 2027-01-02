@@ -1,4 +1,4 @@
-import type { CharacterSummary } from "@ephemera/core";
+import { type CharacterSummary, replyGesture } from "@ephemera/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ChevronDownIcon,
@@ -24,7 +24,9 @@ import { TOGETHER, useFigureChoice } from "../figure/use-figure-choice.ts";
 import { canSeat, type StudioFailure, useStudio } from "../figure/use-studio.ts";
 import { Leaf } from "../portraits/Portrait.tsx";
 import { useSettings } from "../settings/settings.ts";
-import { useChat } from "./session.ts";
+import { lastReply } from "./messages.ts";
+import { chatStore, useChat } from "./session.ts";
+import { shownReply } from "./shown-reply.ts";
 
 /*
  * The chat's figure (character-view.tsx says when and where). By night its
@@ -126,6 +128,28 @@ function Figures({
     defaultView: figureView,
   });
   const near = useNear(canvas);
+  // Consume the reply once, in the same store transition that finishes it.
+  // Never replay it on a swipe, a remount or a return to the stage.
+  useEffect(() => {
+    if (!near || !visible || !studio || (figureMotion !== "idle" && figureMotion !== "standing"))
+      return;
+    return chatStore.subscribe((now, before) => {
+      if (
+        !before.generating ||
+        now.generating ||
+        now.generationEnd !== "complete" ||
+        before.generationMode === "impersonate" ||
+        document.hidden
+      )
+        return;
+      const message = lastReply(now);
+      if (!message || message.greeting) return;
+      const answer = shownReply(message);
+      if (answer.status !== "complete") return;
+      const action = replyGesture(answer.text, sitters);
+      if (action) studio.gesture(action.id, action.cue);
+    });
+  }, [near, visible, studio, figureMotion, sitters]);
   // The controls belong to a figure: nothing of them is there before the first one is.
   const [arrived, setArrived] = useState(false);
   if (visible && !arrived) setArrived(true);

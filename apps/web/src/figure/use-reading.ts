@@ -5,6 +5,7 @@ import {
   figureAppearanceHash,
   figureCardAppearance,
   mergeUserOverrides,
+  presentFigure,
   profileToFigureSpec,
   resolveFigureSubject,
   sha256Hex,
@@ -99,7 +100,12 @@ export function useFigureReading(
         overrides: mergeUserOverrides(prior?.overrides, patch),
       });
       const spec = {
-        ...profileToFigureSpec(subject, entry.anchor.hair),
+        ...presentFigure(
+          profileToFigureSpec(subject, entry.anchor.hair),
+          entry.anchor,
+          appearance,
+          subject.overrides,
+        ),
         statedAdult: person.spec.statedAdult === true,
       };
       return { ...person, spec, profileSubject: subject, specKey: sha256Hex(JSON.stringify(spec)) };

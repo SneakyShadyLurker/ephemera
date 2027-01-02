@@ -112,7 +112,11 @@ function LookFact({
     : !note && !eyes.right && eyeDetail !== "eyes" && eyeDetail !== "eye"
       ? eyeDetail
       : undefined;
-  const sample = isHair ? hair.length > 0 && <HairSwatch hair={hair} /> : <EyeSwatch eyes={eyes} />;
+  const sample = isHair ? (
+    hair.length > 0 && <HairSwatch hair={hair} natural={spec.naturalHair} />
+  ) : (
+    <EyeSwatch eyes={eyes} />
+  );
   const value = (
     <span className="grid min-w-0 flex-1 [overflow-wrap:anywhere]">
       <span className="text-note font-medium text-ink">

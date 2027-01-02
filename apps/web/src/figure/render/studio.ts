@@ -2,6 +2,7 @@ import {
   canShowFigure,
   DEFAULT_SETTINGS,
   DRESSING_LIMITS,
+  type FigureGesture,
   type FigureMotion,
   type FigureSpec,
   type FigureState,
@@ -149,15 +150,36 @@ function close(renderer: THREE.WebGPURenderer, device: GPUDevice): void {
 const wordsOf = (spec: FigureSpec, portrait?: PortraitCoefficients) =>
   hashKey([spec, portrait?.coefficients]);
 
-// Ignore only the colour uniforms and their labels. Natural hair also
+// A painted guide changes neither its shape nor its attachment.
+function unpainted({ dressing }: FigureSpec["hair"]) {
+  if (!dressing) return;
+  const { strokes, ...base } = dressing;
+  const styling = strokes?.filter((s) => s.tool !== "dye");
+  return styling?.length
+    ? { ...base, strokes: styling }
+    : Object.keys(base).length
+      ? base
+      : undefined;
+}
+
+// Ignore only the colour controls and their labels. Natural hair also
 // colours other meshes, so changes to that pigment still require a refit.
 const withoutDye = (spec: FigureSpec) =>
   hashKey([
     {
       ...spec,
       naturalHair: spec.naturalHair ?? spec.hair.root,
-      hair: { ...spec.hair, root: undefined, tip: undefined },
+      hair: {
+        ...spec.hair,
+        root: undefined,
+        tip: undefined,
+        dye: undefined,
+        dressing: unpainted(spec.hair),
+      },
       eyes: undefined,
+      bearing: undefined,
+      makeup: undefined,
+      accessories: undefined,
       facts: undefined,
     },
   ]);
@@ -427,12 +449,15 @@ export class Studio {
     // the whole fitted body and portrait before sharing any cached data.
     const priorKey = this.built.get(id);
     const prior = priorKey ? cache?.get(priorKey) : undefined;
-    if (
+    const stylingOnly =
       known?.clay === clay &&
-      prior?.spec &&
+      prior &&
       wordsOf(prior.spec, portrait) === priorKey &&
-      withoutDye(spec) === withoutDye(prior.spec)
-    ) {
+      withoutDye(spec) === withoutDye(prior.spec);
+    const band = spec.accessories?.Headband,
+      before = prior?.spec.accessories?.Headband;
+    const compress = band?.size !== before?.size || band?.offset !== before?.offset;
+    if (stylingOnly && (!compress || !prior.hair)) {
       alive.throwIfAborted();
       known.recolour(spec);
       this.built.set(id, words);
@@ -443,23 +468,27 @@ export class Studio {
       known?.clay === clay &&
       prior?.hair &&
       // The first user change also updates the text in the facts panel.
-      wordsOf({ ...spec, hair: prior.spec.hair, facts: prior.spec.facts }, portrait) === priorKey &&
-      cutOf(spec) === cutOf(prior.spec)
+      (stylingOnly ||
+        (wordsOf({ ...spec, hair: prior.spec.hair, facts: prior.spec.facts }, portrait) ===
+          priorKey &&
+          cutOf(spec) === cutOf(prior.spec)))
     ) {
       const hair =
         cached?.hair ??
-        (await paced(
-          prepareHair(
-            stock.engine.model,
-            prior.shape.skin,
-            spec.hair,
-            spec.seed,
-            undefined,
-            faceValues(spec).hairline,
-            prior.hair.skull,
-          ),
-          alive,
-        ));
+        (stylingOnly
+          ? prior.hair
+          : await paced(
+              prepareHair(
+                stock.engine.model,
+                prior.shape.skin,
+                spec.hair,
+                spec.seed,
+                undefined,
+                faceValues(spec).hairline,
+                prior.hair.skull,
+              ),
+              alive,
+            ));
       if (hair) {
         const fitted = known.fitScalp(spec, hair);
         try {
@@ -879,6 +908,17 @@ export class Studio {
     if (root) this.styling.stroke(root, [0, 0, 0]);
   }
 
+  gesture(id: string, cue: FigureGesture) {
+    if (
+      this.reduced ||
+      !this.shown.includes(id) ||
+      (this.motion !== "idle" && this.motion !== "standing")
+    )
+      return;
+    this.figures.get(id)?.gesture(cue);
+    this.wake();
+  }
+
   express(id: string, expression: EyeExpression, wink?: EyeSide) {
     const eyes = this.figures.get(id)?.eyes;
     if (!eyes) return;
@@ -942,9 +982,40 @@ export class Studio {
     return this.built.get(id) === wordsOf(spec, portrait);
   }
 
+  /** The lab replaces only the display clock. All solver and drawing passes stay the same. */
+  private manual = false;
+  readonly lab = import.meta.env.DEV
+    ? {
+        start: () => {
+          this.manual = true;
+          cancelAnimationFrame(this.frame);
+          this.frame = this.last = 0;
+        },
+        ready: async () => {
+          await this.compiled();
+          if (this.atlas?.select(this.pose === "face"))
+            await this.atlas.load(this.renderer, this.life.signal);
+        },
+        step: (dt: number) => {
+          if (document.hidden || this.life.signal.aborted || this.compiling.size)
+            throw new Error("Keep the lab visible until capture finishes.");
+          this.tick(this.last + dt * 1000);
+          return {
+            done: this.device.queue.onSubmittedWorkDone(),
+            memory: this.renderer.info.memory.total,
+            camera: this.camera,
+            figure: this.activeFigures[0]!,
+            read: (buffer: THREE.StorageBufferAttribute) =>
+              this.renderer.getArrayBufferAsync(buffer),
+          };
+        },
+      }
+    : undefined;
+
   /** Camera movement reprojects history. Structural changes start a fresh sequence. */
   private wake(reset = true): void {
     if (reset) this.samples = 0;
+    if (this.manual) return;
     if (this.frame === 0 && !this.life.signal.aborted) {
       this.last = performance.now();
       this.frame = requestAnimationFrame((time) => this.tick(time));
@@ -1002,6 +1073,7 @@ export class Studio {
     let advanced = due > 0;
     for (const id of this.shown) {
       const figure = this.figures.get(id)!;
+      figure.reducedMotion = this.reduced;
       if (this.motionPrimed && !figure.needsMotionSync(this.motion)) continue;
       // Rebasing transfers the standing preload but runs no dynamic solve.
       // Keep that surface private. Even on a zero-time first frame, solve
@@ -1140,7 +1212,7 @@ export class Studio {
       },
       () => this.pending--,
     );
-    this.frame = requestAnimationFrame((next) => this.tick(next));
+    if (!this.manual) this.frame = requestAnimationFrame((next) => this.tick(next));
   }
 
   dispose(): void {

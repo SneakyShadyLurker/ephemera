@@ -1,12 +1,14 @@
 import {
   copyIris,
+  DYE_PATTERNS,
   describeEyes,
+  dyeFor,
   EYE_SWATCHES,
   type FigureEyes,
   type FigureUserOverrides,
   HAIR_SWATCHES,
+  type HairDye,
   hairPigment,
-  hexToLinearRgb,
   type Iris,
   linearRgbToHex,
   type Rgb,
@@ -16,64 +18,11 @@ import { CheckIcon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { RadioSegment, RadioSegments } from "@/components/ui/radio-group";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { cn } from "@/lib/cn";
-import { COMPACT_FIELD } from "../sheet/fields.ts";
+import { Choice, ColourStop, Percent } from "./AppearanceFields.tsx";
 import { type HairPigment, HairSwatch, IrisSwatch } from "./LookSwatches.tsx";
 
 type HairColour = NonNullable<FigureUserOverrides["hairColour"]>;
 type EyeColour = NonNullable<FigureUserOverrides["eyeColour"]>;
-
-function ColourStop({
-  label,
-  value,
-  change,
-}: {
-  label: string;
-  value: Rgb;
-  change: (value: [number, number, number]) => void;
-}) {
-  const hex = linearRgbToHex(value);
-  const [typing, setTyping] = useState<string>();
-  const input = (next: string) => {
-    const rgb = hexToLinearRgb(next);
-    if (rgb) change(rgb);
-  };
-  return (
-    <div className="flex min-w-0 items-center gap-1">
-      <input
-        type="color"
-        aria-label={label}
-        className="colour-swatch"
-        value={hex}
-        onChange={(event) => input(event.target.value)}
-      />
-      <label className="grid min-w-0 flex-1 text-meta text-reed">
-        <span className="pl-1.5">{label}</span>
-        <input
-          aria-label={`${label}, hex`}
-          spellCheck={false}
-          autoComplete="off"
-          autoCapitalize="off"
-          value={typing ?? hex}
-          aria-invalid={typing !== undefined && !hexToLinearRgb(typing)}
-          onFocus={(event) => event.currentTarget.select()}
-          onChange={(event) => {
-            setTyping(event.target.value);
-            input(event.target.value);
-          }}
-          onBlur={() => setTyping(undefined)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") event.currentTarget.blur();
-          }}
-          className={cn(
-            COMPACT_FIELD,
-            "min-w-0 border-transparent bg-transparent px-1.5 font-mono text-meta text-ink uppercase hover:border-rush focus:bg-canvas aria-invalid:border-ember",
-          )}
-        />
-      </label>
-    </div>
-  );
-}
 
 function Palette<T>({
   label,
@@ -171,6 +120,15 @@ export function HairColours({
   change: (value: HairColour | null) => void;
 }) {
   const hair = value ?? base;
+  const dye = hair.dye ?? dyeFor();
+  const set = (patch: Partial<HairColour>) =>
+    change({
+      root: [...hair.root],
+      tip: [...hair.tip],
+      ...(hair.dye ? { dye: hair.dye } : {}),
+      ...patch,
+    });
+  const adjust = (changes: Partial<HairDye>) => set({ dye: { ...dye, ...changes } });
   return (
     <Palette
       label="Hair"
@@ -182,16 +140,28 @@ export function HairColours({
       colour={hairPigment(hair)}
       reset={value ? () => change(null) : undefined}
     >
-      <ColourStop
-        label="Roots"
-        value={hair.root}
-        change={(root) => change({ root, tip: [...hair.tip] })}
-      />
-      <ColourStop
-        label="Tips"
-        value={hair.tip}
-        change={(tip) => change({ tip, root: [...hair.root] })}
-      />
+      <ColourStop label="Roots" value={hair.root} change={(root) => set({ root })} />
+      <ColourStop label="Tips" value={hair.tip} change={(tip) => set({ tip })} />
+      <div className="col-span-full grid gap-2">
+        <Choice
+          label="Dye pattern"
+          tip="Choose two colours above. The pattern puts the Tips colour on selected locks or fades it in along the length. Natural roots reveals the undyed base."
+          value={dye.pattern}
+          options={DYE_PATTERNS}
+          change={(pattern) => adjust({ ...dyeFor(pattern), regrowth: dye.regrowth })}
+        />
+        <Percent label="Dye reach" value={dye.reach} change={(reach) => adjust({ reach })} />
+        <Percent
+          label="Transition softness"
+          value={dye.softness}
+          change={(softness) => adjust({ softness })}
+        />
+        <Percent
+          label="Natural roots"
+          value={dye.regrowth}
+          change={(regrowth) => adjust({ regrowth })}
+        />
+      </div>
     </Palette>
   );
 }

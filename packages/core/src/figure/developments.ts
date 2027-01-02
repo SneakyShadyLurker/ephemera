@@ -1,17 +1,19 @@
 import { z } from "zod";
-import { castKey, firstWordKey, sameDetail } from "../cast/key.ts";
+import { castKey, sameDetail } from "../cast/key.ts";
 import { CAST_LIMITS } from "../cast/limits.ts";
 import type { CastAnchor, CastSheetEntry } from "../cast/register.ts";
 import { readMemoryCastLine } from "../memory/cast.ts";
 import type { MemoryNotebook } from "../memory/memory.ts";
+import { accessoriesSchema, accessorySlots, readAccessories, wearing } from "./accessories.ts";
 import { boundWeightForHeight } from "./anthropometry.ts";
-import { appearanceCues, isNippleAppearanceNoun } from "./appearance.ts";
+import { appearanceCues, isNippleAppearanceNoun, REMOVED } from "./appearance.ts";
 import {
   beforePhysicalChange,
   DEFAULT_IMPLANT_ML,
   physicalStatements,
   readPregnancy,
 } from "./conditions.ts";
+import { BEARINGS, readBearing } from "./gestures.ts";
 import {
   changedHair,
   cutFor,
@@ -21,6 +23,14 @@ import {
   wornLength,
 } from "./hair.ts";
 import { breastSplit, readBreasts } from "./intimate.ts";
+import {
+  MAKEUP,
+  type Makeup,
+  makeupField,
+  makeupName,
+  makeupSchema,
+  readMakeup,
+} from "./makeup.ts";
 import {
   copyIris,
   describeEyes,
@@ -53,6 +63,7 @@ import {
   type Iris,
   sideOf,
 } from "./spec.ts";
+import { castOwners, namedStatements } from "./statements.ts";
 import { bustInWords } from "./words.ts";
 
 // The notebook projection contains only bounded measurements, colours and named changes.
@@ -61,6 +72,9 @@ const measurement = z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGE
 const implant = z.strictObject({ ml: measurement.exactOptional() }).nullable().exactOptional();
 const canonicalCup = /^EU (?:\d{2,3}(?:AA|[A-Z])|(?:AA|[A-Z]) cup)$/;
 const figureDevelopmentSchema = z.strictObject({
+  bearing: z.enum(BEARINGS).exactOptional(),
+  accessories: accessoriesSchema.exactOptional(),
+  makeup: makeupSchema.partial().exactOptional(),
   eyes: z
     .strictObject({
       left: irisSchema.exactOptional(),
@@ -79,6 +93,7 @@ const figureDevelopmentSchema = z.strictObject({
       fringe: hairSchema.shape.fringe.exactOptional(),
       root: hairSchema.shape.root.exactOptional(),
       tip: hairSchema.shape.tip.exactOptional(),
+      dye: hairSchema.shape.dye,
       dressing: dressingSchema.pick({ diameter: true, oil: true, charge: true }).exactOptional(),
     })
     .exactOptional(),
@@ -209,16 +224,20 @@ export function mergeFigureChanges(
       if (change.waistAtWeek === undefined) delete result.waistAtWeek;
       else result.waistAtWeek = change.waistAtWeek;
     }
+    if (change.bearing) result.bearing = change.bearing;
+    if (change.accessories) result.accessories = { ...result.accessories, ...change.accessories };
+    if (change.makeup) result.makeup = { ...result.makeup, ...change.makeup };
     if (change.eyes) result.eyes = { ...result.eyes, ...change.eyes };
     if (change.hair) {
       // Keep a previous dye through a haircut. Start new cuts at their own measurements.
       let prior = result.hair;
       const { style, length } = change.hair;
       if (prior && (length !== undefined || (style && !isHairAttribute(style)))) {
-        const { root, tip } = prior;
-        prior = { ...(root && { root }), ...(tip && { tip }) };
+        const { root, tip, dye } = prior;
+        prior = { ...(root && { root }), ...(tip && { tip }), ...(dye && { dye }) };
       }
       const hair = { ...prior, ...change.hair };
+      if (change.hair.tip && !change.hair.dye) delete hair.dye;
       if (change.hair.dressing && prior?.dressing)
         hair.dressing = { ...prior.dressing, ...change.hair.dressing };
       if (
@@ -236,7 +255,10 @@ export function mergeFigureChanges(
   return result;
 }
 
-type PhysicalFields = Partial<Pick<CastAnchor, "build" | "breasts" | "weight" | "hair" | "eyes">>;
+const lookFields = ["hair", "eyes", "face", "skin", "personality"] as const;
+const measurements = ["build", "weight", "breasts"] as const;
+export const FIGURE_CHANGE_FIELDS = [...lookFields, ...measurements] as const;
+type PhysicalFields = Partial<Pick<CastAnchor, (typeof FIGURE_CHANGE_FIELDS)[number]>>;
 
 function readChange(
   text: string,
@@ -244,6 +266,10 @@ function readChange(
   field?: keyof PhysicalFields,
 ): FigureDevelopment {
   const result: FigureDevelopment = {};
+  const accessories = readAccessories(text);
+  if (accessories) result.accessories = accessories;
+  const makeup = readMakeup(text);
+  if (makeup) result.makeup = makeup;
   const condition = readPregnancy(text, gender);
   if (condition !== undefined) result.pregnancy = condition?.stage ?? null;
   for (const clause of physicalStatements(text)) {
@@ -329,15 +355,17 @@ export function castFigureChanges(
   const look: FigureDevelopment = {};
   // A routine sighting of "brown hair" must not repaint a fitted portrait.
   // Read only a confirmed replacement or an explicit present change.
-  const changed = (text?: string) => {
+  const changed = (text?: string, worn = false) => {
     if (
       !text ||
-      /\b(?:wants?|plans?|might|could|would|will|not|hidden|covered|concealed)\b/i.test(text)
+      /\b(?:hidden|covered|concealed)\b/i.test(text) ||
+      (!worn && /\b(?:wants?|plans?|might|could|would|will|not)\b/i.test(text))
     )
       return;
     if (
       !replacement &&
-      !/\b(?:now|changed to|freshly (?:dyed|cut)|newly (?:dyed|cut))\b/i.test(text)
+      !/\b(?:now|changed to|freshly (?:dyed|cut)|newly (?:dyed|cut))\b/i.test(text) &&
+      !(worn && REMOVED.test(text))
     )
       return;
     // Drop the former attribute, keeping the side in "right eye was blue,
@@ -349,9 +377,20 @@ export function castFigureChanges(
       )
       .trim();
   };
+  const bearing = readBearing(changed(fields.personality) ?? "");
+  if (bearing) look.bearing = bearing;
+  // Cosmetics and jewellery read negation per product. A phrase like
+  // "not wearing lipstick" must never change iris or hair pigment.
+  const face = [fields.face, fields.skin, fields.eyes]
+    .map((text) => changed(text, true))
+    .join("\n");
+  const makeup = readMakeup(face);
+  if (makeup) look.makeup = makeup;
   const hair = changed(fields.hair);
+  const accessories = readAccessories([face, changed(fields.hair, true)].join("\n"));
+  if (accessories) look.accessories = accessories;
   if (hair) {
-    const { root, tip } = readHairColour(hair);
+    const { root, tip, dye } = readHairColour(hair);
     // A sighting that repeats the roots can omit the coloured ends.
     const original = card?.hair && root ? readHairColour(card.hair) : undefined;
     const ends =
@@ -362,6 +401,7 @@ export function castFigureChanges(
       ...changedHair(hair),
       ...(root ? { root: toRgb(root) } : {}),
       ...(ends ? { tip: toRgb(ends) } : {}),
+      ...(dye ? { dye } : {}),
     };
     if (Object.keys(update).length) look.hair = update;
   }
@@ -391,13 +431,20 @@ export function castFigureChanges(
   }
   return mergeFigureChanges(
     look,
-    ...(["build", "weight", "breasts"] as const).map((key) => {
+    ...measurements.map((key) => {
       const text = fields[key];
       return text
         ? readChange(text, fields.gender ?? "other", replacement ? key : undefined)
         : undefined;
     }),
   );
+}
+
+function dropRepeated<T extends object>(details: T, card: T) {
+  for (const part of Object.keys(details) as (keyof T)[]) {
+    if (JSON.stringify(details[part]) === JSON.stringify(card[part])) delete details[part];
+  }
+  return Object.keys(details).length === 0;
 }
 
 /** A whole field can restore the card over an earlier notebook look.
@@ -408,32 +455,54 @@ export function changesFromCard(
   replacements: PhysicalFields,
   previous: FigureDevelopment = {},
 ) {
-  const update = mergeFigureChanges(
+  const prior = mergeFigureChanges(previous);
+  const fields = { ...replacements };
+  // Remove a restored field before reading the other replacements so a
+  // fresh product in another field still wins in the same update.
+  for (const key of lookFields) {
+    const text = fields[key];
+    if (!text || !sameDetail(text, anchor[key])) continue;
+    delete fields[key];
+    if (key === "personality") delete prior.bearing;
+    if (key === "hair" || key === "eyes") delete prior[key];
+    if (prior.makeup && (key === "face" || key === "skin" || key === "eyes")) {
+      const stated = readMakeup(text);
+      for (const product of Object.keys(prior.makeup) as (keyof Makeup)[]) {
+        if (makeupField(product) === key || stated?.[product] !== undefined)
+          delete prior.makeup[product];
+      }
+      if (!Object.keys(prior.makeup).length) delete prior.makeup;
+    }
+    // Restoring a face must not take off a watch or undo a new hair clip.
+    if (prior.accessories && key !== "personality") {
+      const stated = readAccessories(text);
+      for (const slot of accessorySlots) {
+        if (
+          stated?.[slot] !== undefined ||
+          (key === "face" && /Glasses| ear| nose| brow/.test(slot)) ||
+          (key === "hair" && (slot === "Headband" || slot.endsWith(" hair")))
+        )
+          delete prior.accessories[slot];
+      }
+      if (!Object.keys(prior.accessories).length) delete prior.accessories;
+    }
+  }
+  const change = mergeFigureChanges(
+    prior,
     castFigureChanges({ ...sightings, gender: anchor.gender }, false, anchor),
-    castFigureChanges({ ...replacements, gender: anchor.gender }, true, anchor),
+    castFigureChanges({ ...fields, gender: anchor.gender }, true, anchor),
   );
-  const prior = { ...previous };
-  const restoreHair = replacements.hair && sameDetail(replacements.hair, anchor.hair);
-  const restoreEyes = replacements.eyes && sameDetail(replacements.eyes, anchor.eyes);
-  if (restoreHair) {
-    delete prior.hair;
-    delete update.hair;
-  }
-  if (restoreEyes) {
-    delete prior.eyes;
-    delete update.eyes;
-  }
-  const fromCast = !!(
-    Object.keys(update).length ||
-    (restoreHair && previous.hair) ||
-    (restoreEyes && previous.eyes)
-  );
-  const change = mergeFigureChanges(prior, update);
-  const { hair, eyes } = change;
-  if (!hair && !eyes) return { change, fromCast };
   // Diff after layering so a correction can cancel a single remembered
   // colour without repainting a portrait with the card's words.
-  const before = castFigureChanges({ hair: anchor.hair, eyes: anchor.eyes }, true);
+  const { hair, eyes, makeup, accessories, bearing } = change;
+  const before =
+    hair || eyes || makeup || accessories || bearing
+      ? castFigureChanges(Object.fromEntries(lookFields.map((key) => [key, anchor[key]])), true)
+      : {};
+  if (bearing && before.bearing === bearing) delete change.bearing;
+  if (makeup && before.makeup && dropRepeated(makeup, before.makeup)) delete change.makeup;
+  if (accessories && before.accessories && dropRepeated(accessories, before.accessories))
+    delete change.accessories;
   if (hair && before.hair) {
     // A replacement cut supplies new defaults. Retain every stated shape
     // detail, even a trim or tie that happens to match the original.
@@ -441,7 +510,7 @@ export function changesFromCard(
       (hair.length !== undefined && hair.length !== before.hair.length) ||
       (hair.style && !isHairAttribute(hair.style) && hair.style !== before.hair.style);
     for (const key of Object.keys(hair) as (keyof typeof hair)[]) {
-      if (recut && !["root", "tip", "condition", "dressing"].includes(key)) continue;
+      if (recut && !["root", "tip", "dye", "condition", "dressing"].includes(key)) continue;
       if (JSON.stringify(hair[key]) === JSON.stringify(before.hair[key])) delete hair[key];
     }
     if (!Object.keys(hair).length) delete change.hair;
@@ -452,44 +521,7 @@ export function changesFromCard(
     if (right && eyes.right && sameIris(right, eyes.right)) delete eyes.right;
     if (!eyes.left && !eyes.right) delete change.eyes;
   }
-  return { change, fromCast };
-}
-
-/** Consume a person's full name before looking for the end of the sentence.
- * A period can belong to a title or initial as well as a decimal number. */
-function* namedStatements(text: string, names: readonly string[]) {
-  const phrase = text
-    .replace(/cm³/gi, "cc")
-    .normalize("NFKD")
-    .replace(/\p{M}/gu, "")
-    .replace(/[^\S\n]+/g, " ");
-  const key = phrase.toLowerCase();
-  const ownerAt = (at: number) =>
-    names.find(
-      (name) => key.startsWith(name, at) && /^(?:\s|['’]s\b|:|,)/.test(key.slice(at + name.length)),
-    );
-  const boundary =
-    /[;!\n]|\.(?!\d)|, *(?:(?:and|while|but|whereas) +)?| +(?:and|while|but|whereas) +/gi;
-  const otherPerson =
-    /^(?!(?:now|currently|still|also|just|but|and)\b)[\p{L}'’ -]{1,60} (?:is|has|had|got|underwent|weighs?|gave|received|was|will) /iu;
-  for (let at = 0; at < phrase.length; ) {
-    while (at < phrase.length && /\s/.test(phrase[at] ?? "")) at++;
-    const owner = ownerAt(at);
-    const start = at + (owner?.length ?? 0);
-    boundary.lastIndex = start;
-    // A comma can continue the same thought ("pregnant, due in three
-    // weeks"). Only split a list when the next part names another actor.
-    let end = boundary.exec(phrase);
-    while (end && !/^[;!\n.]$/.test(end[0])) {
-      if (ownerAt(boundary.lastIndex) || otherPerson.test(phrase.slice(boundary.lastIndex))) break;
-      end = boundary.exec(phrase);
-    }
-    at = end ? boundary.lastIndex : phrase.length;
-    if (owner) {
-      const predicate = phrase.slice(start, end?.index).replace(/^(?:['’]s)?[,: ]*/i, "");
-      yield { owner, predicate };
-    }
-  }
+  return { change, fromCast: JSON.stringify(change) !== JSON.stringify(previous) };
 }
 
 /** Read the current notebook only. Historical summaries, plans and relationship
@@ -499,16 +531,7 @@ export function notebookFigureChanges(
   entries: readonly CastSheetEntry[],
   notebook: MemoryNotebook,
 ) {
-  const owners = new Map<string, CastSheetEntry | null>();
-  for (const entry of entries) {
-    for (const name of [entry.anchor.name, ...entry.aka]) {
-      for (const key of [castKey(name), firstWordKey(name)]) {
-        if (key)
-          owners.set(key, owners.has(key) && owners.get(key)?.id !== entry.id ? null : entry);
-      }
-    }
-  }
-  if (entries.length === 1 && entries[0]) owners.set("{{char}}", entries[0]);
+  const owners = castOwners(entries, (entry) => [entry.anchor.name, ...entry.aka]);
   const changes = new Map<string, FigureDevelopment>();
   const merge = (id: string, change: FigureDevelopment) => {
     if (Object.keys(change).length) changes.set(id, mergeFigureChanges(changes.get(id), change));
@@ -520,13 +543,13 @@ export function notebookFigureChanges(
     if (!entry) continue;
     const fields: PhysicalFields = {};
     const replacements: PhysicalFields = {};
-    for (const key of ["build", "weight", "breasts", "hair", "eyes"] as const) {
+    for (const key of FIGURE_CHANGE_FIELDS) {
       const known = saved.known?.[key];
       const text = known === true ? saved[key] : known;
       if (!text) continue;
       // The archivist writes a card subject's known look as text. True
       // means the same thing when the line also contains the anchor.
-      if (key === "hair" || key === "eyes") replacements[key] = text;
+      if (lookFields.some((field) => field === key)) replacements[key] = text;
       else fields[key] = text;
     }
     merge(entry.id, changesFromCard(entry.anchor, fields, replacements).change);
@@ -539,7 +562,7 @@ export function notebookFigureChanges(
       // Require a direct statement about this person, not someone they
       // mentioned, met or speculated about.
       if (
-        !/^(?:(?:is|was(?=.*\b(?:now|(?:but|and) (?:has|gave|delivered|miscarried))\b)|has|had|got|underwent|received|recently|now|currently|just|gave|delivered|miscarried|terminated|suffered|experienced|ended|no longer|postpartum|pregnant|pregnancy|expecting|entered (?=(?:(?:the|her|their) )?\w+ trimester\b)|weighs?|weight|body|waist|hips|bra|bust|chest|breasts?|implants?|augmented|removed|in her|breast augmentation)\b|\d+[- ](?:weeks?|months?))/i.test(
+        !/^(?:(?:wears|put on|took off|washed off|is|was(?=.*\b(?:now|(?:but|and) (?:has|gave|delivered|miscarried))\b)|has|had|got|underwent|received|recently|now|currently|just|gave|delivered|miscarried|terminated|suffered|experienced|ended|no longer|postpartum|pregnant|pregnancy|expecting|entered (?=(?:(?:the|her|their) )?\w+ trimester\b)|weighs?|weight|body|waist|hips|bra|bust|chest|breasts?|implants?|augmented|removed|in her|breast augmentation)\b|\d+[- ](?:weeks?|months?))/i.test(
           predicate,
         )
       )
@@ -624,6 +647,32 @@ export function developFigure(
     ...(grow ? { pregnancyWeeks: pregnancy.weeks } : {}),
     ...(grow && measured ? { measuredPregnancyWeeks: measured } : {}),
   };
+  if (change.bearing && !locks.bearing && change.bearing !== (base.bearing ?? "Neutral")) {
+    spec.bearing = change.bearing;
+    notes.push(`${change.bearing} posture`);
+  }
+  if (change.accessories) {
+    const changes = { ...change.accessories };
+    for (const slot of accessorySlots)
+      if (locks.accessories?.[slot] !== undefined) delete changes[slot];
+    const current = wearing(base.accessories, changes);
+    if (JSON.stringify(current) !== JSON.stringify(base.accessories ?? {})) {
+      spec.accessories = current;
+      for (const slot of accessorySlots) {
+        const item = changes[slot];
+        if (item || (item === null && base.accessories?.[slot]))
+          notes.push(item ? `${slot} · ${item.kind}` : `Removed ${slot.toLowerCase()}`);
+      }
+    }
+  }
+  if (change.makeup && !locks.makeup) {
+    const makeup = makeupSchema.parse({ ...MAKEUP.None, ...base.makeup, ...change.makeup });
+    if (JSON.stringify(makeup) !== JSON.stringify(base.makeup ?? MAKEUP.None)) {
+      spec.makeup = makeup;
+      const name = makeupName(makeup);
+      notes.push(name === "None" ? "No makeup" : `${name} makeup`);
+    }
+  }
   if ((change.eyes?.left || change.eyes?.right) && !locks.eyeColour) {
     const left = change.eyes.left ?? base.eyes;
     const right = change.eyes.right ?? base.eyes.right ?? base.eyes;
@@ -634,7 +683,7 @@ export function developFigure(
     }
   }
   if (change.hair) {
-    const { style, root, tip, condition, dressing, ...shape } = change.hair;
+    const { style, root, tip, dye, condition, dressing, ...shape } = change.hair;
     const cut =
       style && !locks.hairstyle
         ? { style, ...(!isHairAttribute(style) && cutFor(style)) }
@@ -656,11 +705,13 @@ export function developFigure(
       ...(condition && !locks.hairCondition ? { condition } : {}),
       ...(root && !locks.hairColour ? { root } : {}),
       ...(tip && !locks.hairColour ? { tip } : {}),
+      ...(dye && !locks.hairColour ? { dye } : {}),
       ...locks.hair,
       ...(base.hair.dressing || dressing
         ? { dressing: { ...base.hair.dressing, ...dressing, ...locks.hair?.dressing } }
         : {}),
     });
+    if (!locks.hairColour && !dye && tip && !sameRgb(tip, base.hair.tip)) delete hair.dye;
     // A shaved head or a locked length can prevent the requested tie.
     // Retire the old style only when the fitted hair actually changed.
     const retied = tying && !named && hair.tie !== base.hair.tie;
@@ -669,7 +720,9 @@ export function developFigure(
       delete hair.style;
     if (JSON.stringify(hair) !== JSON.stringify(base.hair)) {
       currentColours.hair =
-        !sameRgb(hair.root, base.hair.root) || !sameRgb(hair.tip, base.hair.tip);
+        !sameRgb(hair.root, base.hair.root) ||
+        !sameRgb(hair.tip, base.hair.tip) ||
+        JSON.stringify(hair.dye) !== JSON.stringify(base.hair.dye);
       if (!sameRgb(hair.root, base.hair.root))
         spec.naturalHair = base.naturalHair ?? base.hair.root;
       spec.hair = hair;

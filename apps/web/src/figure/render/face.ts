@@ -136,6 +136,7 @@ export function browMesh(
   model: BodyModel,
   expression: Uniform<THREE.Vector3>,
   sides: Uniform<THREE.Vector2>,
+  mascara = tsl.uniform(new THREE.Vector4()),
 ): Feature {
   const { count, root, weight, shape, kind } = lashes;
   const points = count * RINGS * SIDES;
@@ -280,11 +281,14 @@ export function browMesh(
   const eye = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz;
   const extra = eye.sub(here).length().mul(pixel).mul(0.65).min(0.001).toVar();
   const strand = attribute("fibre", "vec3");
-  const width = strand.x;
-  set.positionNode = here.add(attribute("normal", "vec3").mul(extra));
+  const coat = strand.x.mul(strand.z).mul(mascara.w).mul(1.6);
+  const width = strand.x.add(coat);
+  set.positionNode = here.add(attribute("normal", "vec3").mul(extra.add(coat)));
   set.opacityNode = varying(width.div(width.add(extra)), "vCoverage");
   const tint = varying(strand.yz, "vTint");
-  set.colorNode = mix(brow, dark, tint.y).mul(tint.x.mul(0.65).add(0.62));
+  set.colorNode = mix(brow, mix(dark, mascara.xyz, mascara.w), tint.y).mul(
+    tint.x.mul(0.65).add(0.62),
+  );
   set.specularIntensityNode = float(0.55);
   material.userData.shadowMode = "browVeil";
   material.setupLightingModel = () => new BrowLighting() as never;

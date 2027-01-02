@@ -551,6 +551,11 @@ describe("the looks", () => {
   });
 
   it("keeps the card’s cut, colour stops and anatomical eye sides together", () => {
+    expect(fromText("Her black hair has copper highlights.").hair).toMatchObject({
+      dye: { pattern: "Highlights" },
+      root: drawn({ hair: "black" }).hair.root,
+      tip: drawn({ hair: "copper" }).hair.root,
+    });
     const look = fromText(
       "Fine wet black hair in a waterfall ponytail with copper tips. Her right eye is amber and her left eye is teal.",
     );
@@ -577,6 +582,7 @@ describe("the looks", () => {
       outer: drawn({ eyes: "green" }).eyes.outer,
     });
     expect(fromText("A dark blue dress, a gold ring and blue eyes.").eyes).toEqual(blue);
+    expect(fromText("She wears a black crop top.").hair).toEqual(fromText("").hair);
     const pair = fromText("She wears a high ponytail and has one blue eye and one green eye.");
     expect(pair.hair.style).toBe("High ponytail");
     expect(pair.eyes).toEqual({ ...blue, right: drawn({ eyes: "green" }).eyes });
@@ -911,6 +917,31 @@ describe("current physical changes", () => {
         ],
       });
     expect(remembered({})).toEqual([]);
+    const anchor = {
+      ...entry.anchor,
+      face: "reading glasses and natural makeup",
+      skin: "olive",
+      personality: "shy",
+    };
+    const original = { face: anchor.face, personality: anchor.personality };
+    expect(changesFromCard(anchor, {}, original)).toEqual({ change: {}, fromCast: false });
+    const bare = changesFromCard(
+      anchor,
+      { face: "took off her glasses and earrings, washed off her lipstick and mascara" },
+      { personality: "confident" },
+    );
+    expect(bare.change).toMatchObject({
+      accessories: { Glasses: null, "Left ear": null, "Right ear": null },
+      makeup: { lipstick: { amount: 0 }, mascara: { amount: 0 } },
+      bearing: "Confident",
+    });
+    const clip = castFigureChanges({ hair: "now wearing a red hair clip" });
+    const restored = changesFromCard(anchor, {}, original, mergeFigureChanges(bare.change, clip));
+    expect(restored).toEqual({
+      change: clip,
+      fromCast: true,
+    });
+    expect(changesFromCard(anchor, {}, { hair: anchor.hair }, restored.change).change).toEqual({});
     expect(remembered({ hair: "black hair", eyes: "brown" })).toEqual([]);
     const [look] = remembered({ hair: true, eyes: true });
     expect(look?.hair).toEqual({ style: "French braid", condition: "Wet" });
@@ -932,6 +963,19 @@ describe("current physical changes", () => {
       right: amber,
     });
     expect(castFigureChanges({ eyes: "might be blue now" })).toEqual({});
+    const styling = castFigureChanges({
+      face: "now wearing plum lipstick",
+      eyes: "now wearing blue eye shadow",
+      hair: "now pinned with a red hair clip",
+    });
+    expect(styling.makeup?.shadow).toBeDefined();
+    expect(styling.accessories?.["Left hair"]?.kind).toBe("Barrette");
+    expect(styling.eyes).toBeUndefined();
+    expect(styling.hair).toBeUndefined();
+    expect(changesFromCard(anchor, {}, { skin: anchor.skin }, styling).change).toEqual(styling);
+    const resetEyes = changesFromCard(anchor, {}, { eyes: anchor.eyes }, styling).change;
+    expect(resetEyes.makeup?.shadow).toBeUndefined();
+    expect(resetEyes.makeup?.lipstick?.amount).toBeGreaterThan(0);
     expect(castFigureChanges({ eyes: "previously brown, now green" }).eyes?.left).toEqual(
       drawn({ eyes: "green" }).eyes,
     );
@@ -986,7 +1030,7 @@ describe("current physical changes", () => {
   });
 
   it("replaces a previous cut with a stated length, preserving the dye and manual trim", () => {
-    const prior = castFigureChanges({ hair: "wet copper pixie" }, true);
+    const prior = castFigureChanges({ hair: "wet copper pixie with blonde balayage" }, true);
     for (const hair of ["buzz cut", "box braids", "French braid"]) {
       const { anchor } = person({ hair });
       const saved = { ...base, hair: drawn({ hair }).hair };
@@ -998,11 +1042,14 @@ describe("current physical changes", () => {
         tie: "loose",
         locks: false,
         root: prior.hair?.root,
+        dye: { pattern: "Balayage" },
       });
       expect(current?.spec.hair.style).toBeUndefined();
       expect(current?.spec.hair.condition).not.toBe("Wet");
       expect(developFigure(saved, change, { hair: { sides: 0.003 } })?.spec.hair.sides).toBe(0.003);
     }
+    const redyed = mergeFigureChanges(prior, castFigureChanges({ hair: "now dyed black" }));
+    expect(developFigure(base, redyed)?.spec.hair.dye).toBeUndefined();
   });
 
   it.each([
