@@ -13,8 +13,8 @@ import type { HairDye } from "./pigment.ts";
  * story changes apply only to a separate rendering copy in browser memory.
  */
 
-/** Bump for a new fit. Retain the source reading, seed, portrait and edits when rebuilding. */
-export const FIGURE_PROFILE_VERSION = 15;
+/** Bump for a new fit. Rebuild from the source reading, stable seed and edits. */
+export const FIGURE_PROFILE_VERSION = 16;
 
 /** Ordered physical descriptions shared by eligibility, extraction and saved appearance keys. */
 export const FIGURE_APPEARANCE_FIELDS = [

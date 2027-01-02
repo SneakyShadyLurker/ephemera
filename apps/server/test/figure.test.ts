@@ -242,7 +242,7 @@ describe("reading a card's figure", () => {
 describe("a saved figure", () => {
   const overrides = { height: 176, face: { jawWidth: 0.6, eyeSpacing: 0 } };
 
-  it("is fitted anew once by a new version, with its reading, edits, person and portrait", async () => {
+  it("rebuilds the head once from the saved reading, seed and edits without the old match", async () => {
     const person = elin();
     const extracted = { name: "Elin Varga", heightCm: 169, waistCm: 70 };
     const { get, analyze, stores, id, calls } = setup([person]);
@@ -250,18 +250,21 @@ describe("a saved figure", () => {
       entry: person,
       extracted,
       overrides,
-      portraitFace,
       newSeed: () => 427,
     });
-    const { faceVariation: _new, ...spec } = current.spec;
+    const { faceModel: _model, faceVariation: _variation, ...spec } = current.spec;
     const saved = stores.figureProfiles.put(id, {
       appearanceHash: figureAppearanceHash([person], card.tags),
-      subjects: [{ ...current, spec, version: FIGURE_PROFILE_VERSION - 1 }],
+      subjects: [{ ...current, spec, version: 15, portraitFace }],
     });
-    expect(await get()).toMatchObject({ needsSave: true, profile: { subjects: [current] } });
+    expect(current).toMatchObject({ version: FIGURE_PROFILE_VERSION, spec: { faceModel: 2 } });
+    const preview = await get();
+    expect(preview.needsSave).toBe(true);
+    expect(preview.profile?.subjects).toEqual([current]);
     expect(stores.figureProfiles.get(id)?.revision).toBe(saved.revision);
     const upgraded = await analyze({ model: MODEL });
-    expect(upgraded.profile).toMatchObject({ revision: saved.revision + 1, subjects: [current] });
+    expect(upgraded.profile?.revision).toBe(saved.revision + 1);
+    expect(upgraded.profile?.subjects).toEqual([current]);
     expect((await get()).needsSave).toBeUndefined();
     expect((await analyze({ model: MODEL })).profile).toEqual(upgraded.profile);
     expect(calls()).toBe(0);

@@ -323,13 +323,16 @@ or corrected in the open chat. The editor keeps the saved measurements.
 Manual edits take priority.
 Ending a condition removes its effect without a new model call.
 
-The [face data upgrade](STORAGE.md#startup-verification-and-upgrades) clears
-old portrait matches. Your card, portrait, measurements and edits stay
-intact. For a previously analysed character, your configured figure model
-refreshes facial details once on the next eligible visit. The ten-shape nipple
-upgrade likewise runs a one-time nipple and areola pass on previously analysed
-characters while keeping saved body measurements, facial fits, portraits and
-edits intact.
+The [head upgrade](STORAGE.md#startup-verification-and-upgrades) clears
+existing portrait matches once. When you next open a figure, its head
+rebuilds from the card using the saved age, measurements, individual
+variation and manual edits. The shape can change. Your original portrait
+stays available to match again. As with **Remove match**, a locked shift
+can become an absolute setting on a generated face.
+
+The head upgrade itself uses no tokens. Figures from much earlier versions
+may still need a one-time reading of facial traits or nipple and areola
+details by the configured figure model.
 
 On a card with a portrait, choose **Reconstruct face**. Check the crop.
 For a group, select a person above the crops. Even a full-body portrait can
