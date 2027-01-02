@@ -186,7 +186,8 @@ even when researchers use the same landmark names.
    the spread of that distance in millimetres. It requests 85% of the
    remaining change, up to 3.25 model standard deviations at full coverage
    or half that for a half-covered axis. A regularised solve over the
-   100 face directions applies the changes together. Correlated features
+   170 Head directions (100 projected directions on older profiles)
+   applies the changes together. Correlated features
    can move with them. No survey value sets an absolute mesh size.
 5. **Keep the character.** Explicit traits, including a stated zero,
    remove the corresponding survey target before the editor applies any

@@ -155,8 +155,8 @@ one same-origin module worker with a fixed path and a separate CSP. Only
 that worker may compile WebAssembly. The page fetches the image, runtime
 and models on demand and passes them to the worker. ONNX Runtime Web uses
 one CPU thread with its proxy disabled. The worker has no network access.
-An optional second view passes directly from the file picker to the worker.
-Both views share one identity fit, each with its own camera and expression.
+Up to four extra photos pass directly from the file picker to the worker.
+The views share one identity fit, each with its own camera and expression.
 Only the compact [applied match](STORAGE.md#library-schema) reaches the server.
 The renderer rebuilds the surface on demand from the shipped basis.
 

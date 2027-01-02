@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFile, writeFile } from "../packing.ts";
 import { colours } from "./colour.ts";
+import { outlineTargets } from "./contour.ts";
 import { type Box, locate, type Photo, tiles } from "./detect.ts";
 import { measure } from "./landmarks.ts";
 
@@ -22,6 +23,18 @@ describe("the faces on a card", () => {
               y + 86 <= b.y + b.side,
           ),
         ).toBe(true);
+  });
+
+  it("uses a clear jaw boundary but ignores a narrow stripe or a flat crop", () => {
+    const projected = Float64Array.of(-50, 0, 0, 0, -50, 0, 50, 0, 0);
+    const xyz = Float64Array.of(-50, 1550, 100, 0, 1490, 120, 50, 1550, 100);
+    const edge = (field: (x: number, y: number) => number) =>
+      outlineTargets(field, projected, xyz, 2).get(3);
+    const jaw = edge((_, y) => 100 + 70 * Math.tanh((y + 54) / 0.9));
+    expect(jaw).toBeDefined();
+    if (jaw) expect((jaw.target + 50 * jaw.ny) / 2).toBeGreaterThan(1.3);
+    expect(edge((_, y) => (Math.abs(y + 52) < 1 ? 180 : 80))).toBeUndefined();
+    expect(edge(() => 80)).toBeUndefined();
   });
 
   it("are found once each", async () => {

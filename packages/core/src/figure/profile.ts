@@ -481,6 +481,7 @@ const figureSpecDataSchema = z.strictObject({
   breast: finite(0, FIGURE_RANGE.breast[1]),
   proportions: figureProportionsSchema,
   groups: groupsSchema,
+  faceModel: z.literal(2).exactOptional(),
   faceGroups: groupsSchema.exactOptional(),
   faceVariation: z
     .strictObject({
@@ -629,7 +630,7 @@ export type FigureUserOverrides = z.infer<typeof figureUserOverridesSchema>;
 export const FIGURE_PORTRAIT_COEFFICIENTS = 170;
 
 // Deliberately narrower than the editable face. Photo analysis contributes
-// pigment and grooming, never arbitrary geometry or a texture payload.
+// bounded appearance cues, never arbitrary geometry or a texture payload.
 const portraitDetailsSchema = z.strictObject({
   traits: z.partialRecord(
     z.enum([
@@ -640,6 +641,7 @@ const portraitDetailsSchema = z.strictObject({
       "browThickness",
       "browDensity",
       "browGap",
+      "lidCrease",
       "hairline",
       "lipColour",
       "flush",
@@ -658,6 +660,10 @@ const portraitDetailsSchema = z.strictObject({
   iris: rgbSchema.exactOptional(),
   irisRim: rgbSchema.exactOptional(),
   freckles: finite(0, 1).exactOptional(),
+  /** Relative warmth of left and right cheek, nose, chin and forehead. */
+  warmth: z
+    .tuple([finite(-1, 1), finite(-1, 1), finite(-1, 1), finite(-1, 1), finite(-1, 1)])
+    .exactOptional(),
   brow: rgbSchema.exactOptional(),
   mark: facePointSchema.exactOptional(),
   spots: z
@@ -674,6 +680,8 @@ export type PortraitDetails = z.infer<typeof portraitDetailsSchema>;
  * plus optional portrait-sampled colours and regional details.
  */
 export const figurePortraitFaceSchema = z.strictObject({
+  /** Keep the reconstructed shape at the age when it was applied. */
+  atAge: finite(FIGURE_RANGE.age[0], FIGURE_RANGE.age[1]).exactOptional(),
   /** Neutral GNM Head v4 identity coefficients, clamped to [-2.5, 2.5]. */
   coefficients: z.array(finite(-2.5, 2.5)).length(FIGURE_PORTRAIT_COEFFICIENTS),
   /** For a joint fit, identify the original crop across rescans of group portraits. */
@@ -1717,6 +1725,8 @@ export function resolveFigureSubject(input: {
         ).map((key) => ({ key, value: prior.spec.face[key] }))
       : [];
   const base = readFigure(entry, seed, extracted, input.appearance, effectiveOverrides, retained);
+  // Edits, rereads and story changes must never reroll a saved identity.
+  if (prior && !prior.spec.faceModel) delete base.faceModel;
   const { seed: _s, facts: baseFacts, ...baseData } = base;
   const facts: FigureFact[] = baseFacts.map((f) => ({ ...f }));
   let spec: FigureSpecData = {

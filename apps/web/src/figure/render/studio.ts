@@ -547,7 +547,7 @@ export class Studio {
       const build = cached ?? (await this.calculate(stock.engine, spec, portrait, alive));
       if (build !== cached) cache?.set(words, build);
       figure = await wanted(described, alive);
-      const { passes, scalp } = figure.embody(build);
+      const { passes, scalp } = figure.embody(build, !!portrait);
       const live = scalp
         ? this.darkroom.prepare(this.scene, this.camera, passes, scalp)
         : this.renderer.compileComputeAsync(passes);

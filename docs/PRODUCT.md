@@ -335,14 +335,17 @@ On a card with a portrait, choose **Reconstruct face**. Check the crop.
 For a group, select a person above the crops. Even a full-body portrait can
 work if the face is clear. A second angle helps with depth, especially the
 nose, cheeks and jaw. Choose **Add a second photo** and pick the same person
-in a three-quarter view. The extra photo stays on this device.
+in a three-quarter view. You can add up to four photos from different
+angles. They stay on this device. **Undo last photo** restores the previous
+fit. **Use portrait only** drops the extra views.
 
 You can match facial details, skin tone and hair colour independently.
 Locked shape settings shift the matched features. To use the portrait's
 shape alone, choose **Reset shape edits on apply** before the first match.
 Choose **Apply face** to save the fit in your encrypted library. Reopening
 it uses the saved measurements without scanning again. **Update face**
-changes the fit. **Remove match** returns to the generated face. A locked
+changes the fit. Changing age after applying a face shifts the soft tissue
+relative to the fitted age. **Remove match** returns to the generated face. A locked
 shift can then replace a generated feature's original setting. Choose
 **Reset shape edits on removal** to clear these locks. Both resets keep
 your other edits. The fit works across all physiological states (**Relaxed / Cold / Semi / Aroused**).

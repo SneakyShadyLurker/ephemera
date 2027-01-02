@@ -3112,6 +3112,7 @@ export function readFigure(
       groupStated || anchor.ethnicity.trim()
         ? groups
         : { middleEastern: 0.25, asian: 0.25, white: 0.25, black: 0.25 },
+    faceModel: 2,
     ...(FIGURE_GROUPS.some((key) => groups[key] !== faceGroups[key]) && { faceGroups }),
     ...references,
     ...(sources.length && {

@@ -20,7 +20,7 @@ export const gif = () => create(4, 4).gif().toBuffer();
 
 /** Invented adult characters at standing-portrait scale, away from centre.
  * The right-hand head is smaller, and lower. See fixtures/portraits/NOTICE. */
-export async function portraitPair() {
+export async function portraitPair(firstWidth = 237) {
   const head = (name: string, width: number) =>
     sharp(fileURLToPath(new URL(`./fixtures/portraits/${name}.jpg`, import.meta.url)))
       .resize(width)
@@ -28,7 +28,7 @@ export async function portraitPair() {
       .toBuffer();
   return create(1024, 1536)
     .composite([
-      { input: await head("ingrid", 237), left: 108, top: 118 },
+      { input: await head("ingrid", firstWidth), left: 108, top: 118 },
       { input: await head("samuel", 197), left: 724, top: 329 },
     ])
     .png()

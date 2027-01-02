@@ -5,7 +5,7 @@ import { Engine, positions, type Shape } from "../sim/engine.ts";
 import { MAN, shippedFile, shippedModel, specOf } from "../testing.ts";
 import { type HeadBasis, readHeadBasis, synthesizeHead } from "./dense.ts";
 import { Faces } from "./face.ts";
-import type { BodyModel } from "./model.ts";
+import { type BodyModel, nearestSkin } from "./model.ts";
 import { fitPortrait } from "./portrait.ts";
 import { fitViews, readHead } from "./prediction/solve.ts";
 import { atOnce } from "./work.ts";
@@ -61,6 +61,13 @@ describe("a face from the card", () => {
     expect(nose("broad nose")).toBeGreaterThan(nose("narrow nose") + 1);
     expect(drawn(specOf({}))).toEqual(drawn(specOf({})));
     expect(drawn(specOf({}))).not.toEqual(drawn(specOf({ name: "Ilse Brandt" })));
+    const legacy = specOf({});
+    delete legacy.faceModel;
+    expect(distance(drawn(legacy), drawn(specOf({})))).toBeGreaterThan(0.1);
+    // Sharpening must leave the tip and base of the measured nose in place.
+    for (const mark of [30, 33])
+      for (const i of model.facial.landmarkIndices.subarray(mark * 3, mark * 3 + 3))
+        expect(standing.facialRelief[i]).toBe(0);
   });
 
   it("starts from the survey of the person's origin and ends at the card's words", () => {
@@ -128,9 +135,25 @@ describe("a face from a portrait", () => {
       engine.build({ ...MAN, faceVariation: { masks: [7], weight: 1 } }, someone()),
     );
     expect(distance(landmarksOf(model, other.skin), landmarksOf(model, skin))).toBeLessThan(0.01);
+    // Vary the actual latent draw too. The same saved match on the same
+    // skull must include the same jaw, ears and forehead.
+    const base = faces.shape(MAN, true);
+    expect(faces.shape({ ...MAN, seed: MAN.seed ^ 72 }, true)).toEqual(base);
     expect(() => engine.build(MAN, { ...someone(), offsets: new Float32Array(3) })).toThrow(
       RangeError,
     );
+  });
+
+  it("ages the same head without changing its neutral match or a zero shift", () => {
+    const adult = { ...MAN, age: 30, portraitAge: 30 };
+    expect(faces.portraitEdits(adult)).toBeUndefined();
+    const elder = { ...adult, age: 75 };
+    const shifts = { cheekbones: 0, lips: 0 };
+    const change = faces.portraitEdits(elder);
+    expect(change?.some((v) => Math.abs(v) > 0.001)).toBe(true);
+    expect(faces.portraitEdits({ ...elder, faceLocks: shifts })).toEqual(change);
+    expect(faces.shape({ ...elder, faceLocks: shifts })).toEqual(faces.shape(elder));
+    expect(distance(drawn(adult), drawn(elder))).toBeGreaterThan(0.1);
   });
 
   it("holds the features the user set", () => {
@@ -144,6 +167,27 @@ describe("a face from a portrait", () => {
       return noseWidth(landmarksOf(model, moved));
     };
     expect(width(2) - width(-2)).toBeGreaterThan(3);
+  });
+
+  it("keeps a single chin in profile when the portrait pulls the jaw down", () => {
+    const skin = positions(standing.skin);
+    const delta = fitPortrait(model, skin, someone(-1.4));
+    // Sample the underside from the throat to the chin, in millimetres.
+    for (const x of [-12, 0, 12]) {
+      const profile = (z: number) => {
+        const v = nearestSkin(model, x / 1000, 1.48 + (z - 99) / 4000, z / 1000);
+        const i = 3 * model.facial.local[v]!;
+        return new Vector3().fromArray(skin, 3 * v).add(new Vector3().fromArray(delta, i));
+      };
+      const neck = profile(99);
+      const chin = profile(130);
+      for (const z of [104, 109, 114, 119, 125]) {
+        const point = profile(z);
+        const t = (point.z - neck.z) / (chin.z - neck.z);
+        // A second lobe hangs below the line joining the two endpoints.
+        expect(point.y).toBeGreaterThan(neck.y + t * (chin.y - neck.y) - 0.0005);
+      }
+    }
   });
 
   it("folds no triangle of an extreme head", () => {
@@ -204,6 +248,13 @@ describe("a face from a portrait", () => {
     const both = fitViews(head, [front, turned]);
     expect(miss(both.portrait)).toBeLessThan(0.88 * miss(one.portrait));
     expect(fitViews(head, [turned, front]).coefficients).toEqual(both.coefficients);
+    const opposite = view(0.61, 2.2, 2200, 0.1);
+    const three = fitViews(head, [turned, front, opposite]);
+    expect(miss(three.portrait)).toBeLessThan(miss(both.portrait));
+    expect(fitViews(head, [turned, front, opposite, turned, front]).coefficients).toEqual(
+      three.coefficients,
+    );
+    expect(fitViews(head, [front, front]).coefficients).toEqual(one.coefficients);
     expect(synthesizeHead(basis, both.coefficients).offsets).toEqual(both.portrait.offsets);
     const bad = front.points.slice().fill(Number.NaN, 2, 3);
     expect(() => fitViews(head, [{ ...front, points: bad }])).toThrow(RangeError);

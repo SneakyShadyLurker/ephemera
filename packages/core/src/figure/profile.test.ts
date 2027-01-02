@@ -646,6 +646,8 @@ describe("a saved figure", () => {
       };
     };
     old.version = 1;
+    expect(current.spec.faceModel).toBe(2);
+    delete old.spec.faceModel;
     delete old.spec.faceReference;
     delete old.spec.faceVariation;
     delete old.spec.intimate.butt;
@@ -654,7 +656,12 @@ describe("a saved figure", () => {
     const saved = profileOf([figureSubjectProfileSchema.parse(old)]);
     const { profile, changed } = rebindProfileToSheet(saved, [entry]);
     expect(changed).toBe(true);
-    expect(profile.subjects).toEqual([current]);
+    const legacy = structuredClone(current);
+    delete legacy.spec.faceModel;
+    expect(profile.subjects).toEqual([legacy]);
+    expect(
+      resolveFigureSubject({ entry, prior: legacy, overrides: { age: 37 } }).spec.faceModel,
+    ).toBeUndefined();
     expect(current.version).toBe(FIGURE_PROFILE_VERSION);
     expect(rebindProfileToSheet(profile, [entry]).changed).toBe(false);
 

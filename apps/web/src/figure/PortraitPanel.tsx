@@ -17,7 +17,14 @@ import { characterQuery } from "../characters/queries.ts";
 import { GROUP_HEADING, HELP } from "../sheet/fields.ts";
 import { useSignedIn } from "../signin/hooks.ts";
 import type { DensePortrait } from "./body/dense.ts";
-import { type Face, type Failure, type Reply, type Stage, THUMB } from "./body/prediction/types.ts";
+import {
+  type Face,
+  type Failure,
+  MAX_VIEWS,
+  type Reply,
+  type Stage,
+  THUMB,
+} from "./body/prediction/types.ts";
 import { canMatch, type Match, toPortraitFace } from "./match.ts";
 import type { FigurePerson } from "./people.ts";
 import { scanPortrait } from "./scan.ts";
@@ -27,12 +34,14 @@ const STAGE: Record<Stage, string> = {
   finding: "Looking for faces…",
   measuring: "Measuring facial features…",
   colours: "Sampling colours and facial details…",
-  pairing: "Fitting both views…",
+  pairing: "Fitting the views…",
 };
 const FAILURE: Record<Failure, string> = {
   image: "Try a PNG, JPEG or WebP up to 32 MB and 25 megapixels.",
   missing: "Could not load the portrait. Refresh to check if the card still has one.",
   changed: "The portrait has changed. Refresh to use the new one.",
+  referenceChanged: "An earlier photo has changed. Choose it again or use the portrait alone.",
+  duplicate: "That view is already included. Try a different angle.",
   network: "Could not download the portrait or face model. Check your connection and try again.",
   signedOut: "The scan stopped when you were signed out. Sign in to try again.",
   timeout: "The scan took too long. Try again.",
@@ -360,14 +369,18 @@ function Sample({
   );
 }
 
+const ordinal = ["first", "second", "third", "fourth", "fifth"] as const;
+
 interface Pair {
   crop: string;
+  image: File;
+  previous: Pair | null;
   reply: Reply;
   selected?: Face;
 }
 
-/** The alternate photo is read once on this device. A new primary
- * selection, a page exit or discarding the crops also ends the worker. */
+/** Keep the local files only for the current crop, so the worker can
+ * remeasure them and Undo can restore the previous fit immediately. */
 function useReference(characterId: string, version: number | null, chosen: Face | undefined) {
   const [pair, setPair] = useState<Pair | null>(null);
   const life = useRef<AbortController | null>(null);
@@ -389,38 +402,67 @@ function useReference(characterId: string, version: number | null, chosen: Face 
     life.current?.abort();
     setPair(null);
   };
+  const current = pair?.crop === crop ? pair : null;
+  const previous = current?.selected ? current : (current?.previous ?? null);
+  const accepted: { image: File; face: Face }[] = [];
+  for (let p = previous; p?.selected; p = p.previous)
+    accepted.unshift({ image: p.image, face: p.selected });
+  const choose = (attempt: Pair, selected: Face): Pair => {
+    const last = attempt.previous?.selected ?? chosen;
+    return last && portraitFaceKey(last.coefficients) === portraitFaceKey(selected.coefficients)
+      ? {
+          crop: attempt.crop,
+          image: attempt.image,
+          previous: attempt.previous,
+          reply: { failure: "duplicate" },
+        }
+      : { ...attempt, selected };
+  };
   const pick = async (image: File | undefined) => {
-    if (!image || !chosen || version === null) return;
+    if (!image || !chosen || version === null || accepted.length >= MAX_VIEWS - 1) return;
     life.current?.abort();
     const next = new AbortController();
     life.current = next;
     const crop = chosen.id;
     const stage = (stage: Stage) => {
-      if (!next.signal.aborted) setPair({ crop, reply: { stage } });
+      if (!next.signal.aborted) setPair({ crop, image, previous, reply: { stage } });
     };
     stage("loading");
     const reply = await scanPortrait(characterId, version, next.signal, stage, {
       image,
       primaryKey: portraitFaceKey(chosen.coefficients),
+      earlier: accepted.map(({ image, face }) => ({
+        image,
+        key: portraitFaceKey(face.coefficients),
+      })),
     });
     if (!next.signal.aborted) {
       const only = "faces" in reply && reply.faces.length === 1 ? reply.faces[0] : undefined;
-      setPair({ crop, reply, ...(only ? { selected: only } : {}) });
+      const attempt = { crop, image, previous, reply };
+      setPair(only ? choose(attempt, only) : attempt);
     }
   };
-  const current = pair?.crop === crop ? pair : null;
   return {
     pair: current,
+    accepted: accepted.map(({ face }) => face),
+    undo: () => {
+      life.current?.abort();
+      setPair(current?.previous ?? null);
+    },
     discard,
     pick,
     select: (selected: Face) => {
-      if (current) setPair({ ...current, selected });
+      if (current) setPair(choose(current, selected));
     },
   };
 }
 
-/** Use the clearer view for each available detail and retain reliable
- * evidence from the other. The geometry is already a shared solution. */
+/** Fill missing samples from smaller crops before applying the clearest. */
+function samples(faces: Face[]) {
+  const best = faces.sort((a, b) => a.size - b.size).reduce(combined);
+  return { size: best.size, colours: best.colours };
+}
+
 function combined(primary: Face, second: Face): Face {
   const [low, high] =
     primary.size >= second.size
@@ -533,8 +575,22 @@ function Choose({
   const primary = reconcileChosenFace(faces, selected, savedFaces, person.id);
   if (primary !== selected) setSelected(primary);
   const picker = useRef<HTMLInputElement>(null);
-  const { pair, discard, pick, select } = useReference(characterId, version, primary);
-  const chosen = primary && pair?.selected ? combined(primary, pair.selected) : primary;
+  const { pair, accepted, discard, undo, pick, select } = useReference(
+    characterId,
+    version,
+    primary,
+  );
+  const viewCount = accepted.length + 1;
+  const currentPhoto = ordinal[viewCount - (pair?.selected ? 1 : 0)] ?? "last";
+  const latest = accepted.at(-1);
+  // Prefer the largest available crop for each individual attribute.
+  const chosen =
+    primary && latest
+      ? {
+          ...latest,
+          ...samples([primary, ...accepted]),
+        }
+      : primary;
   const pairing = !!pair && "stage" in pair.reply;
   const awaitingChoice = !!pair && !pair.selected;
   const [details, setDetails] = useState(applied ? !!applied.details : true);
@@ -596,8 +652,10 @@ function Choose({
               <>
                 <span className={HELP}>
                   {pair.selected
-                    ? "Using both views."
-                    : "Pick the same person in the second photo."}
+                    ? viewCount === 2
+                      ? "Using both views."
+                      : `Using ${viewCount} views.`
+                    : `Pick the same person in the ${currentPhoto} photo.`}
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {pair.reply.faces.map((face, i) => (
@@ -606,7 +664,7 @@ function Choose({
                       key={face.id}
                       disabled={busy}
                       aria-pressed={face === pair.selected}
-                      aria-label={`Second photo, face ${i + 1}`}
+                      aria-label={`${currentPhoto.charAt(0).toUpperCase()}${currentPhoto.slice(1)} photo, face ${i + 1}`}
                       onClick={() => select(face)}
                       className="aspect-square w-16 max-w-full rounded-lg border-2 border-transparent p-0.5 aria-pressed:border-ink"
                     >
@@ -627,27 +685,34 @@ function Choose({
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2">
-              {!pairing && (
+              {!pairing && viewCount < MAX_VIEWS && (
                 <Button
                   variant="link"
                   size="inline"
                   disabled={busy || version === null}
                   onClick={() => picker.current?.click()}
                 >
-                  {pair ? "Choose another photo" : "Add a second photo"}
+                  {pair && !pair.selected
+                    ? "Choose another photo"
+                    : `Add a ${ordinal[viewCount]} photo`}
                 </Button>
               )}
-              {pair && (
+              {pair && (pair.previous || pairing) && (
+                <Button variant="quiet" size="inline" disabled={busy} onClick={undo}>
+                  {pairing ? "Cancel" : pair.selected ? "Undo last photo" : "Dismiss"}
+                </Button>
+              )}
+              {pair && !pairing && (
                 <Button variant="quiet" size="inline" disabled={busy} onClick={discard}>
-                  {pairing ? "Cancel" : "Use portrait only"}
+                  Use portrait only
                 </Button>
               )}
             </div>
             {!pair && (
               <p className={HELP}>
-                {applied?.primaryKey
-                  ? "Saved from two views. Updating with the portrait alone replaces that fit."
-                  : "A three-quarter view helps estimate depth. The extra photo stays on this device."}
+                {applied?.primaryKey && applied.primaryKey !== appliedKey
+                  ? "Saved from multiple views. Updating with the portrait alone replaces that fit."
+                  : "Try a three-quarter view for depth. Add up to four photos. They stay on this device."}
               </p>
             )}
           </div>

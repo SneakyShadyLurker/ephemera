@@ -1,3 +1,4 @@
+import type { HeadBasis } from "./dense.ts";
 import { earlier, type ModelFile, unsqueeze } from "./packing.ts";
 import type { Work } from "./work.ts";
 
@@ -60,6 +61,13 @@ interface FacialData {
   /** Quantised GNM IdentitySampler with its last layer projected into Body space. */
   layers: Int8Array;
   params: Float32Array;
+  /** The native decoder's last layer and its rigid frame. */
+  native: {
+    layers: Int8Array;
+    centres: Float32Array;
+    steps: Float32Array;
+    frame: Float32Array;
+  };
   /** Three globe directions and 80 per-mode quantised dental directions. */
   ocular: Float32Array;
   dental: Int8Array;
@@ -118,6 +126,22 @@ function facialData(part: ModelFile["part"], skinCount: number, n: number): Faci
   };
   const layers = signed("identityLayers");
   const params = part("identityParams", "Float32Array");
+  const native = {
+    layers: signed("nativeLayers"),
+    centres: part("nativeCentres", "Float32Array"),
+    steps: part("nativeSteps", "Float32Array"),
+    frame: part("nativeFrame", "Float32Array"),
+  };
+  if (
+    native.layers.length !== 170 * 512 ||
+    native.centres.length !== 8 * 170 ||
+    !native.centres.every(Number.isFinite) ||
+    native.frame.length !== 170 * 12 ||
+    !native.frame.every(Number.isFinite) ||
+    native.steps.length !== 170 ||
+    !native.steps.every((s) => Number.isFinite(s) && s > 0)
+  )
+    throw new Error("Invalid native head basis");
   const ocular = part("ocular", "Float32Array");
   const rings = part("carveRings", "Uint32Array");
   const dental = signed("dental");
@@ -158,6 +182,7 @@ function facialData(part: ModelFile["part"], skinCount: number, n: number): Faci
     accents: [action(3), action(4), action(5), action(6)],
     layers,
     params,
+    native,
     rings,
     dental,
     dentalScale,
@@ -184,6 +209,8 @@ export function addFacialMotion(model: BodyModel, out: Float32Array, at: number,
 }
 
 export interface BodyModel {
+  /** Absent only in the offline body packer, before Head is baked. */
+  headBasis?: HeadBasis;
   n: number;
   skinCount: number;
   template: Float32Array;
@@ -216,7 +243,7 @@ export interface BodyModel {
 }
 
 /** Reads the unzipped file; the packed directions take long enough to pause between. */
-export function* readModel({ head, part }: ModelFile): Work<BodyModel> {
+export function* readModel({ head, part }: ModelFile, headBasis?: HeadBasis): Work<BodyModel> {
   const { skinCount = 0, n = 0, skeletal = 0, hands = 0 } = head.counts;
   const skinQuads = part("skinQuads", "Uint32Array");
   const eyeQuads = part("eyeQuads", "Uint32Array");
@@ -242,7 +269,10 @@ export function* readModel({ head, part }: ModelFile): Work<BodyModel> {
   const face = yield* directions("face");
   if (face.values.length !== (100 - EXTRA_FACE_MODES) * 3 * n)
     throw new Error("Unexpected GNM face direction count");
+  if (headBasis && headBasis.seam.length !== part("faceVertices", "Uint32Array").length)
+    throw new RangeError("Head and body do not share the same vertices");
   return {
+    ...(headBasis && { headBasis }),
     n,
     skinCount,
     template: part("template", "Float32Array"),

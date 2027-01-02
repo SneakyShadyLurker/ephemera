@@ -537,6 +537,12 @@ export interface FigureSpec {
   /** Regional body proportions beyond global height/weight/waist/hips. */
   proportions: FigureProportions;
   groups: Readonly<Record<FigureGroup, number>>;
+  /** Omitted on saved characters drawn with the original 100-mode decoder. */
+  faceModel?: 2;
+  /** Render only, for changes in age since matching the portrait. */
+  portraitAge?: number;
+  /** Sampled fold position before the user's signed shift. Render only. */
+  portraitLidCrease?: number;
   /** Group aliases recognised by the generated head only, when different from the original prior. */
   faceGroups?: Readonly<Record<FigureGroup, number>>;
   /** Reference-specific rotations of the same identity draw. A mixed origin shares the turn. */
@@ -556,6 +562,8 @@ export interface FigureSpec {
   browColour?: Rgb;
   /** Face only. The body keeps its own freckle coverage. */
   faceFreckles?: number;
+  /** Regional chroma differences relative to nearby skin, in head space. */
+  faceWarmth?: readonly [number, number, number, number, number];
   skin: FigureSkin;
   eyes: FigureEyes;
   hair: FigureHair;

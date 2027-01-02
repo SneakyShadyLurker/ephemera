@@ -307,8 +307,8 @@ figure, choose a gesture, or let a character wave as they say hello in chat.
 
 Extracting measurements from a card may use your configured model
 (**Settings > 3D**). Customize hair, eyes, makeup, accessories, anatomy,
-and posture. **Reconstruct face** runs locally in WebAssembly from a
-portrait and optional second photo with no model tokens.
+and posture. **Reconstruct face** uses the card portrait and up to four
+extra photos. It runs locally in WebAssembly without spending model tokens.
 
 Release figures open bare. The dark training clothes below appear only
 in development builds ([Figure](docs/PRODUCT.md#figure),

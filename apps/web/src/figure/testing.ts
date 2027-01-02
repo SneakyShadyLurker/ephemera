@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { type CastAnchor, emptyCastAnchor, type FigureSpec, readFigure } from "@ephemera/core";
+import { readHeadBasis } from "./body/dense.ts";
 import { type BodyModel, readModel } from "./body/model.ts";
 import { readFile } from "./body/packing.ts";
 import { atOnce } from "./body/work.ts";
@@ -16,7 +17,8 @@ export const shippedFile = (name: "body" | "head" | "prediction") =>
       .buffer,
   );
 
-export const shippedModel = (): BodyModel => atOnce(readModel(shippedFile("body")));
+export const shippedModel = (): BodyModel =>
+  atOnce(readModel(shippedFile("body"), atOnce(readHeadBasis(shippedFile("head")))));
 
 /** The figure of someone with these looks, 28 unless they say otherwise. */
 export function specOf(
