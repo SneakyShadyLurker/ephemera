@@ -1706,7 +1706,7 @@ export function resolveFigureSubject(input: {
   prior?: FigureSubjectProfile | undefined;
   /** User-locked overrides (`undefined` preserves `prior.overrides`; `null` explicitly clears overrides). */
   overrides?: FigureUserOverrides | null | undefined;
-  /** Persisted portrait face (`undefined` preserves `prior.portraitFace`; `null` explicitly clears it). */
+  /** Omit to keep a compatible match, pass null to clear it or supply a fresh fit. */
   portraitFace?: FigurePortraitFace | null | undefined;
   newSeed?: (() => number) | undefined;
 }): FigureSubjectProfile {
@@ -1725,8 +1725,6 @@ export function resolveFigureSubject(input: {
         ).map((key) => ({ key, value: prior.spec.face[key] }))
       : [];
   const base = readFigure(entry, seed, extracted, input.appearance, effectiveOverrides, retained);
-  // Edits, rereads and story changes must never reroll a saved identity.
-  if (prior && !prior.spec.faceModel) delete base.faceModel;
   const { seed: _s, facts: baseFacts, ...baseData } = base;
   const facts: FigureFact[] = baseFacts.map((f) => ({ ...f }));
   let spec: FigureSpecData = {
@@ -1969,8 +1967,11 @@ export function resolveFigureSubject(input: {
     };
   }
 
+  // Rebinding can also see a pre-upgrade profile in memory. Keep the cutoff
+  // fixed so later fit versions retain newly applied matches.
+  const savedFace = prior && prior.version >= 16 ? prior.portraitFace : undefined;
   const effectivePortraitFace =
-    input.portraitFace === null ? undefined : (input.portraitFace ?? prior?.portraitFace);
+    input.portraitFace === null ? undefined : (input.portraitFace ?? savedFace);
   const applied = applyUserOverrides(
     spec,
     facts,

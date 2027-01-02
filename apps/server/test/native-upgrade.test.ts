@@ -22,7 +22,7 @@ import { openUserDatabase } from "../src/persistence/user-database.ts";
  * that changes any. Each runs through every later step too.
  */
 
-const CURRENT = 7;
+const CURRENT = 8;
 
 /** A database whose rows a test writes in an older shape before `reopen` upgrades it. */
 function library(version: number) {
@@ -280,7 +280,7 @@ it("3 to 4: splits the cast's body and taboos into fields of their own, in noteb
 it("5 to 6: drops obsolete face fits and keeps the figure's seed, measurements and edits", () => {
   const { client, stores, reopen } = library(5);
   const kept = { version: 3, seed: 78211, overrides: { height: 167, beard: "none" } };
-  const current = { version: 5, seed: 42, portraitFace: { coefficients: [0.2] } };
+  const current = { version: 5, seed: 42, spec: { face: { eyeSize: 0.2 } } };
   figureRow(client, stores.characters.create(blankCard("Mara")), [
     {
       ...kept,
@@ -300,15 +300,40 @@ it("5 to 6: drops obsolete face fits and keeps the figure's seed, measurements a
   ]);
 });
 
-it("6 to 7: marks older readings for one more pass and keeps their face", () => {
+it("6 to 7: marks older readings for one more pass and keeps their facial measurements", () => {
   const { client, stores, reopen } = library(6);
-  const old = { version: 4, seed: 9, extracted: { age: 27 }, portraitFace: { coefficients: [1] } };
+  const old = { version: 4, seed: 9, extracted: { age: 27, face: { jawWidth: 0.8 } } };
   const current = { version: 5, seed: 44, extracted: { age: 30 } };
   figureRow(client, stores.characters.create(blankCard("Mara")), [old, current]);
   expect(figures(reopen().client)).toEqual({
     revision: 4,
-    subjects: [{ ...old, extracted: { age: 27, nipplesPending: true } }, current],
+    subjects: [{ ...old, extracted: { ...old.extracted, nipplesPending: true } }, current],
   });
+});
+
+it("7 to 8: removes every saved portrait match and revises only affected profiles once", () => {
+  const { client, stores, reopen } = library(7);
+  const group = stores.characters.create(blankCard("Group"));
+  const solo = stores.characters.create(blankCard("Solo"));
+  const older = {
+    version: 14,
+    seed: 42,
+    spec: { age: 57, height: 174 },
+    overrides: { face: { eyeSpacing: 0 } },
+    extracted: { waistCm: 68, face: { noseWidth: 0.7 } },
+  };
+  const newer = { version: 15, seed: 99, spec: { faceModel: 2, age: 34 } };
+  const unmatched = { version: 15, seed: 10 };
+  figureRow(client, group, [
+    { ...older, portraitFace: { coefficients: [0.2] } },
+    unmatched,
+    { ...newer, portraitFace: { coefficients: [0.7], atAge: 30, primaryKey: "a".repeat(16) } },
+  ]);
+  figureRow(client, solo, [unmatched]);
+  const { figureProfiles } = reopen();
+  expect(figureProfiles.get(group)?.subjects).toEqual([older, unmatched, newer]);
+  expect(figureProfiles.get(group)?.revision).toBe(4);
+  expect(figureProfiles.get(solo)?.revision).toBe(3);
 });
 
 it("changes nothing when any row fails, and refuses data of a later version", () => {

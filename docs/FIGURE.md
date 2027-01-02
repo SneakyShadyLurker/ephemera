@@ -81,6 +81,10 @@ values.
   measurements and colour samples and reads additional details from the
   existing cast and eligible appearance block. Refreshing anatomy also lets
   the model supply named styles, strand properties and separate irises.
+  Version 16 rebuilds generated heads with all 170 face directions and
+  age-dependent soft tissue. The [library upgrade](STORAGE.md#startup-verification-and-upgrades)
+  removes earlier portrait matches once, including matches in groups.
+  A fresh match can be applied immediately and survives later edits.
 - Each subject has a stable `seed` and a sparse model extraction
   snapshot (`extracted`), canonical resolved `spec` + `facts`, user-locked
   manual `overrides`, and optional locally reconstructed `portraitFace`
@@ -476,17 +480,15 @@ fitter holds the stated measurements.
    `Shape.chest` reports the measured result in cm.
    Incompatible measurements can still miss their targets.
 3. [Faces](../apps/web/src/figure/body/face.ts) draws one identity from
-   GNM Shape's conditional decoder using the person's stable seed. New
-   subjects store `faceModel: 2` and use all 170 Head directions. The bake
+   GNM Shape's conditional decoder using the person's stable seed. New and
+   upgraded subjects store `faceModel: 2` and use all 170 Head directions. The bake
    stores the decoder's final layer and the similarity transform for each
    direction alongside the original projection. Each active condition uses
    the same latent coordinates. Subtracting each condition's centre before
    blending the results lets the body add the group mean once. The eye and
-   dental directions use that same draw. Subjects saved without the marker
-   retain the original decoder projected onto 100 Body face directions,
-   including after rereading the card. Both versions use the current
-   skin shading and fine surface detail. In the absence of a stated group the facial
-   prior mixes the four groups equally. This leaves the skin and hair
+   dental directions use that same draw. Faces originally drawn with 100
+   Body directions can change shape even with the same seed. Without a stated
+   group the facial prior mixes the four groups equally. This leaves the skin and hair
    defaults alone.
    For a generated head, each [reference](FACIAL-REFERENCES.md) rotates
    pairs of the 64 random coordinates without changing their distribution.
@@ -507,7 +509,7 @@ fitter holds the stated measurements.
    on the nine distances.
    Smooth local offsets of less than 5 mm refine the eyelids, nose tip,
    lips and ears.
-   [Facial age](../apps/web/src/figure/body/age.ts) shapes new generated
+   [Facial age](../apps/web/src/figure/body/age.ts) shapes generated
    heads from 18 through the late seventies. Youthful cheek and lip fullness,
    thinning at the temples and midface, outer brow and lower cheek descent and the two
    stages of creasing follow separate continuous curves. Regional timing

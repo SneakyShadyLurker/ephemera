@@ -633,7 +633,6 @@ describe("a saved figure", () => {
       entry,
       extracted: { name: "Sora", heightCm: 180 },
       overrides: { face: { jawWidth: 0.6 } },
-      portraitFace: { coefficients: Array.from({ length: 170 }, (_, i) => Math.sin(i)) },
     });
     const old = structuredClone(current) as unknown as {
       version: number;
@@ -656,14 +655,20 @@ describe("a saved figure", () => {
     const saved = profileOf([figureSubjectProfileSchema.parse(old)]);
     const { profile, changed } = rebindProfileToSheet(saved, [entry]);
     expect(changed).toBe(true);
-    const legacy = structuredClone(current);
-    delete legacy.spec.faceModel;
-    expect(profile.subjects).toEqual([legacy]);
-    expect(
-      resolveFigureSubject({ entry, prior: legacy, overrides: { age: 37 } }).spec.faceModel,
-    ).toBeUndefined();
+    expect(profile.subjects).toEqual([current]);
     expect(current.version).toBe(FIGURE_PROFILE_VERSION);
     expect(rebindProfileToSheet(profile, [entry]).changed).toBe(false);
+
+    // Applying a fresh match can be the first write to an older profile.
+    const portraitFace = {
+      atAge: 28,
+      coefficients: Array.from({ length: 170 }, (_, i) => Math.sin(i)),
+    };
+    const matched = resolveFigureSubject({ entry, prior: saved.subjects[0], portraitFace });
+    expect(resolveFigureSubject({ entry, prior: matched, overrides: { age: 37 } })).toMatchObject({
+      spec: { age: 37, faceModel: 2 },
+      portraitFace,
+    });
 
     // Promoting a pre-v13 subject with a coarse legacy pubic extraction ("none" / "trimmed")
     // adopts the card's more specific explicit style and keeps it across later unrelated edits,
